@@ -37,6 +37,8 @@ test("Private profile photos: processing, transactional storage and role boundar
       "account-access-schema.mjs",
       "report-access.mjs",
       "report-access-schema.mjs",
+      "tags.mjs",
+      "tag-schema.mjs",
       "report-data.mjs",
       "treatment-colours.mjs",
       "history-preview.mjs",

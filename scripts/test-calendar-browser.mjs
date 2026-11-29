@@ -589,6 +589,8 @@ const server = createServer(async (req, res) => {
         return json({ clients: response?.clients || f.clients });
       }
       if (url.pathname === "/api/clients/matches") return json({ matches: [] });
+      if (url.pathname === "/api/tags" && req.method === "GET")
+        return json({ clientTags: [], appointmentTags: [] });
       if (
         /^\/api\/clients\/[^/]+\/history$/.test(url.pathname) &&
         req.method === "GET"

@@ -2456,6 +2456,137 @@ body:has(.is-rescheduling) .calendar-today-floating {
 .booking-client-controls #booking-client-photo:empty {
   display: none;
 }
+.booking-client-selection {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 8px;
+}
+.tag-name-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+.tag-add {
+  min-height: 44px;
+  white-space: nowrap;
+}
+.profile-contact {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.profile-top:has(.profile-contact) {
+  align-items: flex-start;
+}
+.profile-contact .tag-groups {
+  margin-top: 8px;
+}
+.tag-groups {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.tag-groups:empty {
+  display: none;
+}
+.tag-groups .hint {
+  margin: 0;
+}
+.tag-group {
+  display: grid;
+  gap: 5px;
+}
+.tag-group h4 {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+.tag-list,
+.tag-suggestions,
+.tag-picker-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.tag-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.tag-list:empty,
+.tag-suggestions:empty {
+  display: none;
+}
+.tag-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  max-width: 100%;
+  padding: 4px 10px;
+  border: 1px solid #d6ddcf;
+  border-radius: 18px;
+  background: #f0f3eb;
+  color: var(--green-dark);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.tag-list-appointment .tag-chip {
+  border-color: var(--line);
+  background: #faf7f0;
+}
+.tag-chip:has(button) {
+  padding: 0 2px 0 10px;
+  border-radius: 24px;
+}
+.tag-chip button {
+  flex: 0 0 44px;
+  min-width: 44px;
+  min-height: 44px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 18px;
+}
+.tag-picker {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: #faf7f0;
+}
+.tag-picker-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+.tag-picker-fields:has(select) {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+}
+.tag-picker-fields label {
+  min-width: 0;
+}
+.tag-suggestions .btn {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.tag-retry,
+.tag-picker-actions .btn,
+.tag-suggestions .btn {
+  min-height: 44px;
+  justify-self: start;
+}
+@media (max-width: 430px) {
+  .tag-picker-fields:has(select) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 .booking-form .booking-availability,
 .booking-form .hint {
   margin: 0;

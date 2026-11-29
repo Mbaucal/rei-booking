@@ -244,6 +244,8 @@ const server = createServer(async (req, res) => {
             { id: "c1", name: privateClient, phone: "", email: "", note: "" },
           ],
         });
+      if (url.pathname === "/api/tags" && req.method === "GET")
+        return json({ clientTags: [], appointmentTags: [] });
       f.unexpected.push(`${req.method} ${url.pathname}`);
       return json({ error: "Unexpected fixture route" }, 404);
     }
