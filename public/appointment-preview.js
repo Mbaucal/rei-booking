@@ -49,10 +49,20 @@ export function appointmentTagIndicator({ accessible = false } = {}) {
 // an owner-shaped object to a therapist or reception view. No client fetches.
 export function appointmentDetailsHTML(
   appointment,
-  { role, catalogue, variant = "summary", clientContext = null },
+  {
+    role,
+    catalogue,
+    variant = "summary",
+    clientContext = null,
+    showClientName = true,
+  },
 ) {
   if (isImportedAppointment(appointment))
-    return calendarHistoryDetailsHTML(appointment, { role, variant });
+    return calendarHistoryDetailsHTML(appointment, {
+      role,
+      variant,
+      showClientName,
+    });
   const a = appointment,
     preview = variant === "preview";
   const operator = role === "owner" || role === "reception";
@@ -80,7 +90,7 @@ export function appointmentDetailsHTML(
     `<div><dt>${escape(name)}</dt><dd>${escape(value)}</dd></div>`;
   return `<article class="appointment-summary${preview ? " is-preview" : ""}" style="--service:${color}">
     <header class="appointment-summary-heading"><p class="appointment-summary-date">${escape(dateLabel(a.date))}</p><div><h2>${escape(clock(a.start))}<span>–</span>${escape(clock(a.start + a.duration))}</h2><span class="appointment-status status-${Object.hasOwn(statuses, a.status) ? a.status : "unknown"}">${escape(status)}</span></div></header>
-    ${operator ? `<section class="appointment-summary-client"><span class="appointment-client-symbol" aria-hidden="true">${a.clientId ? escape(clientName.trim().slice(0, 1).toUpperCase()) : "◇"}</span><div><span class="appointment-detail-label">Client</span><h3>${escape(clientName)}${preview && a.hasTags === true ? appointmentTagIndicator({ accessible: true }) : ""}</h3></div></section>` : ""}
+    ${operator && showClientName ? `<section class="appointment-summary-client"><span class="appointment-client-symbol" aria-hidden="true">${a.clientId ? escape(clientName.trim().slice(0, 1).toUpperCase()) : "◇"}</span><div><span class="appointment-detail-label">Client</span><h3>${escape(clientName)}${preview && a.hasTags === true ? appointmentTagIndicator({ accessible: true }) : ""}</h3></div></section>` : ""}
     ${operator && a.clientId ? `<div${preview ? "" : ' id="summary-client-context"'} class="appointment-client-context" aria-live="polite"${context ? "" : " hidden"}>${context || ""}</div>` : ""}
     <section class="appointment-summary-treatment"><span class="appointment-detail-label">Treatment</span><h3>${escape(a.serviceName)}</h3><div class="appointment-treatment-meta"><span>${escape(a.duration)} minutes</span>${price ? `<span class="appointment-treatment-price">${escape(money(a.netCents))}${fullPrice ? `<small>Full price ${escape(money(a.grossCents))}</small>` : ""}</span>` : ""}</div></section>
     <dl class="appointment-summary-resources">${field("Therapist", therapist)}${field("Room", room + ` · Table ${a.bed + 1}`)}</dl>
@@ -116,6 +126,7 @@ export function mountAppointmentPreview({
   role,
   catalogue,
   loadClientContext,
+  showClientNames = () => true,
   isCurrent,
   isBusy = () => false,
 }) {
@@ -221,6 +232,7 @@ export function mountAppointmentPreview({
       role,
       catalogue,
       variant: "preview",
+      showClientName: showClientNames(),
     });
     positionCard();
     for (let node = root; node; node = node.parentElement)

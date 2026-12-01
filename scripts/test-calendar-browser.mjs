@@ -142,6 +142,7 @@ function fixture() {
       },
     ],
     appointments: [],
+    calendarHistory: [],
     blocks: [],
     blockWrites: [],
     blockWriteWait: null,
@@ -801,6 +802,11 @@ const server = createServer(async (req, res) => {
           blocks: f.blocks.filter(
             (b) => (!from || b.date >= from) && (!to || b.date <= to),
           ),
+          history: {
+            appointments: f.calendarHistory.filter(
+              (a) => (!from || a.date >= from) && (!to || a.date <= to),
+            ),
+          },
         });
       }
       if (
@@ -3846,6 +3852,10 @@ try {
       );
       assert.equal(await page.locator("#appointment-add").count(), 0);
       assert.equal(await page.locator(".drag-grip").count(), 0);
+      assert.equal(
+        await page.locator("#calendar-show-client-names").count(),
+        0,
+      );
       await page.locator('[data-appointment="read-only"]').click();
       await page.locator("#drawer").waitFor();
       assert.equal(await page.locator("#appointment-form").count(), 0);
@@ -3856,6 +3866,223 @@ try {
       assert.equal(f.writes.length, 0);
     },
   );
+  const compactCalendarPhone = {
+    ...phone,
+    viewport: { ...phone.viewport, width: 375 },
+  };
+  for (const device of [desktop, tablet, compactCalendarPhone]) {
+    await scenario(
+      "calendar cards give treatment priority when names and time compete for space",
+      device,
+      async ({ page, f, open }) => {
+        f.catalogue.rooms.push({ id: "r3", name: "QA Quiet", capacity: 1 });
+        const longName =
+            "Fictional Guest Milena Aleksandra Jovanović-Petrović Kovačević Vukadinović Đorđević",
+          longTreatment =
+            "QA Long Treatment — Signature Thai and Aroma Oil Massage";
+        f.appointments = [
+          { ...booking("inline", "tA", "r1", 0, 600, 30), clientName: "Lia" },
+          booking("quarter", "tB", "r2", 0, 600, 15),
+          booking("five", "tC", "r3", 0, 610, 5),
+          {
+            ...booking("overlap-a", "tA", "r1", 0, 660, 30),
+            serviceName: longTreatment,
+          },
+          booking("overlap-b", "tB", "r1", 1, 660, 30),
+          { ...booking("below", "tC", "r3", 0, 660, 60), clientName: longName },
+        ];
+        await open();
+        await selectMode(page, "rooms");
+        const scrollTop = await pixelAt(page, 570);
+        await page.locator("#calendar-scroll").evaluate((el, top) => {
+          el.scrollTop = top;
+        }, scrollTop);
+        await renderedFrames(page);
+
+        const rows = {};
+        for (const { id, serviceName } of f.appointments) {
+          const card = page.locator(`[data-appointment="${id}"]`);
+          rows[id] = await card.evaluate((el) => {
+            const bounds = el.getBoundingClientRect();
+            const measure = (selector) => {
+              const node = el.querySelector(selector);
+              if (!node?.checkVisibility({ visibilityProperty: true }))
+                return null;
+              const range = document.createRange();
+              range.selectNodeContents(node);
+              const box = node.getBoundingClientRect();
+              return {
+                top: box.top,
+                bottom: box.bottom,
+                width: box.width,
+                fits:
+                  range.getClientRects().length > 0 &&
+                  box.top >= bounds.top - 1 &&
+                  box.bottom <= bounds.bottom + 1,
+              };
+            };
+            return {
+              width: bounds.width,
+              name: measure(".event-client"),
+              time: measure(".event-start"),
+              treatment: measure(".event-service"),
+            };
+          });
+          assert.ok(
+            (await card.getAttribute("aria-label")).includes(serviceName),
+          );
+          const { treatment, name } = rows[id];
+          if (id !== "five" || treatment)
+            assert.ok(
+              treatment?.fits && treatment.width >= 20,
+              `Treatment clips on ${id} ${JSON.stringify(rows[id])}`,
+            );
+          if (name)
+            assert.ok(
+              name.fits,
+              `Client clips on ${id} ${JSON.stringify(rows[id])}`,
+            );
+        }
+        const { inline, below } = rows;
+        assert.ok(
+          inline.name &&
+            inline.time &&
+            Math.abs(inline.name.top - inline.time.top) <= 3,
+          JSON.stringify(inline),
+        );
+        assert.ok(
+          below.name && below.name.top >= below.treatment.bottom - 1,
+          JSON.stringify(below),
+        );
+        assert.match(
+          await page
+            .locator('[data-appointment="five"]')
+            .getAttribute("aria-label"),
+          /10:10.*10:15/,
+        );
+        assert.ok(rows["overlap-a"].width < inline.width * 0.6);
+        assert.ok(rows["overlap-b"].width < inline.width * 0.6);
+        if (device === compactCalendarPhone)
+          assert.equal(rows.quarter.name, null);
+        await capture(page, `${device.name}-calendar-treatment-priority`);
+      },
+    );
+  }
+  for (const device of [desktop, compactCalendarPhone]) {
+    await scenario(
+      "calendar client-name preference persists without changing the date or fetching the grid",
+      device,
+      async ({ page, f, open }) => {
+        if (device.mobile) f.role = "reception";
+        const native = {
+          ...booking("native-name", "tA", "r1", 0),
+          clientName: "Fictional Native Calendar Guest",
+        };
+        const imported = {
+          ...booking("history:imported-name", "tB", "r1", 0, 660, 90),
+          imported: true,
+          sourceStatus: "Confirmed",
+          clientName: "Fictional Imported Calendar Guest",
+          serviceName: "Fictional Imported Treatment",
+        };
+        f.appointments = [native];
+        f.calendarHistory = [imported];
+
+        await open();
+        await selectMode(page, "therapists");
+        const card = (a) => page.locator(`[data-appointment="${a.id}"]`);
+        await card(native).waitFor();
+        const location = page.url();
+        assert.match(location, /date=2026-10-01.*mode=therapists/);
+        const grid = page.locator("#calendar-scroll");
+        const workday = await pixelAt(page, 570);
+        await grid.evaluate((el, top) => {
+          el.scrollTop = top;
+        }, workday);
+        const position = () => grid.evaluate((el) => el.scrollTop);
+        const beforeScroll = await position();
+        const reads = () =>
+          f.requests.filter(({ path }) => path === "/api/appointments").length;
+        const beforeReads = reads();
+        const assertNames = async (shown) => {
+          for (const appointment of [native, imported]) {
+            for (const text of [
+              await card(appointment).innerText(),
+              await card(appointment).getAttribute("aria-label"),
+            ]) {
+              assert.equal(text.includes(appointment.clientName), shown, text);
+              assert.ok(text.includes(appointment.serviceName), text);
+            }
+          }
+        };
+        const toggle = async () => {
+          if (device.mobile)
+            await page.locator("#calendar-view-options").click();
+          return page.getByRole("checkbox", {
+            name: "Show client names",
+            exact: true,
+          });
+        };
+        const closeDrawer = () => page.locator("#drawer-close").click();
+
+        const on = await toggle();
+        assert.equal(await on.isChecked(), true);
+        await assertNames(true);
+        await on.uncheck();
+        if (device.mobile) await closeDrawer();
+        await renderedFrames(page);
+        await assertNames(false);
+        assert.equal(reads(), beforeReads);
+        assert.equal(page.url(), location);
+        assert.equal(await position(), beforeScroll);
+        await capture(page, `${device.name}-calendar-client-names-hidden`);
+
+        if (!device.mobile) {
+          for (const appointment of [native, imported]) {
+            await page.mouse.move(1, 1);
+            await card(appointment).scrollIntoViewIfNeeded();
+            await renderedFrames(page);
+            await card(appointment).hover();
+            const hover = page.locator("#appointment-hover");
+            await hover
+              .getByText(appointment.serviceName, { exact: true })
+              .waitFor();
+            assert.ok(
+              !(await hover.innerText()).includes(appointment.clientName),
+            );
+            await page.keyboard.press("Escape");
+            await hover.waitFor({ state: "hidden" });
+          }
+        }
+        for (const appointment of [native, imported]) {
+          await card(appointment).click();
+          await page
+            .locator("#drawer")
+            .getByText(appointment.clientName, { exact: true })
+            .waitFor();
+          await page
+            .locator("#drawer")
+            .getByText(appointment.serviceName, { exact: true })
+            .waitFor();
+          await closeDrawer();
+        }
+
+        await page.reload();
+        await card(native).waitFor();
+        assert.equal(page.url(), location);
+        await assertNames(false);
+        const restoredReads = reads();
+        const off = await toggle();
+        assert.equal(await off.isChecked(), false);
+        await off.check();
+        if (device.mobile) await closeDrawer();
+        await renderedFrames(page);
+        await assertNames(true);
+        assert.equal(reads(), restoredReads);
+        assert.equal(f.writes.length, 0);
+      },
+    );
+  }
   for (const device of [desktop, tablet, phone]) {
     await scenario(
       "dense five-table schedule and readable appointment summary",
@@ -6871,6 +7098,9 @@ try {
                       bounds = card.getBoundingClientRect();
                     return {
                       text: el.textContent,
+                      announced: card
+                        .getAttribute("aria-label")
+                        .includes(el.textContent),
                       visible:
                         getComputedStyle(el).display !== "none" &&
                         text.left >= bounds.left - 1 &&
@@ -6880,8 +7110,8 @@ try {
                   }),
                 );
               assert.ok(
-                clocks.every((clock) => clock.visible),
-                "Start and end clocks fit actual narrow overlapping cards: " +
+                clocks[0].visible && clocks.every((clock) => clock.announced),
+                "Narrow overlap fits the start and announces the full range: " +
                   JSON.stringify(clocks),
               );
             }
