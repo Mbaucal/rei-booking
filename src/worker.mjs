@@ -18,6 +18,13 @@ import {
   contactWrite,
 } from "./client-contacts.mjs";
 import { clientTransferRoutes } from "./client-transfer.mjs";
+import { ensureClientStaffAlertSchema } from "./client-staff-alert-schema.mjs";
+import {
+  clientCalendarContext,
+  readStaffAlert,
+  staffAlertInput,
+  writeStaffAlert,
+} from "./client-calendar-context.mjs";
 import { historyPreviewRoutes } from "./history-preview.mjs";
 import { historyArchiveRoutes } from "./history-archive.mjs";
 import { historySalonRoutes } from "./history-salon.mjs";
@@ -238,6 +245,13 @@ async function saveEntity(db, user, entity, body, id) {
     integer(body.version, 1, 100000000, "record version");
   }
   const instagram = entity === "clients" ? instagramHandle(body.instagram) : "";
+  const staffAlert =
+    entity === "clients" ? staffAlertInput(body.staffAlert) : undefined;
+  if (staffAlert !== undefined) {
+    if (before && before.version !== body.version) fail(409, CONFLICT_MESSAGE);
+    await ensureClientStaffAlertSchema(db);
+    if (before) before.staffAlert = await readStaffAlert(db, id);
+  }
   const recordId = id || randomUUID();
   const bonus =
     entity === "therapists" && body.bonus !== undefined
@@ -283,12 +297,18 @@ async function saveEntity(db, user, entity, body, id) {
       recordId,
       id ? "update" : "create",
       before,
-      bonus
-        ? { ...values, bonus }
-        : entity === "clients" && body.instagram !== undefined
-          ? { ...values, instagram }
-          : values,
+      {
+        ...values,
+        ...(bonus ? { bonus } : {}),
+        ...(entity === "clients" && body.instagram !== undefined
+          ? { instagram }
+          : {}),
+        ...(staffAlert !== undefined ? { staffAlert } : {}),
+      },
       [
+        ...(staffAlert !== undefined
+          ? [writeStaffAlert(db, recordId, staffAlert)]
+          : []),
         ...(entity === "clients"
           ? instagramStatement(
               db,
@@ -565,6 +585,11 @@ async function routes(request, env) {
   if (reportAccessResponse) return reportAccessResponse;
   const accountResponse = await accountAccessRoutes(request, db, user);
   if (accountResponse) return accountResponse;
+  const calendarContext = path.match(
+    /^\/api\/clients\/([^/]+)\/calendar-context$/,
+  );
+  if (calendarContext && method === "GET")
+    return clientCalendarContext(db, user, calendarContext[1]);
   if (path === "/api/tags" || path.startsWith("/api/tags/")) {
     const tags = await tagRoutes(request, db, user);
     if (tags) return tags;
@@ -698,9 +723,13 @@ async function routes(request, env) {
     if (pages.length > 1 || !/^\d{1,7}$/.test(rawPage))
       fail(400, "Choose a valid appointment page.");
     const page = Number(rawPage);
+    await ensureClientStaffAlertSchema(db);
     const client = await one(
       db,
-      "SELECT c.id,c.name,c.phone,c.email,c.note,c.version,c.created_at,COALESCE(i.instagram,'') AS instagram FROM clients c LEFT JOIN client_instagram i ON i.client_id=c.id WHERE c.id=?",
+      `SELECT c.id,c.name,c.phone,c.email,c.note,c.version,c.created_at,
+       COALESCE(i.instagram,'') AS instagram,COALESCE(s.alert,'') AS staffAlert
+       FROM clients c LEFT JOIN client_instagram i ON i.client_id=c.id
+       LEFT JOIN client_staff_alerts s ON s.client_id=c.id WHERE c.id=?`,
       clientMatch[1],
     );
     if (!client) fail(404, "Client not found.");

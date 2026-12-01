@@ -142,6 +142,39 @@ test("walk-ins have no profile action and completed/cancelled appointments have 
   }
 });
 
+test("client warnings show an exact no-show count and escape alert text", () => {
+  const clientContext = {
+    staffAlert: "Quiet arrival.\n<staff instruction>",
+    noShowCount: 1,
+  };
+  const view = (booking, role, context = clientContext) =>
+    appointmentDetailsHTML(booking, {
+      role,
+      catalogue,
+      variant: "preview",
+      clientContext: context,
+    });
+  const ownerPreview = view(appointment, "owner");
+  assert.match(ownerPreview, /1 no-show</);
+  assert.match(ownerPreview, /Quiet arrival\.\s*&lt;staff instruction&gt;/);
+  assert.match(
+    view(appointment, "reception", { noShowCount: 3 }),
+    /3 no-shows</,
+  );
+  assert.doesNotMatch(
+    view(appointment, "owner", { noShowCount: 0 }),
+    /no-shows?</,
+  );
+  assert.doesNotMatch(
+    view(appointment, "therapist"),
+    /Quiet arrival|1 no-show</,
+  );
+  assert.doesNotMatch(
+    view({ ...appointment, clientId: null, clientName: null }, "owner"),
+    /Quiet arrival|1 no-show</,
+  );
+});
+
 test("all untrusted text is escaped and invalid service colors cannot escape the style attribute", () => {
   const value = '<img src=x onerror="alert(1)"> & O\'Neil';
   const html = appointmentDetailsHTML(

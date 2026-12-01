@@ -29,6 +29,7 @@ import {
   mountAppointmentPreview,
   appointmentDetailsHTML,
 } from "./appointment-preview.js";
+import { mountClientCalendarContext } from "./client-calendar-context.js";
 import { renderClientTransfer } from "./client-transfer.js";
 import { renderHistoryPreview } from "./history-preview.js";
 import { renderHistorySalon } from "./history-salon.js";
@@ -214,6 +215,8 @@ async function api(path, { method = "GET", body } = {}) {
   }
   return data;
 }
+const loadClientCalendarContext = (id) =>
+  api(`/clients/${encodeURIComponent(id)}/calendar-context`);
 function disposeCalendarUI() {
   calendarViewEpoch++;
   const interactions = calendarInteractions,
@@ -1370,6 +1373,7 @@ function renderCalendar() {
     appointments: displayedAppointments,
     role: state.user.role,
     catalogue: state.catalogue,
+    loadClientContext: operator() ? loadClientCalendarContext : undefined,
     isCurrent: current,
     isBusy: () =>
       !!calendarReschedule?.isActive() ||
@@ -1553,6 +1557,7 @@ async function appointmentDialog(existing = null, defaults = {}) {
         <div class="booking-client-controls"><div id="booking-client-photo"></div>
           <label><span>Find a client</span><input id="booking-client-search" type="search" placeholder="Search name, phone, email or Instagram"></label>
           <div class="booking-client-selection"><label><span>Selected client</span><select name="clientId" id="booking-client">${opts(state.clients, a.clientId, "Walk-in · no client selected")}</select></label>${state.preview ? "" : '<button class="btn tag-add" type="button" id="booking-tag-add">Add tag</button>'}</div>
+          <div id="booking-client-context" class="appointment-client-context" aria-live="polite" hidden></div>
           ${!existing ? '<label class="check"><input type="checkbox" id="new-client-check">Create a new client</label><fieldset id="new-client-fields" hidden disabled><legend>New client</legend><div class="fields booking-section-fields">' + input("newName", "Full name", "", "text", 'maxlength="100"') + input("newPhone", "Phone · optional", "", "tel") + input("newEmail", "Email · optional", "", "email") + input("newInstagram", "Instagram · optional", "", "text", 'maxlength="250" placeholder="@username or profile URL"') + '<label class="wide"><span>Client note</span><textarea name="newNote" maxlength="2000"></textarea></label><div id="booking-client-matches" class="client-matches wide" hidden></div>' + "</div></fieldset>" : ""}
           <div id="booking-tags"></div>
           ${existing?.clientId ? '<button class="btn link" type="button" id="booking-open-profile">Open client profile</button>' : ""}
@@ -1633,6 +1638,14 @@ async function appointmentDialog(existing = null, defaults = {}) {
       ? { newClient: true }
       : { id: $("booking-client").value || null };
   const updateTagClient = () => bookingTags.setClient(selectedTagClient());
+  const setClientContext = mountClientCalendarContext({
+    root: $("booking-client-context"),
+    role: state.user.role,
+    load: loadClientCalendarContext,
+    isCurrent: formCurrent,
+  });
+  const updateClientContext = () =>
+    setClientContext(selectedTagClient().id || null);
   const summaryFields = new Set([
     "date",
     "start",
@@ -1754,7 +1767,9 @@ async function appointmentDialog(existing = null, defaults = {}) {
   };
   $("booking-client").addEventListener("change", showClientPhoto);
   $("booking-client").addEventListener("change", updateTagClient);
+  $("booking-client").addEventListener("change", updateClientContext);
   showClientPhoto();
+  updateClientContext();
   let searchSequence = 0;
   $("booking-client-search").oninput = async () => {
     const sequence = ++searchSequence;
@@ -1787,6 +1802,7 @@ async function appointmentDialog(existing = null, defaults = {}) {
       $("booking-client").disabled = enabled;
       showClientPhoto();
       updateTagClient();
+      updateClientContext();
     };
   if (existing?.clientId)
     $("booking-open-profile").onclick = () =>
@@ -2074,6 +2090,21 @@ function appointmentDetails(a) {
       root = document.createElement("div"),
       epoch = drawerEpoch,
       session = sessionEpoch;
+    const current = () =>
+      $("drawer").open &&
+      drawerEpoch === epoch &&
+      sessionEpoch === session &&
+      operator();
+    const context = $("summary-client-context");
+    if (context) {
+      const selectClient = mountClientCalendarContext({
+        root: context,
+        role: state.user.role,
+        load: loadClientCalendarContext,
+        isCurrent: current,
+      });
+      selectClient(a.clientId);
+    }
     if (!state.preview) {
       const heading = document.createElement("div");
       heading.className = "tag-name-row";
@@ -2087,17 +2118,13 @@ function appointmentDetails(a) {
         appointmentDialog(a, { openTags: true }).catch(showAppError);
     }
     root.id = "summary-tags";
-    client.after(root);
+    (context || client).after(root);
     mountTagSummary({
       root,
       api,
       clientId: a.clientId,
       appointmentId: a.id,
-      isCurrent: () =>
-        $("drawer").open &&
-        drawerEpoch === epoch &&
-        sessionEpoch === session &&
-        operator(),
+      isCurrent: current,
     });
   }
   if ($("appointment-summary-edit"))
@@ -2184,7 +2211,7 @@ function clientDialog(c = null) {
   showDrawer(
     c ? "Edit client" : "New client",
     "Clients",
-    `<form id="client-form"><div id="client-photo-editor"></div><div class="fields">${input("name", "Full name", c?.name, "text", 'required maxlength="100"')}${input("phone", "Phone · optional", c?.phone, "tel")}${input("email", "Email · optional", c?.email, "email")}${input("instagram", "Instagram · optional", c?.instagram, "text", 'maxlength="250" placeholder="@username or profile URL"')}<label class="wide"><span>Client note</span><textarea name="note" maxlength="2000">${esc(c?.note || "")}</textarea></label></div><div id="client-matches" class="client-matches" hidden></div>${errorBox()}</form>`,
+    `<form id="client-form"><div id="client-photo-editor"></div><div class="fields">${input("name", "Full name", c?.name, "text", 'required maxlength="100"')}${input("phone", "Phone · optional", c?.phone, "tel")}${input("email", "Email · optional", c?.email, "email")}${input("instagram", "Instagram · optional", c?.instagram, "text", 'maxlength="250" placeholder="@username or profile URL"')}${operator() && !state.preview ? `<label class="wide"><span>Staff alert</span><textarea id="client-staff-alert-input" name="staffAlert" rows="3" maxlength="1000" aria-describedby="client-staff-alert-help">${esc(c?.staffAlert || "")}</textarea><small id="client-staff-alert-help" class="hint">Shown to owner and reception on this client’s appointments. Up to 500 characters.</small></label>` : ""}<label class="wide"><span>Client note</span><textarea name="note" maxlength="2000">${esc(c?.note || "")}</textarea></label></div><div id="client-matches" class="client-matches" hidden></div>${errorBox()}</form>`,
   );
   const epoch = sessionEpoch;
   const photo = mountPhotoEditor(
@@ -2195,6 +2222,14 @@ function clientDialog(c = null) {
     () => sessionEpoch === epoch && operator() && $("drawer").open,
   );
   const clientForm = $("client-form");
+  const staffAlert = $("client-staff-alert-input");
+  if (staffAlert)
+    staffAlert.oninput = () =>
+      staffAlert.setCustomValidity(
+        [...staffAlert.value.trim()].length > 500
+          ? "Use up to 500 characters for the staff alert."
+          : "",
+      );
   clientForm.clientMatches = mountClientMatches({
     form: clientForm,
     container: $("client-matches"),
@@ -2236,7 +2271,7 @@ async function clientProfile(id, back = null) {
     showDrawer(
       c.name,
       "Client profile",
-      `<div class="profile-top">${avatar("clients", c, esc)}<div class="profile-contact"><div class="tag-name-row"><h3>${esc(c.name)}</h3>${state.preview ? "" : '<button class="btn tag-add" id="profile-tag-add" type="button">Add tag</button>'}</div><div id="profile-tags"></div><p class="hint">${esc(c.phone || "No phone")}<br>${esc(c.email || "No email")}${c.instagram ? `<br><a href="https://www.instagram.com/${encodeURIComponent(c.instagram)}/" target="_blank" rel="noopener noreferrer">@${esc(c.instagram)}</a>` : ""}</p></div></div><h3 class="form-section">Client note</h3><p class="client-note">${esc(c.note || "No client note yet.")}</p>`,
+      `<div class="profile-top">${avatar("clients", c, esc)}<div class="profile-contact"><div class="tag-name-row"><h3>${esc(c.name)}</h3>${state.preview ? "" : '<button class="btn tag-add" id="profile-tag-add" type="button">Add tag</button>'}</div><div id="profile-staff-alert" class="appointment-client-context" aria-live="polite" hidden></div><div id="profile-tags"></div><p class="hint">${esc(c.phone || "No phone")}<br>${esc(c.email || "No email")}${c.instagram ? `<br><a href="https://www.instagram.com/${encodeURIComponent(c.instagram)}/" target="_blank" rel="noopener noreferrer">@${esc(c.instagram)}</a>` : ""}</p></div></div><h3 class="form-section">Client note</h3><p class="client-note">${esc(c.note || "No client note yet.")}</p>`,
     );
     const bookingsRoot = document.createElement("section");
     bookingsRoot.id = "client-native-bookings";
@@ -2256,6 +2291,12 @@ async function clientProfile(id, back = null) {
       drawerEpoch === profileEpoch &&
       sessionEpoch === profileSession &&
       operator();
+    mountClientCalendarContext({
+      root: $("profile-staff-alert"),
+      role: state.user.role,
+      load: loadClientCalendarContext,
+      isCurrent: isProfileCurrent,
+    })(c.id, { staffAlert: c.staffAlert });
     mountTagEditor({
       root: $("profile-tags"),
       addButton: $("profile-tag-add"),

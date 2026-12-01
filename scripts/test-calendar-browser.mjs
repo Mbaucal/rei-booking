@@ -592,6 +592,13 @@ const server = createServer(async (req, res) => {
       if (url.pathname === "/api/tags" && req.method === "GET")
         return json({ clientTags: [], appointmentTags: [] });
       if (
+        req.method === "GET" &&
+        /^\/api\/clients\/[^/]+\/calendar-context$/.test(url.pathname)
+      )
+        return json(
+          f.clientCalendarContext || { staffAlert: "", noShowCount: 0 },
+        );
+      if (
         /^\/api\/clients\/[^/]+\/history$/.test(url.pathname) &&
         req.method === "GET"
       )
@@ -3856,6 +3863,10 @@ try {
       async ({ page, f, open }) => {
         const target = denseSchedule(f);
         target.hasTags = true;
+        f.clientCalendarContext = {
+          staffAlert: "Fictional staff alert for the calendar.",
+          noShowCount: 2,
+        };
         await open();
         await denseView(page);
         assert.equal(await page.locator(".calendar-column").count(), 3);
@@ -3897,6 +3908,10 @@ try {
           await event.hover();
           const card = page.locator("#appointment-hover");
           await card.waitFor();
+          await card.getByText("2 no-shows", { exact: true }).waitFor();
+          await card
+            .getByText(f.clientCalendarContext.staffAlert, { exact: true })
+            .waitFor();
           const cardBox = await withinViewport(
             page,
             card,
@@ -3956,6 +3971,10 @@ try {
           "Appointment summary dialog",
         );
         const summary = page.locator("#drawer .appointment-summary");
+        await summary.getByText("2 no-shows", { exact: true }).waitFor();
+        await summary
+          .getByText(f.clientCalendarContext.staffAlert, { exact: true })
+          .waitFor();
         assert.match(
           await summary.textContent(),
           /QA Signature Thai and Aroma Massage/,
@@ -4006,6 +4025,10 @@ try {
       desktop,
       async ({ page, f, open }) => {
         denseSchedule(f).hasTags = true;
+        f.clientCalendarContext = {
+          staffAlert: "Private staff alert for QA",
+          noShowCount: 2,
+        };
         f.role = role;
         await open();
         await denseView(page);
@@ -4043,6 +4066,13 @@ try {
         assert.match(await summary.textContent(), /90 minutes/);
         assert.match(await summary.textContent(), /QA Therapist A requested/);
         if (role === "therapist") {
+          assert.doesNotMatch(
+            await summary.textContent(),
+            /no-shows|Private staff alert/i,
+          );
+          assert.ok(
+            !f.requests.some(({ path }) => path.endsWith("/calendar-context")),
+          );
           assert.doesNotMatch(
             await summary.textContent(),
             /Fictional Long-Name|PRIVATE QA/,
