@@ -352,6 +352,7 @@ test("Client records Worker + D1: Instagram, named duplicates and a single large
         roomId: room,
         bed: 0,
         date: "2026-10-06",
+        correctionReason: "Set up the historical client fixture",
         start: 660,
         duration: 60,
         status: "booked",

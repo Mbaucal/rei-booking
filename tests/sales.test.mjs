@@ -75,6 +75,8 @@ test("Sales Worker + D1: atomic checkout, immutable gifts and independently addr
         "history-normalize.mjs",
         "history-import-plan.mjs",
         "calendar-blocks.mjs",
+        "calendar-corrections.mjs",
+        "calendar-corrections-schema.mjs",
         "calendar-block-schema.mjs",
         "client-contacts.mjs",
         "client-bulk.mjs",

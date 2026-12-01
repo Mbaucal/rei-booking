@@ -61,6 +61,12 @@ import {
 import { ensureReportSchema } from "./report-schema.mjs";
 import { ensureCalendarBlockSchema } from "./calendar-block-schema.mjs";
 import { calendarBlockRoutes, listCalendarBlocks } from "./calendar-blocks.mjs";
+import { ensureCalendarCorrectionSchema } from "./calendar-corrections-schema.mjs";
+import {
+  calendarCorrection,
+  calendarCorrectionResponse,
+  calendarCorrectionStatements,
+} from "./calendar-corrections.mjs";
 import { loadCalendarHistory } from "./calendar-history.mjs";
 import {
   TREATMENT_COLOURS,
@@ -321,7 +327,10 @@ async function saveAppointment(db, user, body, id) {
     ? await one(db, "SELECT * FROM appointments WHERE id=?", id)
     : null;
   if (id && !old) fail(404, "Appointment not found.");
-  if (id) integer(body.version, 1, 100000000, "record version");
+  if (id) {
+    integer(body.version, 1, 100000000, "record version");
+    if (old.version !== body.version) fail(409, CONFLICT_MESSAGE);
+  }
   const variant = await one(
     db,
     "SELECT * FROM services WHERE id=?",
@@ -393,6 +402,19 @@ async function saveAppointment(db, user, body, id) {
           actorId: user.id,
           time,
         });
+  const correction = calendarCorrection(body.correctionReason, {
+    sourceDate: old?.date,
+    destinationDate: date,
+    time,
+  });
+  await ensureCalendarCorrectionSchema(db);
+  const correctionQueries = calendarCorrectionStatements(db, correction, {
+    entity: "appointment",
+    id: recordId,
+    version: id ? body.version : undefined,
+    actorId: user.id,
+    time,
+  });
   const keepRule =
     old && (old.therapist_id === values.therapist_id || old.status === "done");
   const rule = keepRule
@@ -458,6 +480,7 @@ ON CONFLICT(appointment_id) DO UPDATE SET mode=excluded.mode,regular_rate=exclud
           time,
           time,
         ),
+        ...correctionQueries,
         appointmentQuery,
         ruleQuery,
         ...tagQueries,
@@ -474,10 +497,16 @@ ON CONFLICT(appointment_id) DO UPDATE SET mode=excluded.mode,regular_rate=exclud
         ...instagramStatement(db, newClient.id, instagram),
       ]),
     );
-    saved = results[1].results[0];
-  } else
-    saved = (await db.batch([appointmentQuery, ruleQuery, ...tagQueries]))[0]
-      .results[0];
+    saved = results[1 + correctionQueries.length].results[0];
+  } else {
+    const results = await db.batch([
+      ...correctionQueries,
+      appointmentQuery,
+      ruleQuery,
+      ...tagQueries,
+    ]);
+    saved = results[correctionQueries.length].results[0];
+  }
   if (!saved) fail(409, CONFLICT_MESSAGE);
   return json(
     {
@@ -560,6 +589,8 @@ async function routes(request, env) {
     const tags = await tagRoutes(request, db, user);
     if (tags) return tags;
   }
+  if (path === "/api/calendar-corrections" && method === "GET")
+    return calendarCorrectionResponse(db, user, url.searchParams);
   await ensureReportSchema(db);
   await ensurePhotoSchema(db);
   await ensureClientContacts(db);

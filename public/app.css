@@ -1062,6 +1062,16 @@ tr:last-child td {
 .drawer > footer:empty {
   display: none;
 }
+.calendar-correction-field,
+.calendar-correction-summary {
+  margin-top: 16px;
+}
+.calendar-correction-summary {
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  overflow-wrap: anywhere;
+}
 .fields {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -2124,6 +2134,10 @@ tr:last-child td {
 .calendar-reschedule-bar button {
   min-height: 44px;
   min-width: 44px;
+}
+.calendar-reschedule-bar .calendar-correction-field {
+  grid-column: 1 / -1;
+  margin: 0;
 }
 .calendar-reschedule-bar.is-saving {
   cursor: progress;

@@ -591,6 +591,8 @@ const server = createServer(async (req, res) => {
       if (url.pathname === "/api/clients/matches") return json({ matches: [] });
       if (url.pathname === "/api/tags" && req.method === "GET")
         return json({ clientTags: [], appointmentTags: [] });
+      if (url.pathname === "/api/calendar-corrections" && req.method === "GET")
+        return json({ correction: null });
       if (
         /^\/api\/clients\/[^/]+\/history$/.test(url.pathname) &&
         req.method === "GET"
@@ -1004,6 +1006,7 @@ async function scenario(name, device, run) {
   );
   const page = await context.newPage(),
     errors = [];
+  await page.clock.install({ time: new Date("2026-09-30T12:00:00Z") });
   page.on("pageerror", (e) => errors.push(e.message));
   page.setDefaultTimeout(10000);
   const open = async () => {

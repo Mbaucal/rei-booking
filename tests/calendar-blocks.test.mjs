@@ -105,6 +105,7 @@ test("Calendar blocks Worker + D1: full-day notes, private projections and atomi
     await readFile("migrations/0001_core.sql", "utf8"),
   ))
     await db.prepare(query).run();
+  const fixtureYear = new Date().getUTCFullYear() + 1;
   const ts = new Date().toISOString();
   for (const id of ["t1", "t2", "t3"])
     await sql(
@@ -209,7 +210,7 @@ test("Calendar blocks Worker + D1: full-day notes, private projections and atomi
   await t.test(
     "owner/reception CRUD, immutable creation, stale writes, soft deletion and transactional audit",
     async () => {
-      const date = "2026-10-01";
+      const date = `${fixtureYear}-10-01`;
       const made = await addBlock(date, { start: 0, duration: 5 }, "reception");
       assert.equal(made.start, 0);
       assert.equal(made.version, 1);
@@ -288,7 +289,7 @@ test("Calendar blocks Worker + D1: full-day notes, private projections and atomi
   await t.test(
     "authentication, origin, CSRF, role projection and private read boundaries",
     async () => {
-      const date = "2026-10-02",
+      const date = `${fixtureYear}-10-02`,
         made = await addBlock(date);
       expect(
         await request(
@@ -367,7 +368,7 @@ test("Calendar blocks Worker + D1: full-day notes, private projections and atomi
   await t.test(
     "strict full-day input, range boundaries, valid resources and unchanged appointment hours",
     async () => {
-      const date = "2026-10-03";
+      const date = `${fixtureYear}-10-03`;
       const full = await addBlock(date, {
         start: 0,
         duration: 1440,
@@ -412,12 +413,14 @@ test("Calendar blocks Worker + D1: full-day notes, private projections and atomi
       for (const query of [
         "",
         "from=bad",
-        "from=2026-10-02&to=2026-10-01",
-        "from=2026-10-01&to=2026-11-01",
+        `from=${fixtureYear}-10-02&to=${fixtureYear}-10-01`,
+        `from=${fixtureYear}-10-01&to=${fixtureYear}-11-01`,
       ])
         expect(await request("/calendar-blocks?" + query), 400);
       expect(
-        await request("/calendar-blocks?from=2026-10-01&to=2026-10-31"),
+        await request(
+          `/calendar-blocks?from=${fixtureYear}-10-01&to=${fixtureYear}-10-31`,
+        ),
         200,
       );
       for (const extra of [
@@ -436,7 +439,7 @@ test("Calendar blocks Worker + D1: full-day notes, private projections and atomi
   await t.test(
     "blocking therapist entries conflict both ways; notes overlap; adjacent intervals are allowed",
     async () => {
-      const date = "2026-10-04";
+      const date = `${fixtureYear}-10-04`;
       await addBlock(date);
       await addBlock(date, { blocksAvailability: false });
       await addBlock(date, { blocksAvailability: false });
@@ -468,7 +471,7 @@ test("Calendar blocks Worker + D1: full-day notes, private projections and atomi
   await t.test(
     "one-table and whole-room scopes preserve the other bed and enforce both directions",
     async () => {
-      const date = "2026-10-05";
+      const date = `${fixtureYear}-10-05`;
       await addBlock(date, { resourceType: "room", resourceId: "r1", bed: 0 });
       await addAppointment(date, { bed: 1 });
       expect(
@@ -495,7 +498,7 @@ test("Calendar blocks Worker + D1: full-day notes, private projections and atomi
         ),
         409,
       );
-      const otherDate = "2026-10-06";
+      const otherDate = `${fixtureYear}-10-06`;
       await addBlock(otherDate, {
         resourceType: "room",
         resourceId: "r1",
@@ -516,7 +519,7 @@ test("Calendar blocks Worker + D1: full-day notes, private projections and atomi
         );
       }
       await addAppointment(otherDate, { roomId: "r2" });
-      const emptyDate = "2026-10-07";
+      const emptyDate = `${fixtureYear}-10-07`;
       await addBlock(emptyDate, {
         resourceType: "room",
         resourceId: "r1",
@@ -533,7 +536,7 @@ test("Calendar blocks Worker + D1: full-day notes, private projections and atomi
   await t.test(
     "failed updates and inline-client bookings roll back, retaining old reservations and audit",
     async () => {
-      const date = "2026-10-08",
+      const date = `${fixtureYear}-10-08`,
         a = await addAppointment(date),
         b = await addBlock(date, { start: 660 });
       const auditCount = () =>
@@ -643,7 +646,7 @@ test("Calendar blocks Worker + D1: full-day notes, private projections and atomi
   await t.test(
     "cancelled/no-show appointments release; reactivation conflicts; notes do not affect reports",
     async () => {
-      const date = "2026-09-10";
+      const date = `${fixtureYear}-09-10`;
       for (const [i, status] of ["cancelled", "no_show"].entries()) {
         const a = await addAppointment(date, { start: 600 + i * 60, status });
         await addBlock(date, { start: a.start });
@@ -716,7 +719,7 @@ test("Calendar blocks Worker + D1: full-day notes, private projections and atomi
   await t.test(
     "full-day note reassignment preserves text, duration and creation while incrementing the version",
     async () => {
-      const date = "2026-10-11",
+      const date = `${fixtureYear}-10-11`,
         original = await addBlock(date, {
           start: 0,
           duration: 1440,
@@ -781,7 +784,7 @@ test("Calendar blocks Worker + D1: full-day notes, private projections and atomi
   await t.test(
     "cross-resource blocking moves reject occupied scope atomically and release the old resource after success",
     async () => {
-      const date = "2026-10-12";
+      const date = `${fixtureYear}-10-12`;
       await addAppointment(date, { therapistId: "t2", bed: 0 });
       const original = await addBlock(date);
       expect(
@@ -838,7 +841,7 @@ test("Calendar blocks Worker + D1: full-day notes, private projections and atomi
   await t.test(
     "concurrent block/block and block/appointment writes have exactly one winner",
     async () => {
-      const date = "2026-10-09";
+      const date = `${fixtureYear}-10-09`;
       const blocks = await Promise.all(
         Array.from({ length: 5 }, () =>
           request("/calendar-blocks", "POST", block(date)),
@@ -915,7 +918,7 @@ test("Calendar blocks Worker + D1: full-day notes, private projections and atomi
   await t.test(
     "weekly availability remains in force; full-day blocks may be outside staff hours",
     async () => {
-      const date = "2026-10-10",
+      const date = `${fixtureYear}-10-10`,
         week = defaultWeek().map((d) => ({ ...d, enabled: false }));
       await sql(
         "UPDATE therapists SET weekly_json=? WHERE id='t3'",
@@ -958,7 +961,8 @@ test("Calendar blocks Worker + D1: full-day notes, private projections and atomi
         409,
       );
       assert.deepEqual(
-        expect(await request("/calendar-blocks?from=2026-11-01"), 200).blocks,
+        expect(await request(`/calendar-blocks?from=${fixtureYear}-11-01`), 200)
+          .blocks,
         [],
       );
     },

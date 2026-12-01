@@ -179,6 +179,7 @@ test("Monthly Worker + D1: immutable archive, scheduler, privacy and reliable no
   const a = (
     await create("/appointments", {
       date: period + "-05",
+      correctionReason: "Set up the closed-month report fixture",
       start: 600,
       duration: 90,
       therapistId: therapist,
@@ -195,6 +196,7 @@ test("Monthly Worker + D1: immutable archive, scheduler, privacy and reliable no
   ).appointment;
   await create("/appointments", {
     date: prior + "-03",
+    correctionReason: "Set up the comparison-month report fixture",
     start: 600,
     duration: 90,
     therapistId: therapist,

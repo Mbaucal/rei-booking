@@ -19,6 +19,11 @@ import {
 } from "./calendar-geometry.js";
 import { mountCalendarReschedule } from "./calendar-reschedule.js";
 import {
+  calendarCorrectionField,
+  mountCalendarCorrectionField,
+  requiresCalendarCorrection,
+} from "./calendar-corrections.js";
+import {
   isImportedAppointment,
   calendarHistoryTherapists,
   calendarHistoryEventHTML,
@@ -330,6 +335,31 @@ function formError(error) {
     $("form-error").textContent = error.message;
     $("form-error").hidden = false;
   } else toast(error.message);
+}
+function showCalendarCorrectionSummary(entity, id) {
+  if (!owner()) return;
+  const epoch = drawerEpoch,
+    session = sessionEpoch;
+  const query = new URLSearchParams({ entity, id });
+  void api(`/calendar-corrections?${query}`)
+    .then(({ correction }) => {
+      if (
+        !correction ||
+        !owner() ||
+        !$("drawer").open ||
+        drawerEpoch !== epoch ||
+        sessionEpoch !== session
+      )
+        return;
+      const summary = document.createElement("p");
+      summary.id = "calendar-correction-summary";
+      summary.className = "calendar-correction-summary";
+      summary.textContent = `Corrected by ${correction.actorName}, ${stamp(correction.createdAt)}: ${correction.reason}`;
+      $("drawer-content").append(summary);
+    })
+    .catch(() => {
+      // Correction history is supplemental to the drawer's primary action.
+    });
 }
 function bindForm(id, save, label = "Save changes") {
   $("drawer-footer").innerHTML =
@@ -1238,6 +1268,7 @@ function renderCalendar() {
   const eligible = (a) =>
     !isImportedAppointment(a) && ["booked", "confirmed"].includes(a.status);
   if (operator()) {
+    const historicalCorrection = requiresCalendarCorrection(today(), date);
     const refreshAfterMove = async (response, { kind, id }) => {
       if (!sameCalendar() || calendarReschedule?.isActive()) return;
       try {
@@ -1263,11 +1294,15 @@ function renderCalendar() {
     };
     calendarReschedule = mountCalendarReschedule({
       root: scroll,
+      today,
       getContext: () => ({
         date,
         role: state.user.role,
+        historicalCorrection,
         resources: resources("all").filter(
-          (r) => !r.historyOnly && (r.kind === "room" || r.active),
+          (r) =>
+            !r.historyOnly &&
+            (r.kind === "room" || r.active || historicalCorrection),
         ),
         appointments: state.appointments.filter(eligible),
         blockingAppointments: state.appointments,
@@ -1394,8 +1429,19 @@ function updateClock() {
 }
 async function appointmentDialog(existing = null, defaults = {}) {
   if (!operator()) return;
+  const openingDate = existing?.date || defaults.date || state.date;
   const needsTreatment = !state.catalogue.services.some((s) => s.active);
-  const needsTherapist = !state.catalogue.therapists.some((t) => t.active);
+  const therapistsForDate = (date) => {
+    const historical = requiresCalendarCorrection(today(), date);
+    return state.catalogue.therapists.filter(
+      (t) =>
+        historical ||
+        t.active ||
+        (date === existing?.date && t.id === existing?.therapistId),
+    );
+  };
+  const initialTherapists = therapistsForDate(openingDate);
+  const needsTherapist = !initialTherapists.length;
   if (!existing && (needsTreatment || needsTherapist)) {
     showDrawer(
       "Set up bookings",
@@ -1409,7 +1455,6 @@ async function appointmentDialog(existing = null, defaults = {}) {
       $("booking-team-setup").onclick = () => setPage("team");
     return;
   }
-  const openingDate = existing?.date || defaults.date || state.date;
   showDrawer(
     existing ? "Appointment details" : "New appointment",
     prettyDate(openingDate),
@@ -1463,7 +1508,8 @@ async function appointmentDialog(existing = null, defaults = {}) {
       start: 600,
       duration: first.duration,
       serviceId: first.id,
-      therapistId: state.catalogue.therapists.find((t) => t.active).id,
+      therapistId:
+        initialTherapists.find((t) => t.active)?.id || initialTherapists[0].id,
       roomId: "r1",
       bed: 0,
       status: "booked",
@@ -1508,10 +1554,8 @@ async function appointmentDialog(existing = null, defaults = {}) {
       <section class="booking-form-section" aria-labelledby="booking-resources-heading">
         <h3 id="booking-resources-heading" class="booking-section-heading">Therapist &amp; room</h3>
         <div class="fields booking-section-fields">
-          <label class="wide"><span>Therapist</span><select name="therapistId">${opts(
-            state.catalogue.therapists.filter(
-              (t) => t.active || t.id === a.therapistId,
-            ),
+          <label class="wide"><span>Therapist</span><select name="therapistId" required>${opts(
+            initialTherapists,
             a.therapistId,
           )}</select></label>
           <label><span>Room</span><select name="roomId" id="booking-room">${opts(state.catalogue.rooms, a.roomId)}</select></label>
@@ -1526,6 +1570,7 @@ async function appointmentDialog(existing = null, defaults = {}) {
           <label class="wide"><span>Appointment note</span><textarea name="note" rows="3" maxlength="2000">${esc(a.note)}</textarea></label>
         </div>
       </section>
+      ${calendarCorrectionField("appointment-correction-reason")}
       ${existing ? `<p class="hint">Booked on ${esc(stamp(a.createdAt))}</p>` : ""}${errorBox()}
     </form>`,
   );
@@ -1564,6 +1609,11 @@ async function appointmentDialog(existing = null, defaults = {}) {
       ? { newClient: true }
       : { id: $("booking-client").value || null };
   const updateTagClient = () => bookingTags.setClient(selectedTagClient());
+  const correctionFields = mountCalendarCorrectionField(
+    form,
+    today,
+    existing?.date,
+  );
   const summaryFields = new Set([
     "date",
     "start",
@@ -1585,6 +1635,16 @@ async function appointmentDialog(existing = null, defaults = {}) {
   };
   for (const eventName of ["input", "change"])
     form.addEventListener(eventName, (event) => {
+      if (event.target === form.elements.date) {
+        const picker = form.elements.therapistId,
+          choices = therapistsForDate(event.target.value);
+        if (
+          choices.length !== picker.options.length ||
+          choices.some((t, index) => t.id !== picker.options[index].value)
+        ) {
+          picker.innerHTML = opts(choices, picker.value);
+        }
+      }
       if (summaryFields.has(event.target.name)) refreshSummary();
     });
   let availability = null;
@@ -1737,6 +1797,7 @@ async function appointmentDialog(existing = null, defaults = {}) {
         clientId: fd.get("clientId") || null,
         requestedTherapistId: fd.get("requestedTherapistId") || null,
         note: fd.get("note"),
+        ...correctionFields(fd),
         ...(existing ? { version: existing.version } : {}),
       };
       if (owner()) {
@@ -1779,6 +1840,7 @@ async function appointmentDialog(existing = null, defaults = {}) {
       feedback: $("booking-availability"),
       catalogue: state.catalogue,
       defaults,
+      isHistorical: (date) => requiresCalendarCorrection(today(), date),
       loadAppointments: (date) => api(`/appointments?from=${date}&to=${date}`),
       applyResources: (selected) => {
         form.elements.therapistId.value = selected.therapistId;
@@ -1803,6 +1865,7 @@ function calendarBlockDetails(block) {
       catalogue: state.catalogue,
     }),
   );
+  showCalendarCorrectionSummary("block", block.id);
   if (!operator()) return;
   const epoch = drawerEpoch,
     session = sessionEpoch,
@@ -1826,28 +1889,16 @@ function calendarBlockDetails(block) {
     const remove = $("calendar-block-remove"),
       edit = $("calendar-block-edit"),
       move = $("calendar-block-reschedule");
-    if (
-      !current() ||
-      remove.disabled ||
-      !confirm("Remove this calendar entry?")
-    )
+    if (!current() || remove.disabled) return;
+    if (requiresCalendarCorrection(today(), block.date)) {
+      removePastCalendarBlock(block);
       return;
+    }
+    if (!confirm("Remove this calendar entry?")) return;
     remove.disabled = edit.disabled = move.disabled = true;
     $("calendar-block-error").hidden = true;
     try {
-      await api("/calendar-blocks/" + encodeURIComponent(block.id), {
-        method: "DELETE",
-        body: { version: block.version },
-      });
-      if (!current()) return;
-      closeDrawer();
-      try {
-        await loadCalendar();
-      } catch (error) {
-        if (sessionEpoch === session && state.page === "calendar")
-          showAppError(error);
-      }
-      if (sessionEpoch === session) toast("Calendar entry removed.");
+      await deleteCalendarBlock(block, current);
     } catch (error) {
       if (!current()) return;
       $("calendar-block-error").textContent = error.message;
@@ -1855,6 +1906,42 @@ function calendarBlockDetails(block) {
       remove.disabled = edit.disabled = move.disabled = false;
     }
   };
+}
+async function deleteCalendarBlock(block, current, correction = {}) {
+  const session = sessionEpoch;
+  await api("/calendar-blocks/" + encodeURIComponent(block.id), {
+    method: "DELETE",
+    body: { version: block.version, ...correction },
+  });
+  if (!current()) return;
+  closeDrawer();
+  try {
+    await loadCalendar();
+  } catch (error) {
+    if (sessionEpoch === session && state.page === "calendar")
+      showAppError(error);
+  }
+  if (sessionEpoch === session) toast("Calendar entry removed.");
+}
+function removePastCalendarBlock(block) {
+  showDrawer(
+    "Remove calendar entry",
+    prettyDate(block.date),
+    `<form id="calendar-block-remove-form"><p>Remove ${esc(block.title)} from the calendar?</p>${calendarCorrectionField("block-remove-correction-reason")}${errorBox()}</form>`,
+  );
+  const form = $("calendar-block-remove-form");
+  const correctionFields = mountCalendarCorrectionField(
+    form,
+    today,
+    block.date,
+  );
+  bindForm(
+    form.id,
+    (data, current) =>
+      deleteCalendarBlock(block, current, correctionFields(data)),
+    "Remove calendar entry",
+  );
+  $("form-cancel").onclick = () => calendarBlockDetails(block);
 }
 function calendarBlockDialog(existing = null, defaults = {}) {
   if (!operator()) return;
@@ -1893,7 +1980,7 @@ function calendarBlockDialog(existing = null, defaults = {}) {
   showDrawer(
     existing ? "Edit blocked time" : "Add blocked time",
     prettyDate(b.date),
-    `<form id="calendar-block-form"><div class="fields"><label class="wide"><span>Title</span><input name="title" value="${esc(b.title)}" maxlength="120" required></label>${input("date", "Date", b.date, "date", "required")}${input("start", "Start time", clock(b.start), "time", 'step="300" required')}${input("duration", "Duration (minutes)", b.duration, "number", 'min="5" max="1440" step="5" required')}<label><span>Resource type</span><select name="resourceType" id="block-resource-type">${types.map((t) => `<option value="${t}" ${t === type ? "selected" : ""}>${t === "room" ? "Room" : "Therapist"}</option>`).join("")}</select></label><label class="wide"><span>Resource</span><select name="resourceId" id="block-resource"></select></label><label id="block-table-field"><span>Table</span><select name="bed" id="block-table"></select></label><label class="wide"><span>Note · optional</span><textarea name="note" rows="4" maxlength="2000">${esc(b.note || "")}</textarea></label></div><label class="check"><input name="blocksAvailability" type="checkbox" ${b.blocksAvailability ? "checked" : ""}>Block availability</label><p class="hint" id="block-availability-help">Turn this off for a reminder or call note. Notes stay on the calendar without preventing appointments.</p><p class="hint">Calendar entries can run from 00:00 to 24:00 on one day, in 5-minute steps.</p>${errorBox()}</form>`,
+    `<form id="calendar-block-form"><div class="fields"><label class="wide"><span>Title</span><input name="title" value="${esc(b.title)}" maxlength="120" required></label>${input("date", "Date", b.date, "date", "required")}${input("start", "Start time", clock(b.start), "time", 'step="300" required')}${input("duration", "Duration (minutes)", b.duration, "number", 'min="5" max="1440" step="5" required')}<label><span>Resource type</span><select name="resourceType" id="block-resource-type">${types.map((t) => `<option value="${t}" ${t === type ? "selected" : ""}>${t === "room" ? "Room" : "Therapist"}</option>`).join("")}</select></label><label class="wide"><span>Resource</span><select name="resourceId" id="block-resource"></select></label><label id="block-table-field"><span>Table</span><select name="bed" id="block-table"></select></label><label class="wide"><span>Note · optional</span><textarea name="note" rows="4" maxlength="2000">${esc(b.note || "")}</textarea></label></div><label class="check"><input name="blocksAvailability" type="checkbox" ${b.blocksAvailability ? "checked" : ""}>Block availability</label><p class="hint" id="block-availability-help">Turn this off for a reminder or call note. Notes stay on the calendar without preventing appointments.</p><p class="hint">Calendar entries can run from 00:00 to 24:00 on one day, in 5-minute steps.</p>${calendarCorrectionField("block-correction-reason")}${errorBox()}</form>`,
   );
   const form = $("calendar-block-form"),
     epoch = drawerEpoch,
@@ -1907,6 +1994,11 @@ function calendarBlockDialog(existing = null, defaults = {}) {
     sessionEpoch === session &&
     state.page === "calendar" &&
     operator();
+  const correctionFields = mountCalendarCorrectionField(
+    form,
+    today,
+    existing?.date,
+  );
   form.elements.blocksAvailability.setAttribute(
     "aria-describedby",
     "block-availability-help",
@@ -1974,6 +2066,7 @@ function calendarBlockDialog(existing = null, defaults = {}) {
             title: data.get("title").trim(),
             note: data.get("note").trim(),
             blocksAvailability: data.has("blocksAvailability"),
+            ...correctionFields(data),
             ...(existing ? { version: existing.version } : {}),
           },
         },
@@ -2031,6 +2124,8 @@ function appointmentDetails(a) {
         operator(),
     });
   }
+  if (!isImportedAppointment(a))
+    showCalendarCorrectionSummary("appointment", a.id);
   if ($("appointment-summary-edit"))
     $("appointment-summary-edit").onclick = () =>
       appointmentDialog(a).catch(showAppError);
