@@ -1541,6 +1541,16 @@ async function bodyPoint(locator) {
   assert.ok(box, "Appointment is rendered");
   return { x: box.x + Math.min(40, box.width / 2), y: box.y + 24 };
 }
+function waitForCalendarRead(page) {
+  return page.waitForResponse((response) => {
+    const url = new URL(response.url());
+    return (
+      response.request().method() === "GET" &&
+      url.pathname === "/api/appointments" &&
+      url.searchParams.get("from") === date
+    );
+  });
+}
 async function touchStart(page, point) {
   const cdp = await page.context().newCDPSession(page);
   const send = (type, at = point) =>
@@ -5202,22 +5212,27 @@ try {
           { start: 665, resourceId: second },
           { start: 660, resourceId: first },
         ].entries()) {
-          const response = page.waitForResponse(
-            (r) =>
-              r.request().method() === "PUT" &&
-              r.url().endsWith("/api/calendar-blocks/mouse-block"),
-          );
-          await moveBlockPointer(
-            page,
-            original.id,
-            resourceType,
-            target.resourceId,
-            target.start,
-          );
-          assert.equal((await response).status(), 200);
+          const [response, refreshed] = await Promise.all([
+            page.waitForResponse(
+              (r) =>
+                r.request().method() === "PUT" &&
+                r.url().endsWith("/api/calendar-blocks/mouse-block"),
+            ),
+            waitForCalendarRead(page),
+            moveBlockPointer(
+              page,
+              original.id,
+              resourceType,
+              target.resourceId,
+              target.start,
+            ),
+          ]);
+          assert.equal(response.status(), 200);
           await page
             .locator("#calendar-reschedule-bar")
             .waitFor({ state: "hidden" });
+          await refreshed.finished();
+          await renderedFrames(page);
           await page
             .locator(
               `[data-resource="${target.resourceId}"] [data-calendar-block="${original.id}"]`,
@@ -5294,14 +5309,7 @@ try {
               r.request().method() === "PUT" &&
               r.url().endsWith("/api/calendar-blocks/scope-block"),
           ),
-          page.waitForResponse((r) => {
-            const url = new URL(r.url());
-            return (
-              r.request().method() === "GET" &&
-              url.pathname === "/api/appointments" &&
-              url.searchParams.get("from") === date
-            );
-          }),
+          waitForCalendarRead(page),
           page.locator("#calendar-reschedule-save").click(),
         ]);
         assert.equal(response.status(), 200);
