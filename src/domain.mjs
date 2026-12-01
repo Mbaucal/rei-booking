@@ -123,6 +123,8 @@ export function projectAppointment(row, role) {
       updatedAt: row.updated_at,
       cancelledAt: row.cancelled_at,
     });
+  if ((role === "owner" || role === "reception") && row.has_tags !== undefined)
+    out.hasTags = Boolean(row.has_tags);
   if (role === "owner")
     Object.assign(out, {
       grossCents: row.gross_cents,

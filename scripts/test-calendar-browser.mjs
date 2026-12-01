@@ -592,6 +592,13 @@ const server = createServer(async (req, res) => {
       if (url.pathname === "/api/tags" && req.method === "GET")
         return json({ clientTags: [], appointmentTags: [] });
       if (
+        req.method === "GET" &&
+        /^\/api\/clients\/[^/]+\/calendar-context$/.test(url.pathname)
+      )
+        return json(
+          f.clientCalendarContext || { staffAlert: "", noShowCount: 0 },
+        );
+      if (
         /^\/api\/clients\/[^/]+\/history$/.test(url.pathname) &&
         req.method === "GET"
       )
@@ -3855,6 +3862,11 @@ try {
       device,
       async ({ page, f, open }) => {
         const target = denseSchedule(f);
+        target.hasTags = true;
+        f.clientCalendarContext = {
+          staffAlert: "Fictional staff alert for the calendar.",
+          noShowCount: 2,
+        };
         await open();
         await denseView(page);
         assert.equal(await page.locator(".calendar-column").count(), 3);
@@ -3876,6 +3888,14 @@ try {
           "Four 15-minute grid divisions fit one rendered hour",
         );
         const event = page.locator('[data-appointment="dense-target"]');
+        assert.match(
+          await event.getAttribute("aria-label"),
+          /19:00–20:30.*Has tags/,
+        );
+        assert.equal(
+          await event.locator(".appointment-tag-indicator").count(),
+          1,
+        );
         const original = await event.boundingBox();
         assert.ok(
           Math.abs(
@@ -3888,6 +3908,10 @@ try {
           await event.hover();
           const card = page.locator("#appointment-hover");
           await card.waitFor();
+          await card.getByText("2 no-shows", { exact: true }).waitFor();
+          await card
+            .getByText(f.clientCalendarContext.staffAlert, { exact: true })
+            .waitFor();
           const cardBox = await withinViewport(
             page,
             card,
@@ -3913,6 +3937,10 @@ try {
           );
           assert.match(await card.textContent(), /90 minutes/);
           assert.match(await card.textContent(), /QA Therapist A requested/);
+          assert.equal(
+            await card.getByRole("img", { name: "Has tags" }).count(),
+            1,
+          );
           assert.equal(
             await card.locator(".appointment-treatment-price").count(),
             1,
@@ -3943,6 +3971,10 @@ try {
           "Appointment summary dialog",
         );
         const summary = page.locator("#drawer .appointment-summary");
+        await summary.getByText("2 no-shows", { exact: true }).waitFor();
+        await summary
+          .getByText(f.clientCalendarContext.staffAlert, { exact: true })
+          .waitFor();
         assert.match(
           await summary.textContent(),
           /QA Signature Thai and Aroma Massage/,
@@ -3992,7 +4024,11 @@ try {
       `${role} hover and summary enforce field privacy`,
       desktop,
       async ({ page, f, open }) => {
-        denseSchedule(f);
+        denseSchedule(f).hasTags = true;
+        f.clientCalendarContext = {
+          staffAlert: "Private staff alert for QA",
+          noShowCount: 2,
+        };
         f.role = role;
         await open();
         await denseView(page);
@@ -4000,6 +4036,15 @@ try {
         await event.hover();
         const hover = page.locator("#appointment-hover");
         await hover.waitFor();
+        const markers = role === "therapist" ? 0 : 1;
+        assert.equal(
+          await event.locator(".appointment-tag-indicator").count(),
+          markers,
+        );
+        assert.equal(
+          await hover.getByRole("img", { name: "Has tags" }).count(),
+          markers,
+        );
         assert.equal(
           await hover.locator(".appointment-treatment-price").count(),
           0,
@@ -4021,6 +4066,13 @@ try {
         assert.match(await summary.textContent(), /90 minutes/);
         assert.match(await summary.textContent(), /QA Therapist A requested/);
         if (role === "therapist") {
+          assert.doesNotMatch(
+            await summary.textContent(),
+            /no-shows|Private staff alert/i,
+          );
+          assert.ok(
+            !f.requests.some(({ path }) => path.endsWith("/calendar-context")),
+          );
           assert.doesNotMatch(
             await summary.textContent(),
             /Fictional Long-Name|PRIVATE QA/,
