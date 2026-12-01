@@ -40,6 +40,7 @@ import { openVoucherRedemption } from "./voucher-redemption.js";
 import { renderReports } from "./reports.js";
 import { renderReportAccess } from "./report-access.js";
 import { renderSales } from "./sales.js";
+import { mountTagEditor, mountTagSummary } from "./tag-editor.js";
 import {
   canOpenPage,
   readPageLocation,
@@ -1482,8 +1483,9 @@ async function appointmentDialog(existing = null, defaults = {}) {
         <h3 id="booking-client-heading" class="booking-section-heading">Client</h3>
         <div class="booking-client-controls"><div id="booking-client-photo"></div>
           <label><span>Find a client</span><input id="booking-client-search" type="search" placeholder="Search name, phone, email or Instagram"></label>
-          <label><span>Selected client</span><select name="clientId" id="booking-client">${opts(state.clients, a.clientId, "Walk-in · no client selected")}</select></label>
+          <div class="booking-client-selection"><label><span>Selected client</span><select name="clientId" id="booking-client">${opts(state.clients, a.clientId, "Walk-in · no client selected")}</select></label>${state.preview ? "" : '<button class="btn tag-add" type="button" id="booking-tag-add">Add tag</button>'}</div>
           ${!existing ? '<label class="check"><input type="checkbox" id="new-client-check">Create a new client</label><fieldset id="new-client-fields" hidden disabled><legend>New client</legend><div class="fields booking-section-fields">' + input("newName", "Full name", "", "text", 'maxlength="100"') + input("newPhone", "Phone · optional", "", "tel") + input("newEmail", "Email · optional", "", "email") + input("newInstagram", "Instagram · optional", "", "text", 'maxlength="250" placeholder="@username or profile URL"') + '<label class="wide"><span>Client note</span><textarea name="newNote" maxlength="2000"></textarea></label><div id="booking-client-matches" class="client-matches wide" hidden></div>' + "</div></fieldset>" : ""}
+          <div id="booking-tags"></div>
           ${existing?.clientId ? '<button class="btn link" type="button" id="booking-open-profile">Open client profile</button>' : ""}
         </div>
       </section>
@@ -1545,6 +1547,23 @@ async function appointmentDialog(existing = null, defaults = {}) {
           `<option value="${i}" ${i === selected ? "selected" : ""}>Table ${i + 1}</option>`,
       ).join("");
     };
+  const bookingTags = mountTagEditor({
+    root: $("booking-tags"),
+    addButton: $("booking-tag-add"),
+    prefix: "booking",
+    api,
+    isCurrent: formCurrent,
+    isBusy: () => $("form-save")?.disabled,
+    clientId: $("booking-client").value || null,
+    appointmentId: existing?.id,
+    booking: true,
+    open: defaults.openTags,
+  });
+  const selectedTagClient = () =>
+    $("new-client-check")?.checked
+      ? { newClient: true }
+      : { id: $("booking-client").value || null };
+  const updateTagClient = () => bookingTags.setClient(selectedTagClient());
   const summaryFields = new Set([
     "date",
     "start",
@@ -1594,7 +1613,7 @@ async function appointmentDialog(existing = null, defaults = {}) {
     });
     const version = state.version;
     button.onclick = () => {
-      if (dirty) {
+      if (dirty || bookingTags.changesFor(selectedTagClient())) {
         toast("Save your appointment changes before opening voucher payment.");
         return;
       }
@@ -1665,6 +1684,7 @@ async function appointmentDialog(existing = null, defaults = {}) {
         : "";
   };
   $("booking-client").addEventListener("change", showClientPhoto);
+  $("booking-client").addEventListener("change", updateTagClient);
   showClientPhoto();
   let searchSequence = 0;
   $("booking-client-search").oninput = async () => {
@@ -1697,6 +1717,7 @@ async function appointmentDialog(existing = null, defaults = {}) {
       form.elements.newName.required = enabled;
       $("booking-client").disabled = enabled;
       showClientPhoto();
+      updateTagClient();
     };
   if (existing?.clientId)
     $("booking-open-profile").onclick = () =>
@@ -1730,6 +1751,11 @@ async function appointmentDialog(existing = null, defaults = {}) {
           instagram: fd.get("newInstagram"),
           note: fd.get("newNote"),
         };
+      const tagChanges = bookingTags.changesFor({
+        id: body.clientId,
+        newClient: !!body.newClient,
+      });
+      if (tagChanges) body.tagChanges = tagChanges;
       availability?.suspend();
       try {
         await api("/appointments" + (existing ? "/" + existing.id : ""), {
@@ -1971,6 +1997,40 @@ function appointmentDetails(a) {
       variant: "summary",
     }),
   );
+  if (operator() && !isImportedAppointment(a)) {
+    const client = $("drawer-content").querySelector(
+        ".appointment-summary-client",
+      ),
+      name = client.querySelector("h3"),
+      root = document.createElement("div"),
+      epoch = drawerEpoch,
+      session = sessionEpoch;
+    if (!state.preview) {
+      const heading = document.createElement("div");
+      heading.className = "tag-name-row";
+      name.before(heading);
+      heading.append(name);
+      heading.insertAdjacentHTML(
+        "beforeend",
+        '<button class="btn tag-add" type="button" id="summary-tag-add">Add tag</button>',
+      );
+      $("summary-tag-add").onclick = () =>
+        appointmentDialog(a, { openTags: true }).catch(showAppError);
+    }
+    root.id = "summary-tags";
+    client.after(root);
+    mountTagSummary({
+      root,
+      api,
+      clientId: a.clientId,
+      appointmentId: a.id,
+      isCurrent: () =>
+        $("drawer").open &&
+        drawerEpoch === epoch &&
+        sessionEpoch === session &&
+        operator(),
+    });
+  }
   if ($("appointment-summary-edit"))
     $("appointment-summary-edit").onclick = () =>
       appointmentDialog(a).catch(showAppError);
@@ -2107,7 +2167,7 @@ async function clientProfile(id, back = null) {
     showDrawer(
       c.name,
       "Client profile",
-      `<div class="profile-top">${avatar("clients", c, esc)}<div><h3>${esc(c.name)}</h3><p class="hint">${esc(c.phone || "No phone")}<br>${esc(c.email || "No email")}${c.instagram ? `<br><a href="https://www.instagram.com/${encodeURIComponent(c.instagram)}/" target="_blank" rel="noopener noreferrer">@${esc(c.instagram)}</a>` : ""}</p></div></div><h3 class="form-section">Client note</h3><p class="client-note">${esc(c.note || "No client note yet.")}</p>`,
+      `<div class="profile-top">${avatar("clients", c, esc)}<div class="profile-contact"><div class="tag-name-row"><h3>${esc(c.name)}</h3>${state.preview ? "" : '<button class="btn tag-add" id="profile-tag-add" type="button">Add tag</button>'}</div><div id="profile-tags"></div><p class="hint">${esc(c.phone || "No phone")}<br>${esc(c.email || "No email")}${c.instagram ? `<br><a href="https://www.instagram.com/${encodeURIComponent(c.instagram)}/" target="_blank" rel="noopener noreferrer">@${esc(c.instagram)}</a>` : ""}</p></div></div><h3 class="form-section">Client note</h3><p class="client-note">${esc(c.note || "No client note yet.")}</p>`,
     );
     const bookingsRoot = document.createElement("section");
     bookingsRoot.id = "client-native-bookings";
@@ -2122,6 +2182,14 @@ async function clientProfile(id, back = null) {
       drawerEpoch === profileEpoch &&
       sessionEpoch === profileSession &&
       operator();
+    mountTagEditor({
+      root: $("profile-tags"),
+      addButton: $("profile-tag-add"),
+      prefix: "profile",
+      api,
+      isCurrent: isProfileCurrent,
+      clientId: c.id,
+    });
     clientBookingsCleanup = mountClientBookings({
       root: bookingsRoot,
       api,

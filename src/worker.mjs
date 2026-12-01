@@ -67,6 +67,7 @@ import {
   ensureImportedTreatmentColours,
 } from "./treatment-colours.mjs";
 import { salesRoutes } from "./sales.mjs";
+import { appointmentTagStatements, tagRoutes } from "./tags.mjs";
 import { emailWebhook } from "./voucher-email.mjs";
 import { bonusInput, reportOptions, reportCSV } from "./reports.mjs";
 
@@ -382,6 +383,16 @@ async function saveAppointment(db, user, body, id) {
     };
   const recordId = id || randomUUID(),
     keys = Object.keys(values);
+  const tagQueries =
+    body.tagChanges === undefined
+      ? []
+      : await appointmentTagStatements(db, body.tagChanges, {
+          id: recordId,
+          mutationId: values.mutation_id,
+          clientId: values.client_id,
+          actorId: user.id,
+          time,
+        });
   const keepRule =
     old && (old.therapist_id === values.therapist_id || old.status === "done");
   const rule = keepRule
@@ -449,6 +460,7 @@ ON CONFLICT(appointment_id) DO UPDATE SET mode=excluded.mode,regular_rate=exclud
         ),
         appointmentQuery,
         ruleQuery,
+        ...tagQueries,
         stmt(
           db,
           "INSERT INTO audit_log(actor_id,action,entity,entity_id,after_json,created_at) VALUES(?,?,?,?,?,?)",
@@ -463,7 +475,9 @@ ON CONFLICT(appointment_id) DO UPDATE SET mode=excluded.mode,regular_rate=exclud
       ]),
     );
     saved = results[1].results[0];
-  } else saved = (await db.batch([appointmentQuery, ruleQuery]))[0].results[0];
+  } else
+    saved = (await db.batch([appointmentQuery, ruleQuery, ...tagQueries]))[0]
+      .results[0];
   if (!saved) fail(409, CONFLICT_MESSAGE);
   return json(
     {
@@ -542,6 +556,10 @@ async function routes(request, env) {
   if (reportAccessResponse) return reportAccessResponse;
   const accountResponse = await accountAccessRoutes(request, db, user);
   if (accountResponse) return accountResponse;
+  if (path === "/api/tags" || path.startsWith("/api/tags/")) {
+    const tags = await tagRoutes(request, db, user);
+    if (tags) return tags;
+  }
   await ensureReportSchema(db);
   await ensurePhotoSchema(db);
   await ensureClientContacts(db);
@@ -785,7 +803,10 @@ export default {
             ? error.message
             : "The request could not be completed.";
       const detail = String(error?.message || "");
-      if (detail.includes("photo_conflict")) {
+      if (detail.includes("target_tag_limit")) {
+        status = 409;
+        message = "Keep up to 20 tags per client or appointment.";
+      } else if (detail.includes("photo_conflict")) {
         status = 409;
         message = "This photo changed. Reopen the profile before saving again.";
       } else if (detail.includes("photo_missing_profile")) {

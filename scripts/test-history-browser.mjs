@@ -101,6 +101,8 @@ async function fixtureAPI(f, url, method, body, json) {
     return json({ appointments: [], blocks: [] });
   if (url.pathname === "/api/clients" && method === "GET")
     return json({ clients: f.clients });
+  if (url.pathname === "/api/tags" && method === "GET")
+    return json({ clientTags: [], appointmentTags: [] });
   if (
     /^\/api\/clients\/[^/]+\/history$/.test(url.pathname) &&
     method === "GET"
