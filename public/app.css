@@ -3308,7 +3308,7 @@ body:has(.is-rescheduling) .calendar-today-floating {
   height: 16px;
   margin-inline-start: auto;
   padding: 0;
-  color: #39534a;
+  color: inherit;
   font-size: 15px;
 }
 .calendar-event.is-native .appointment-tag-indicator {

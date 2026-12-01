@@ -289,6 +289,24 @@ function refreshCalendarAfterTagEdit() {
       });
   });
 }
+function sameCalendarCard(previous) {
+  const event = previous?.closest("[data-appointment]"),
+    calendar = $("calendar-body");
+  if (!event || !calendar || state.page !== "calendar") return null;
+  const resource = event.closest("[data-resource]");
+  let firstMatch;
+  for (const card of calendar.querySelectorAll("[data-appointment]")) {
+    if (card.dataset.appointment !== event.dataset.appointment) continue;
+    const column = card.closest("[data-resource]");
+    if (
+      column?.dataset.kind === resource?.dataset.kind &&
+      column?.dataset.resource === resource?.dataset.resource
+    )
+      return card;
+    firstMatch ??= card;
+  }
+  return firstMatch;
+}
 function closeDrawer() {
   accountAccess?.dispose();
   accountAccess = null;
@@ -304,6 +322,9 @@ function closeDrawer() {
   if (wasOpen) {
     const target = [
       drawerReturnFocus,
+      drawerReturnFocus?.isConnected
+        ? null
+        : sameCalendarCard(drawerReturnFocus),
       $("required-password-open"),
       $("calendar-view-options"),
       $("mobile-more"),
@@ -1104,21 +1125,9 @@ async function loadCalendar({ preserveEventFocus = false } = {}) {
   const focused = preserveEventFocus
     ? document.activeElement?.closest("[data-appointment]")
     : null;
-  const resource = focused?.closest("[data-resource]");
   renderCalendar();
-  if (focused && !focused.isConnected && resource) {
-    const replacement = Array.from(
-      $("calendar-body").querySelectorAll("[data-appointment]"),
-    ).find((card) => {
-      const column = card.closest("[data-resource]");
-      return (
-        card.dataset.appointment === focused.dataset.appointment &&
-        column?.dataset.kind === resource.dataset.kind &&
-        column.dataset.resource === resource.dataset.resource
-      );
-    });
-    replacement?.focus({ preventScroll: true });
-  }
+  if (focused && !focused.isConnected)
+    sameCalendarCard(focused)?.focus({ preventScroll: true });
 }
 function renderCalendarLoadState() {
   disposeCalendarUI();
