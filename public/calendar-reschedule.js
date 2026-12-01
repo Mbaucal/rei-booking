@@ -488,9 +488,21 @@ export function mountCalendarReschedule({
         label.textContent =
           related.name +
           (r.kind === "therapist" ? ` · table ${a.bed + 1}` : "");
+      const clientVisible =
+        context.role === "owner" || context.role === "reception";
+      const entry =
+        draft.kind === "block"
+          ? calendarBlockLabel(a, context.role)
+          : clientVisible
+            ? `${a.clientName || "Walk-in"} · ${a.serviceName}`
+            : a.serviceName;
+      const tags =
+        draft.kind === "appointment" && clientVisible && a.hasTags === true
+          ? " Has tags."
+          : "";
       preview.setAttribute(
         "aria-label",
-        `${draft.kind === "block" ? calendarBlockLabel(a, context.role) : a.serviceName}. Move draft ${calendarTime(a.start)} to ${calendarTime(a.start + a.duration)}. ${r.name}${draft.kind === "block" ? ` · ${blockScope(a)}` : ""}.`,
+        `${entry}. Move draft ${calendarTime(a.start)} to ${calendarTime(a.start + a.duration)}. ${r.name}${draft.kind === "block" ? ` · ${blockScope(a)}` : ""}.${tags}`,
       );
       column.append(preview);
       draft.previews.push(preview);

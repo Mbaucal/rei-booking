@@ -27,6 +27,7 @@ const appointment = {
   requestedTherapistId: "t2",
   clientId: "c1",
   clientName: "Fictional Customer",
+  hasTags: true,
   note: "Sensitive fictional note\nSecond line",
   netCents: 590000,
   grossCents: 650000,
@@ -59,7 +60,7 @@ test("owner summary shows real allowed details and only supported actions", () =
   assert.doesNotMatch(html, /Checkout|Repeat appointment|Recurrence/);
 });
 
-test("therapist rendering strips client identity, initials, notes, financial values and operator actions even from owner-shaped input", () => {
+test("therapist rendering strips client identity, tag presence, notes, financial values and operator actions even from owner-shaped input", () => {
   for (const variant of ["preview", "summary"]) {
     const html = appointmentDetailsHTML(appointment, {
       role: "therapist",
@@ -68,6 +69,8 @@ test("therapist rendering strips client identity, initials, notes, financial val
     });
     for (const value of [
       "Fictional Customer",
+      "Has tags",
+      "appointment-tag-indicator",
       "Sensitive fictional note",
       "RSD",
       "5,900",
@@ -105,6 +108,21 @@ test("reception sees clients without financial values; previews are noninteracti
   });
   assert.doesNotMatch(preview, /<button|Sensitive fictional note|Booked on/);
   assert.match(preview, /Fictional Customer/);
+  assert.match(
+    preview,
+    /class="appointment-tag-indicator" role="img" aria-label="Has tags"/,
+  );
+  assert.doesNotMatch(
+    appointmentDetailsHTML(
+      { ...appointment, hasTags: false },
+      {
+        role: "reception",
+        catalogue,
+        variant: "preview",
+      },
+    ),
+    /appointment-tag-indicator/,
+  );
 });
 
 test("walk-ins have no profile action and completed/cancelled appointments have no reschedule action", () => {

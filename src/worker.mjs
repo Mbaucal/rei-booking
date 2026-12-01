@@ -68,6 +68,7 @@ import {
 } from "./treatment-colours.mjs";
 import { salesRoutes } from "./sales.mjs";
 import { appointmentTagStatements, tagRoutes } from "./tags.mjs";
+import { ensureTagSchema } from "./tag-schema.mjs";
 import { emailWebhook } from "./voucher-email.mjs";
 import { bonusInput, reportOptions, reportCSV } from "./reports.mjs";
 
@@ -79,7 +80,14 @@ const one = (db, sql, ...args) => stmt(db, sql, ...args).first();
 const all = async (db, sql, ...args) =>
   (await stmt(db, sql, ...args).all()).results;
 const CONFLICT_MESSAGE = "This record changed. Refresh it before saving again.";
-const APP_SELECT = `SELECT a.*,s.color,c.name AS client_name FROM appointments a JOIN services s ON s.id=a.service_id LEFT JOIN clients c ON c.id=a.client_id`;
+const APP_COLUMNS = "a.*,s.color,c.name AS client_name";
+const APP_FROM =
+  "FROM appointments a JOIN services s ON s.id=a.service_id LEFT JOIN clients c ON c.id=a.client_id";
+const APP_SELECT = `SELECT ${APP_COLUMNS} ${APP_FROM}`;
+const APP_SELECT_WITH_TAGS = `SELECT ${APP_COLUMNS},(
+ EXISTS(SELECT 1 FROM appointment_tags WHERE appointment_id=a.id) OR
+ EXISTS(SELECT 1 FROM client_tags WHERE client_id=a.client_id)
+) AS has_tags ${APP_FROM}`;
 // Valid scrypt encoding with a fixed salt, used only to equalize missing-account work.
 const DUMMY_HASH =
   "scrypt$32768$8$3$00000000000000000000000000000000$0000000000000000000000000000000000000000000000000000000000000000";
@@ -441,6 +449,7 @@ ON CONFLICT(appointment_id) DO UPDATE SET mode=excluded.mode,regular_rate=exclud
     recordId,
     values.mutation_id,
   );
+  await ensureTagSchema(db);
   let saved;
   if (newClient) {
     const { instagram, ...clientFields } = newClient;
@@ -482,7 +491,7 @@ ON CONFLICT(appointment_id) DO UPDATE SET mode=excluded.mode,regular_rate=exclud
   return json(
     {
       appointment: projectAppointment(
-        await one(db, APP_SELECT + " WHERE a.id=?", recordId),
+        await one(db, APP_SELECT_WITH_TAGS + " WHERE a.id=?", recordId),
         user.role,
       ),
     },
@@ -733,9 +742,11 @@ async function routes(request, env) {
       to = isoDate(url.searchParams.get("to") || from);
     if (from > to || (Date.parse(to) - Date.parse(from)) / 86400000 > 30)
       fail(400, "Choose a range of up to 31 days.");
+    const includeTags = user.role === "owner" || user.role === "reception";
+    if (includeTags) await ensureTagSchema(db);
     const rows = await all(
       db,
-      APP_SELECT +
+      (includeTags ? APP_SELECT_WITH_TAGS : APP_SELECT) +
         " WHERE a.date BETWEEN ? AND ? ORDER BY a.date,a.start_minute",
       from,
       to,

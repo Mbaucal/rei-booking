@@ -2020,7 +2020,8 @@ tr:last-child td {
   gap: 15px;
 }
 .is-preview .appointment-summary-heading h2 {
-  font-size: 23px;
+  font-size: 26px;
+  font-weight: 700;
 }
 .is-preview .appointment-summary-client {
   padding: 12px 0;
@@ -2033,6 +2034,36 @@ tr:last-child td {
 }
 .is-preview h3 {
   font-size: 14px;
+}
+.is-preview .appointment-summary-client h3 {
+  font-size: 17px;
+  font-weight: 700;
+}
+.appointment-tag-indicator {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 15px;
+  height: 15px;
+  border-radius: 4px;
+  background: #fffdf8;
+  color: #21483a;
+  vertical-align: middle;
+}
+.appointment-tag-indicator svg {
+  width: 12px;
+  height: 12px;
+}
+.is-preview .appointment-tag-indicator {
+  margin-inline-start: 6px;
+  width: 19px;
+  height: 19px;
+  background: #e9f0e5;
+}
+.is-preview .appointment-tag-indicator svg {
+  width: 14px;
+  height: 14px;
 }
 .is-preview .appointment-summary-resources {
   gap: 12px;
@@ -3209,6 +3240,275 @@ body:has(.is-rescheduling) .calendar-today-floating {
   }
   .drawer {
     max-height: 100dvh;
+  }
+}
+
+/* Native cards adapt their text and markers to actual dimensions. The grid
+   still owns their time height and overlap width. */
+.calendar-event.is-native {
+  display: block;
+  padding: 0;
+  container: native-event / size;
+  color: #142620;
+}
+.calendar-event.is-native .event-content {
+  display: grid;
+  align-content: start;
+  height: 100%;
+  min-width: 0;
+  padding: 4px 5px;
+  gap: 2px;
+}
+.is-native .event-time-line,
+.is-native .event-name-line,
+.is-native .event-markers {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 3px;
+}
+.is-native .event-markers {
+  flex: none;
+}
+.calendar-event.is-native .event-time {
+  min-width: 0;
+  padding: 0;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 16px;
+  letter-spacing: -0.2px;
+}
+.calendar-event.is-native .event-name-line strong {
+  display: block;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 16px;
+  white-space: nowrap;
+}
+.calendar-event.is-native .event-service,
+.calendar-event.is-native .event-room {
+  padding: 0;
+  margin: 0;
+  font-size: 11px;
+  line-height: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.calendar-event.is-native .event-service {
+  display: block;
+}
+.calendar-event.is-native .drag-grip {
+  position: static;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-inline-start: auto;
+  padding: 0;
+  color: #39534a;
+  font-size: 15px;
+}
+.calendar-event.is-native .appointment-tag-indicator {
+  display: inline-flex;
+}
+.calendar-event.is-native .request-heart {
+  position: static;
+  flex: none;
+  width: 15px;
+  height: 15px;
+  color: #9d2857;
+  font-size: 11px;
+}
+.calendar-event.is-native.short .event-service,
+.calendar-event.is-native.short .event-room {
+  display: none;
+}
+.calendar-event.is-native.short .event-content {
+  gap: 0;
+  padding-block: 0;
+}
+.calendar-event.is-native.short .event-time,
+.calendar-event.is-native.short .event-name-line strong {
+  font-size: 12px;
+  line-height: 12px;
+}
+.calendar-event.is-native.short .event-markers > span {
+  width: 12px;
+  height: 12px;
+}
+.calendar-event.is-native.short .appointment-tag-indicator svg {
+  width: 10px;
+  height: 10px;
+}
+.calendar-event.is-native.very-short .event-content {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+.calendar-event.is-native.very-short .event-time-line {
+  flex: none;
+}
+.calendar-event.is-native.very-short .drag-grip {
+  display: none;
+}
+@container native-event (max-width: 106px) {
+  .calendar-event.is-native .drag-grip {
+    display: none;
+  }
+  .calendar-event.is-native .event-content {
+    padding-inline: 3px;
+  }
+  .calendar-event.is-native .event-time,
+  .calendar-event.is-native .event-name-line strong {
+    font-size: 13px;
+    line-height: 14px;
+  }
+  .calendar-event.is-native.short .event-time,
+  .calendar-event.is-native.short .event-name-line strong {
+    font-size: 11px;
+    line-height: 12px;
+  }
+  .calendar-event.is-native.very-short .event-time-separator,
+  .calendar-event.is-native.very-short .event-end {
+    display: none;
+  }
+}
+@container native-event (max-width: 79px) {
+  .calendar-event.is-native .event-start,
+  .calendar-event.is-native .event-end {
+    display: block;
+  }
+  .calendar-event.is-native .event-time-separator,
+  .calendar-event.is-native.short .event-end {
+    display: none;
+  }
+  .calendar-event.is-native .event-content {
+    padding-inline: 2px;
+  }
+}
+@container native-event (max-width: 58px) and (min-height: 51px) {
+  .calendar-event.is-native .event-name-line {
+    display: grid;
+    gap: 1px;
+  }
+}
+@container native-event (max-width: 79px) and (max-height: 69px) {
+  .calendar-event.is-native .event-service {
+    display: none;
+  }
+}
+@container native-event (max-width: 44px) {
+  .calendar-event.is-native .event-content {
+    padding-inline: 1px;
+  }
+  .calendar-event.is-native .event-time,
+  .calendar-event.is-native .event-name-line strong {
+    font-size: 11px;
+    line-height: 12px;
+  }
+  .calendar-event.is-native .event-markers {
+    gap: 2px;
+  }
+  .calendar-event.is-native .event-markers > span {
+    width: 11px;
+    height: 11px;
+  }
+  .calendar-event.is-native .appointment-tag-indicator svg {
+    width: 9px;
+    height: 9px;
+  }
+}
+@container native-event (max-width: 58px) and (max-height: 50px) {
+  .calendar-event.is-native .event-markers {
+    display: none;
+  }
+}
+@container native-event (min-width: 42px) and (max-width: 58px) and (min-height: 24px) and (max-height: 28px) {
+  .calendar-event.is-native.short:not(.very-short) .event-markers {
+    display: flex;
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline-end: 2px;
+  }
+  .calendar-event.is-native
+    .event-markers:has(.appointment-tag-indicator)
+    .request-heart {
+    display: none;
+  }
+}
+@container native-event (min-width: 58px) and (min-height: 24px) and (max-height: 40px) {
+  .calendar-event.is-native.short:not(.very-short) .event-markers {
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline-end: 3px;
+  }
+}
+@container native-event (min-width: 58px) and (max-width: 94px) and (min-height: 24px) and (max-height: 40px) {
+  .calendar-event.is-native.short:not(.very-short):has(.event-markers)
+    .event-time-separator,
+  .calendar-event.is-native.short:not(.very-short):has(.event-markers)
+    .event-end {
+    display: none;
+  }
+}
+@container native-event (max-height: 69px) {
+  .calendar-event.is-native .event-room {
+    display: none;
+  }
+}
+@container native-event (max-height: 54px) {
+  .calendar-event.is-native .event-service {
+    display: none;
+  }
+  .calendar-event.is-native .event-content {
+    padding-block: 0;
+  }
+}
+@container native-event (max-height: 10px) {
+  .calendar-event.is-native .event-content {
+    visibility: hidden;
+  }
+}
+@container native-event (min-width: 110px) and (min-height: 45px) {
+  .calendar-event.is-native.short .event-content {
+    padding-block: 4px;
+    gap: 3px;
+  }
+  .calendar-event.is-native.short .event-time,
+  .calendar-event.is-native.short .event-name-line strong {
+    font-size: 14px;
+    line-height: 16px;
+  }
+  .calendar-event.is-native.short .event-markers > span {
+    width: 15px;
+    height: 15px;
+  }
+  .calendar-event.is-native.short .appointment-tag-indicator svg {
+    width: 12px;
+    height: 12px;
+  }
+}
+@media (max-width: 700px), (max-height: 560px) and (pointer: coarse) {
+  .calendar-event.is-native .drag-grip,
+  .calendar-event.is-native .event-room {
+    display: none;
+  }
+  .calendar-event.is-native:not(.short) .event-content {
+    padding-block: 1px;
+  }
+}
+@container native-event (max-width: 79px) and (max-height: 43px) {
+  .calendar-event.is-native:not(.short) .event-content {
+    gap: 0;
+    padding-block: 0;
+  }
+  .calendar-event.is-native:not(.short) .event-time,
+  .calendar-event.is-native:not(.short) .event-name-line strong {
+    font-size: 11px;
+    line-height: 10px;
   }
 }
 

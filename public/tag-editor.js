@@ -86,6 +86,7 @@ export function mountTagEditor({
   appointmentId = null,
   booking = false,
   open = false,
+  onProfileChange = () => {},
 }) {
   root.className = "tag-groups";
   const names = booking ? scopes : ["client"],
@@ -369,6 +370,7 @@ export function mountTagEditor({
           },
         },
       );
+      onProfileChange();
       if (!current()) return;
       group.base = tagMap(tags);
       group.labels = new Map(group.base);

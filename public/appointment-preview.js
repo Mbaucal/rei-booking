@@ -37,6 +37,10 @@ const dateLabel = (date) => {
       }).format(parsed);
 };
 
+export function appointmentTagIndicator({ accessible = false } = {}) {
+  return `<span class="appointment-tag-indicator" ${accessible ? 'role="img" aria-label="Has tags"' : 'aria-hidden="true"'}><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true" focusable="false"><path d="M2 3v4.4l5.8 5.8a1.2 1.2 0 0 0 1.7 0l3.7-3.7a1.2 1.2 0 0 0 0-1.7L7.4 2H3a1 1 0 0 0-1 1Z"/><circle cx="5.1" cy="5.1" r=".8" fill="currentColor" stroke="none"/></svg></span>`;
+}
+
 // Whitelist again at rendering time, including when a caller accidentally passes
 // an owner-shaped object to a therapist or reception view. No client fetches.
 export function appointmentDetailsHTML(
@@ -70,7 +74,7 @@ export function appointmentDetailsHTML(
     `<div><dt>${escape(name)}</dt><dd>${escape(value)}</dd></div>`;
   return `<article class="appointment-summary${preview ? " is-preview" : ""}" style="--service:${color}">
     <header class="appointment-summary-heading"><p class="appointment-summary-date">${escape(dateLabel(a.date))}</p><div><h2>${escape(clock(a.start))}<span>–</span>${escape(clock(a.start + a.duration))}</h2><span class="appointment-status status-${Object.hasOwn(statuses, a.status) ? a.status : "unknown"}">${escape(status)}</span></div></header>
-    ${operator ? `<section class="appointment-summary-client"><span class="appointment-client-symbol" aria-hidden="true">${a.clientId ? escape(clientName.trim().slice(0, 1).toUpperCase()) : "◇"}</span><div><span class="appointment-detail-label">Client</span><h3>${escape(clientName)}</h3></div></section>` : ""}
+    ${operator ? `<section class="appointment-summary-client"><span class="appointment-client-symbol" aria-hidden="true">${a.clientId ? escape(clientName.trim().slice(0, 1).toUpperCase()) : "◇"}</span><div><span class="appointment-detail-label">Client</span><h3>${escape(clientName)}${preview && a.hasTags === true ? appointmentTagIndicator({ accessible: true }) : ""}</h3></div></section>` : ""}
     <section class="appointment-summary-treatment"><span class="appointment-detail-label">Treatment</span><h3>${escape(a.serviceName)}</h3><div class="appointment-treatment-meta"><span>${escape(a.duration)} minutes</span>${price ? `<span class="appointment-treatment-price">${escape(money(a.netCents))}${fullPrice ? `<small>Full price ${escape(money(a.grossCents))}</small>` : ""}</span>` : ""}</div></section>
     <dl class="appointment-summary-resources">${field("Therapist", therapist)}${field("Room", room + ` · Table ${a.bed + 1}`)}</dl>
     ${requested ? `<p class="appointment-request ${fulfilled ? "is-fulfilled" : "is-reassigned"}"><span aria-hidden="true">♥</span><span><strong>${escape(requestedName)} requested</strong>${!fulfilled ? `<small>Assigned to ${escape(therapist)}</small>` : ""}</span></p>` : '<p class="appointment-no-request">No specific therapist request</p>'}
