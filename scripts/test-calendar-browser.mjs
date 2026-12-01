@@ -3613,6 +3613,9 @@ try {
       await page.locator("#form-save").click();
       await page.locator("#drawer").waitFor({ state: "hidden" });
       assert.equal(f.writes.at(-1).body.duration, 90);
+      await page
+        .locator('[data-appointment="existing"][aria-label*="90 minutes"]')
+        .waitFor();
       const grip = await bodyPoint(event);
       await page.mouse.move(grip.x, grip.y);
       await page.mouse.down();
@@ -5285,17 +5288,29 @@ try {
       await compactMoveBar(page);
       await moveBlockPointer(page, original.id, "room", "r2", 660);
       const save = async (target) => {
-        const response = page.waitForResponse(
-          (r) =>
-            r.request().method() === "PUT" &&
-            r.url().endsWith("/api/calendar-blocks/scope-block"),
-        );
-        await page.locator("#calendar-reschedule-save").click();
-        assert.equal((await response).status(), 200);
+        const [response, refreshed] = await Promise.all([
+          page.waitForResponse(
+            (r) =>
+              r.request().method() === "PUT" &&
+              r.url().endsWith("/api/calendar-blocks/scope-block"),
+          ),
+          page.waitForResponse((r) => {
+            const url = new URL(r.url());
+            return (
+              r.request().method() === "GET" &&
+              url.pathname === "/api/appointments" &&
+              url.searchParams.get("from") === date
+            );
+          }),
+          page.locator("#calendar-reschedule-save").click(),
+        ]);
+        assert.equal(response.status(), 200);
         await page
           .locator("#calendar-reschedule-bar")
           .waitFor({ state: "hidden" });
         assertBlockSnapshot(f.blocks[0], original, target);
+        await refreshed.finished();
+        await renderedFrames(page);
         await page
           .locator(
             `[data-resource="${target.resourceId}"] [data-calendar-block="scope-block"]`,
