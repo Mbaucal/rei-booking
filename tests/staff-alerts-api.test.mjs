@@ -413,12 +413,24 @@ test("Calendar staff alerts Worker + D1", async (t) => {
       ).id;
       const mutable = await book({ clientId: primary, status: "no_show" });
       await book({ status: "no_show" });
-      await book({ clientId: second, date: "2025-01-01", status: "no_show" });
-      await book({ clientId: primary, date: "2025-01-05", status: "done" });
+      const correctionReason = "Record the fictional historical appointment.";
+      await book({
+        clientId: second,
+        date: "2025-01-01",
+        status: "no_show",
+        correctionReason,
+      });
+      await book({
+        clientId: primary,
+        date: "2025-01-05",
+        status: "done",
+        correctionReason,
+      });
       await book({
         clientId: primary,
         date: "2025-01-06",
         status: "cancelled",
+        correctionReason,
       });
 
       await ensureHistoryPreviewSchema(db);

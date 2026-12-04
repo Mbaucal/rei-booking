@@ -58,6 +58,8 @@ test("Private profile photos: processing, transactional storage and role boundar
       "history-normalize.mjs",
       "history-import-plan.mjs",
       "calendar-blocks.mjs",
+      "calendar-corrections.mjs",
+      "calendar-corrections-schema.mjs",
       "calendar-block-schema.mjs",
       "client-contacts.mjs",
       "client-bulk.mjs",
@@ -315,6 +317,7 @@ test("Private profile photos: processing, transactional storage and role boundar
       assert.ok(!JSON.stringify(catalogue).includes("Photo Client"));
       const appt = await create("/appointments", {
         date: "2026-09-24",
+        correctionReason: "Set up the historical photo privacy fixture",
         start: 600,
         duration: 60,
         serviceId,

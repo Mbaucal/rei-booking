@@ -1,6 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { text, integer, isoDate } from "./domain.mjs";
 import { fail, readJSON, requireRole } from "./security.mjs";
+import { ensureCalendarCorrectionSchema } from "./calendar-corrections-schema.mjs";
+import {
+  calendarCorrection,
+  calendarCorrectionStatements,
+} from "./calendar-corrections.mjs";
 
 const stale = "This block changed. Refresh the calendar before saving again.";
 const statement = (db, sql, ...args) => db.prepare(sql).bind(...args);
@@ -88,18 +93,34 @@ export async function calendarBlockRoutes(request, db, user) {
     fail(405, "This action is not available for calendar blocks.");
   const body = await readJSON(request, 16384),
     time = new Date().toISOString();
+  let old;
   if (id) {
     integer(body.version, 1, 100000000, "record version");
-    const old = await statement(
+    old = await statement(
       db,
-      "SELECT version,deleted_at FROM calendar_blocks WHERE id=?",
+      "SELECT date,version,deleted_at FROM calendar_blocks WHERE id=?",
       id,
     ).first();
     if (!old) fail(404, "Calendar block not found.");
     if (old.deleted_at || old.version !== body.version) fail(409, stale);
   }
+  const values = method === "DELETE" ? null : blockInput(body),
+    recordId = id || randomUUID();
+  const correction = calendarCorrection(body.correctionReason, {
+    sourceDate: old?.date,
+    destinationDate: values?.date,
+    time,
+  });
+  await ensureCalendarCorrectionSchema(db);
+  const correctionQueries = calendarCorrectionStatements(db, correction, {
+    entity: "block",
+    id: recordId,
+    version: id ? body.version : undefined,
+    actorId: user.id,
+    time,
+  });
   if (method === "DELETE") {
-    const row = await statement(
+    const query = statement(
       db,
       "UPDATE calendar_blocks SET deleted_at=?,updated_at=?,updated_by=?,version=version+1 WHERE id=? AND version=? AND deleted_at IS NULL RETURNING id",
       time,
@@ -107,14 +128,15 @@ export async function calendarBlockRoutes(request, db, user) {
       user.id,
       id,
       body.version,
-    ).first();
+    );
+    const results = await db.batch([...correctionQueries, query]);
+    const row = results.at(-1).results[0];
     if (!row) fail(409, stale);
     return Response.json({ ok: true });
   }
-  const values = blockInput(body),
-    keys = Object.keys(values);
-  const row = id
-    ? await statement(
+  const keys = Object.keys(values);
+  const query = id
+    ? statement(
         db,
         `UPDATE calendar_blocks SET ${keys.map((k) => k + "=?").join(",")},updated_at=?,updated_by=?,version=version+1 WHERE id=? AND version=? AND deleted_at IS NULL RETURNING *`,
         ...Object.values(values),
@@ -122,20 +144,22 @@ export async function calendarBlockRoutes(request, db, user) {
         user.id,
         id,
         body.version,
-      ).first()
-    : await statement(
+      )
+    : statement(
         db,
         `INSERT INTO calendar_blocks(id,${keys.join(",")},created_at,updated_at,updated_by) VALUES(${Array(
           keys.length + 4,
         )
           .fill("?")
           .join(",")}) RETURNING *`,
-        randomUUID(),
+        recordId,
         ...Object.values(values),
         time,
         time,
         user.id,
-      ).first();
+      );
+  const results = await db.batch([...correctionQueries, query]);
+  const row = results.at(-1).results[0];
   if (!row) fail(409, stale);
   return Response.json(
     { block: projectCalendarBlock(row, user.role) },
