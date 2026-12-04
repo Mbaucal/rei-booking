@@ -24,15 +24,22 @@ import {
   requiresCalendarCorrection,
 } from "./calendar-corrections.js";
 import {
+  calendarEventContent,
+  calendarEventLabelAttributes,
+  fitCalendarClientNames,
+} from "./calendar-event.js";
+import {
   isImportedAppointment,
   calendarHistoryTherapists,
   calendarHistoryEventHTML,
   calendarAppointmentCounts,
 } from "./calendar-history.js";
 import {
+  appointmentTagIndicator,
   mountAppointmentPreview,
   appointmentDetailsHTML,
 } from "./appointment-preview.js";
+import { mountClientCalendarContext } from "./client-calendar-context.js";
 import { renderClientTransfer } from "./client-transfer.js";
 import { renderHistoryPreview } from "./history-preview.js";
 import { renderHistorySalon } from "./history-salon.js";
@@ -129,6 +136,16 @@ const mobileCalendarMedia = window.matchMedia(
 const calendarLayout = () =>
   mobileCalendarMedia.matches ? "mobile" : "desktop";
 const calendarModes = { mobile: "therapists", desktop: "all" };
+const calendarClientNamesKey = "rei-booking:calendar-show-client-names";
+function readCalendarClientNames() {
+  try {
+    return localStorage.getItem(calendarClientNamesKey) !== "false";
+  } catch {
+    return true;
+  }
+}
+let calendarClientNames = readCalendarClientNames();
+const showCalendarClientNames = () => calendarClientNames;
 let calendarLayoutKey = calendarLayout(),
   calendarRenderedWidth = 0,
   calendarLayoutPending = false,
@@ -218,6 +235,8 @@ async function api(path, { method = "GET", body } = {}) {
   }
   return data;
 }
+const loadClientCalendarContext = (id) =>
+  api(`/clients/${encodeURIComponent(id)}/calendar-context`);
 function disposeCalendarUI() {
   calendarViewEpoch++;
   const interactions = calendarInteractions,
@@ -271,7 +290,46 @@ function signOutView() {
   $("login-screen").hidden = false;
 }
 let drawerEpoch = 0,
-  drawerReturnFocus = null;
+  drawerReturnFocus = null,
+  calendarTagRefresh = null;
+function calendarTagScopeCurrent(scope) {
+  return (
+    state.page === "calendar" &&
+    state.date === scope.date &&
+    state.version === scope.version &&
+    sessionEpoch === scope.session &&
+    operator()
+  );
+}
+function refreshCalendarAfterTagEdit() {
+  const scope = calendarTagRefresh;
+  calendarTagRefresh = null;
+  if (!scope) return;
+  queueMicrotask(() => {
+    if (calendarTagScopeCurrent(scope))
+      loadCalendar({ preserveEventFocus: true }).catch((error) => {
+        if (calendarTagScopeCurrent(scope)) toast(error.message);
+      });
+  });
+}
+function sameCalendarCard(previous) {
+  const event = previous?.closest("[data-appointment]"),
+    calendar = $("calendar-body");
+  if (!event || !calendar || state.page !== "calendar") return null;
+  const resource = event.closest("[data-resource]");
+  let firstMatch;
+  for (const card of calendar.querySelectorAll("[data-appointment]")) {
+    if (card.dataset.appointment !== event.dataset.appointment) continue;
+    const column = card.closest("[data-resource]");
+    if (
+      column?.dataset.kind === resource?.dataset.kind &&
+      column?.dataset.resource === resource?.dataset.resource
+    )
+      return card;
+    firstMatch ??= card;
+  }
+  return firstMatch;
+}
 function closeDrawer() {
   accountAccess?.dispose();
   accountAccess = null;
@@ -287,6 +345,9 @@ function closeDrawer() {
   if (wasOpen) {
     const target = [
       drawerReturnFocus,
+      drawerReturnFocus?.isConnected
+        ? null
+        : sameCalendarCard(drawerReturnFocus),
       $("required-password-open"),
       $("calendar-view-options"),
       $("mobile-more"),
@@ -301,6 +362,7 @@ function closeDrawer() {
   }
   drawerReturnFocus = null;
   scheduleCalendarLayoutSync();
+  refreshCalendarAfterTagEdit();
 }
 function showDrawer(title, kicker, html) {
   accountAccess?.dispose();
@@ -906,6 +968,42 @@ function selectCalendarMode(mode) {
   renderCalendarShell();
   renderCalendar();
 }
+function calendarClientNamesControl(id) {
+  if (!operator()) return "";
+  return `<label class="calendar-client-names"><input type="checkbox" id="${id}"${showCalendarClientNames() ? " checked" : ""}> Show client names</label>`;
+}
+function setCalendarClientNames(value) {
+  if (!operator() || state.page !== "calendar") return;
+  calendarClientNames = value;
+  try {
+    localStorage.setItem(calendarClientNamesKey, String(value));
+  } catch {
+    // The preference still applies to this page when storage is unavailable.
+  }
+  for (const id of [
+    "calendar-show-client-names",
+    "mobile-calendar-show-client-names",
+  ]) {
+    const input = $(id);
+    if (input) input.checked = value;
+  }
+  appointmentPreview?.dismiss();
+  const shell = $("calendar-scroll").closest(".calendar-card");
+  shell.classList.toggle("hide-client-names", !value);
+  for (const card of shell.querySelectorAll("[data-appointment-label]")) {
+    card.setAttribute(
+      "aria-label",
+      value
+        ? card.dataset.appointmentLabel
+        : card.dataset.appointmentLabelWithoutClient,
+    );
+  }
+}
+function bindCalendarClientNamesControl(id) {
+  $(id)?.addEventListener("change", (event) =>
+    setCalendarClientNames(event.currentTarget.checked),
+  );
+}
 function calendarOptions() {
   if (!state.user || state.page !== "calendar") return;
   showDrawer(
@@ -922,8 +1020,9 @@ function calendarOptions() {
       )
       .join(
         "",
-      )}</div><button type="button" class="btn" id="mobile-calendar-refresh">Refresh calendar</button><h3>Treatments and calendar key</h3><div class="legend calendar-options-legend">${calendarLegendHTML()}</div></div>`,
+      )}</div>${calendarClientNamesControl("mobile-calendar-show-client-names")}<button type="button" class="btn" id="mobile-calendar-refresh">Refresh calendar</button><h3>Treatments and calendar key</h3><div class="legend calendar-options-legend">${calendarLegendHTML()}</div></div>`,
   );
+  bindCalendarClientNamesControl("mobile-calendar-show-client-names");
   $("drawer-content")
     .querySelectorAll("[data-mobile-mode]")
     .forEach((button) => {
@@ -1009,7 +1108,7 @@ function renderCalendarShell() {
       )
       .join(
         "",
-      )}</div><button class="btn" id="calendar-refresh">Refresh</button></div></div>${operator() ? '<div class="calendar-add-actions"><button class="btn" id="calendar-block-add">Add blocked time</button><button class="btn primary" id="appointment-add">+ Add appointment</button></div>' : ""}</div><div class="calendar-card"><div class="calendar-meta"><span id="calendar-summary"></span><span>${operator() ? "Book in 15-minute steps · move in 5-minute steps · hold on touch" : "Full salon schedule · requested · read-only"}</span></div><div class="empty" id="calendar-load-state" hidden><p id="calendar-load-message" role="status"></p><button type="button" class="btn" id="calendar-load-retry" hidden>Try again</button></div><div class="calendar-scroll" id="calendar-scroll"><div class="calendar-grid" id="calendar-grid"><div class="calendar-headers" id="calendar-headers"></div><div class="calendar-body" id="calendar-body"></div></div></div></div><button class="btn calendar-today-floating" id="calendar-today-floating" aria-label="Return to today" ${state.date === today() ? "hidden" : ""}><svg width="21" height="21" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 2v4m8-4v4M3 9h18M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M9 15h6m-3-3v6" fill="none" stroke="currentColor" stroke-width="1.7"/></svg><span>Today</span></button><div class="legend">${state.catalogue.services
+      )}</div><button class="btn" id="calendar-refresh">Refresh</button>${calendarClientNamesControl("calendar-show-client-names")}</div></div>${operator() ? '<div class="calendar-add-actions"><button class="btn" id="calendar-block-add">Add blocked time</button><button class="btn primary" id="appointment-add">+ Add appointment</button></div>' : ""}</div><div class="calendar-card${operator() && !showCalendarClientNames() ? " hide-client-names" : ""}"><div class="calendar-meta"><span id="calendar-summary"></span><span>${operator() ? "Book in 15-minute steps · move in 5-minute steps · hold on touch" : "Full salon schedule · requested · read-only"}</span></div><div class="empty" id="calendar-load-state" hidden><p id="calendar-load-message" role="status"></p><button type="button" class="btn" id="calendar-load-retry" hidden>Try again</button></div><div class="calendar-scroll" id="calendar-scroll"><div class="calendar-grid" id="calendar-grid"><div class="calendar-headers" id="calendar-headers"></div><div class="calendar-body" id="calendar-body"></div></div></div></div><button class="btn calendar-today-floating" id="calendar-today-floating" aria-label="Return to today" ${state.date === today() ? "hidden" : ""}><svg width="21" height="21" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 2v4m8-4v4M3 9h18M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M9 15h6m-3-3v6" fill="none" stroke="currentColor" stroke-width="1.7"/></svg><span>Today</span></button><div class="legend">${state.catalogue.services
       .filter((s) => s.active)
       .map(
         (s) =>
@@ -1054,6 +1153,7 @@ function renderCalendarShell() {
       change(d.toISOString().slice(0, 10));
     };
   $("calendar-refresh").onclick = () => loadCalendar().catch(showAppError);
+  bindCalendarClientNamesControl("calendar-show-client-names");
   $("calendar-load-retry").onclick = (event) => {
     if (document.activeElement === event.currentTarget)
       $("calendar-date").focus({ preventScroll: true });
@@ -1075,7 +1175,7 @@ function renderCalendarShell() {
         openTreatmentSetup().catch(showAppError);
   }
 }
-async function loadCalendar() {
+async function loadCalendar({ preserveEventFocus = false } = {}) {
   if (calendarReschedule?.isActive()) return;
   const requestEpoch = ++calendarLoadEpoch,
     date = state.date,
@@ -1108,7 +1208,12 @@ async function loadCalendar() {
     metadata: data.history?.metadata || {},
   };
   state.calendarDataDate = date;
+  const focused = preserveEventFocus
+    ? document.activeElement?.closest("[data-appointment]")
+    : null;
   renderCalendar();
+  if (focused && !focused.isConnected)
+    sameCalendarCard(focused)?.focus({ preventScroll: true });
 }
 function renderCalendarLoadState() {
   disposeCalendarUI();
@@ -1251,6 +1356,7 @@ function renderCalendar() {
       )
       .join("") +
     '<div class="now-line" id="now-line" hidden><span id="now-time"></span></div>';
+  fitCalendarClientNames($("calendar-body"));
   scroll.scrollTop = logicalTop * SCALE;
   scroll.scrollLeft = left;
   updateClock();
@@ -1299,6 +1405,7 @@ function renderCalendar() {
         date,
         role: state.user.role,
         historicalCorrection,
+        showClientNames: showCalendarClientNames(),
         resources: resources("all").filter(
           (r) =>
             !r.historyOnly &&
@@ -1356,6 +1463,8 @@ function renderCalendar() {
     appointments: displayedAppointments,
     role: state.user.role,
     catalogue: state.catalogue,
+    loadClientContext: operator() ? loadClientCalendarContext : undefined,
+    showClientNames: showCalendarClientNames,
     isCurrent: current,
     isBusy: () =>
       !!calendarReschedule?.isActive() ||
@@ -1409,11 +1518,42 @@ function availability(r) {
     .join("");
 }
 function eventHTML(a, r, layout = null) {
+  const showClientNames = showCalendarClientNames();
   if (isImportedAppointment(a))
-    return calendarHistoryEventHTML(a, state.user.role, layout || {});
-  const left = layout?.left ?? 0;
-  const width = layout?.width ?? 100;
-  return `<div class="calendar-event ${width < 100 ? "is-overlapping" : ""} ${a.duration <= 30 ? "short" : ""} ${a.duration <= 15 ? "very-short" : ""}" role="button" tabindex="0" data-appointment="${esc(a.id)}" style="top:${calendarTop(a.start)}px;height:${calendarHeight(a.duration, 3)}px;left:calc(${left}% + 3px);width:calc(${width}% - 6px);--service:${esc(a.color)}" aria-label="${esc((operator() ? (a.clientName || "Walk-in") + " · " : "") + a.serviceName + " · " + clock(a.start) + " · " + a.duration + " minutes")}"><span class="event-time"><span class="event-start">${clock(a.start)}</span><span class="event-time-separator">–</span><span class="event-end">${clock(a.start + a.duration)}</span></span>${operator() ? '<span class="drag-grip" aria-hidden="true">⠿</span>' : ""}<strong>${esc(operator() ? a.clientName || "Walk-in" : a.serviceName)}</strong><span class="event-service">${operator() ? esc(a.serviceName) : a.duration + " minutes"}</span><span class="event-room">${esc(r.kind === "room" ? therapist(a.therapistId)?.name : room(a.roomId)?.name + " · table " + (a.bed + 1))}</span>${a.requestedTherapistId ? '<span class="request-heart" title="Requested therapist">♥</span>' : ""}</div>`;
+    return calendarHistoryEventHTML(
+      a,
+      state.user.role,
+      layout || {},
+      showClientNames,
+    );
+  const left = layout?.left ?? 0,
+    width = layout?.width ?? 100,
+    canSeeClient = operator(),
+    client = canSeeClient ? a.clientName || "Walk-in" : "",
+    hasTags = canSeeClient && a.hasTags === true,
+    label = calendarEventLabelAttributes(
+      [
+        a.serviceName || "Treatment not recorded",
+        `${clock(a.start)}–${clock(a.start + a.duration)}`,
+        `${a.duration} minutes`,
+        ...(a.requestedTherapistId ? ["Requested therapist"] : []),
+        ...(hasTags ? ["Has tags"] : []),
+      ],
+      client,
+      showClientNames,
+    ),
+    markers = [
+      hasTags ? appointmentTagIndicator() : "",
+      a.requestedTherapistId
+        ? '<span class="request-heart" title="Requested therapist" aria-hidden="true">♥</span>'
+        : "",
+      canSeeClient ? '<span class="drag-grip" aria-hidden="true">⠿</span>' : "",
+    ].join(""),
+    resource =
+      r.kind === "room"
+        ? therapist(a.therapistId)?.name
+        : `${room(a.roomId)?.name} · table ${a.bed + 1}`;
+  return `<div class="calendar-event is-native${width < 100 ? " is-overlapping" : ""}${a.duration <= 30 ? " short" : ""}${a.duration <= 15 ? " very-short" : ""}" role="button" tabindex="0" data-appointment="${esc(a.id)}" style="top:${calendarTop(a.start)}px;height:${calendarHeight(a.duration, 3)}px;left:calc(${left}% + 3px);width:calc(${width}% - 6px);--service:${esc(a.color)}" ${label}>${calendarEventContent(a, { client, markers, meta: `<span class="event-room">${esc(resource)}</span>` })}</div>`;
 }
 function updateClock() {
   const p = dateParts();
@@ -1530,6 +1670,7 @@ async function appointmentDialog(existing = null, defaults = {}) {
         <div class="booking-client-controls"><div id="booking-client-photo"></div>
           <label><span>Find a client</span><input id="booking-client-search" type="search" placeholder="Search name, phone, email or Instagram"></label>
           <div class="booking-client-selection"><label><span>Selected client</span><select name="clientId" id="booking-client">${opts(state.clients, a.clientId, "Walk-in · no client selected")}</select></label>${state.preview ? "" : '<button class="btn tag-add" type="button" id="booking-tag-add">Add tag</button>'}</div>
+          <div id="booking-client-context" class="appointment-client-context" aria-live="polite" hidden></div>
           ${!existing ? '<label class="check"><input type="checkbox" id="new-client-check">Create a new client</label><fieldset id="new-client-fields" hidden disabled><legend>New client</legend><div class="fields booking-section-fields">' + input("newName", "Full name", "", "text", 'maxlength="100"') + input("newPhone", "Phone · optional", "", "tel") + input("newEmail", "Email · optional", "", "email") + input("newInstagram", "Instagram · optional", "", "text", 'maxlength="250" placeholder="@username or profile URL"') + '<label class="wide"><span>Client note</span><textarea name="newNote" maxlength="2000"></textarea></label><div id="booking-client-matches" class="client-matches wide" hidden></div>' + "</div></fieldset>" : ""}
           <div id="booking-tags"></div>
           ${existing?.clientId ? '<button class="btn link" type="button" id="booking-open-profile">Open client profile</button>' : ""}
@@ -1609,6 +1750,14 @@ async function appointmentDialog(existing = null, defaults = {}) {
       ? { newClient: true }
       : { id: $("booking-client").value || null };
   const updateTagClient = () => bookingTags.setClient(selectedTagClient());
+  const setClientContext = mountClientCalendarContext({
+    root: $("booking-client-context"),
+    role: state.user.role,
+    load: loadClientCalendarContext,
+    isCurrent: formCurrent,
+  });
+  const updateClientContext = () =>
+    setClientContext(selectedTagClient().id || null);
   const correctionFields = mountCalendarCorrectionField(
     form,
     today,
@@ -1745,7 +1894,9 @@ async function appointmentDialog(existing = null, defaults = {}) {
   };
   $("booking-client").addEventListener("change", showClientPhoto);
   $("booking-client").addEventListener("change", updateTagClient);
+  $("booking-client").addEventListener("change", updateClientContext);
   showClientPhoto();
+  updateClientContext();
   let searchSequence = 0;
   $("booking-client-search").oninput = async () => {
     const sequence = ++searchSequence;
@@ -1778,6 +1929,7 @@ async function appointmentDialog(existing = null, defaults = {}) {
       $("booking-client").disabled = enabled;
       showClientPhoto();
       updateTagClient();
+      updateClientContext();
     };
   if (existing?.clientId)
     $("booking-open-profile").onclick = () =>
@@ -2098,6 +2250,21 @@ function appointmentDetails(a) {
       root = document.createElement("div"),
       epoch = drawerEpoch,
       session = sessionEpoch;
+    const current = () =>
+      $("drawer").open &&
+      drawerEpoch === epoch &&
+      sessionEpoch === session &&
+      operator();
+    const context = $("summary-client-context");
+    if (context) {
+      const selectClient = mountClientCalendarContext({
+        root: context,
+        role: state.user.role,
+        load: loadClientCalendarContext,
+        isCurrent: current,
+      });
+      selectClient(a.clientId);
+    }
     if (!state.preview) {
       const heading = document.createElement("div");
       heading.className = "tag-name-row";
@@ -2111,17 +2278,13 @@ function appointmentDetails(a) {
         appointmentDialog(a, { openTags: true }).catch(showAppError);
     }
     root.id = "summary-tags";
-    client.after(root);
+    (context || client).after(root);
     mountTagSummary({
       root,
       api,
       clientId: a.clientId,
       appointmentId: a.id,
-      isCurrent: () =>
-        $("drawer").open &&
-        drawerEpoch === epoch &&
-        sessionEpoch === session &&
-        operator(),
+      isCurrent: current,
     });
   }
   if (!isImportedAppointment(a))
@@ -2210,7 +2373,7 @@ function clientDialog(c = null) {
   showDrawer(
     c ? "Edit client" : "New client",
     "Clients",
-    `<form id="client-form"><div id="client-photo-editor"></div><div class="fields">${input("name", "Full name", c?.name, "text", 'required maxlength="100"')}${input("phone", "Phone · optional", c?.phone, "tel")}${input("email", "Email · optional", c?.email, "email")}${input("instagram", "Instagram · optional", c?.instagram, "text", 'maxlength="250" placeholder="@username or profile URL"')}<label class="wide"><span>Client note</span><textarea name="note" maxlength="2000">${esc(c?.note || "")}</textarea></label></div><div id="client-matches" class="client-matches" hidden></div>${errorBox()}</form>`,
+    `<form id="client-form"><div id="client-photo-editor"></div><div class="fields">${input("name", "Full name", c?.name, "text", 'required maxlength="100"')}${input("phone", "Phone · optional", c?.phone, "tel")}${input("email", "Email · optional", c?.email, "email")}${input("instagram", "Instagram · optional", c?.instagram, "text", 'maxlength="250" placeholder="@username or profile URL"')}${operator() && !state.preview ? `<label class="wide"><span>Staff alert</span><textarea id="client-staff-alert-input" name="staffAlert" rows="3" maxlength="1000" aria-describedby="client-staff-alert-help">${esc(c?.staffAlert || "")}</textarea><small id="client-staff-alert-help" class="hint">Shown to owner and reception on this client’s appointments. Up to 500 characters.</small></label>` : ""}<label class="wide"><span>Client note</span><textarea name="note" maxlength="2000">${esc(c?.note || "")}</textarea></label></div><div id="client-matches" class="client-matches" hidden></div>${errorBox()}</form>`,
   );
   const epoch = sessionEpoch;
   const photo = mountPhotoEditor(
@@ -2221,6 +2384,14 @@ function clientDialog(c = null) {
     () => sessionEpoch === epoch && operator() && $("drawer").open,
   );
   const clientForm = $("client-form");
+  const staffAlert = $("client-staff-alert-input");
+  if (staffAlert)
+    staffAlert.oninput = () =>
+      staffAlert.setCustomValidity(
+        [...staffAlert.value.trim()].length > 500
+          ? "Use up to 500 characters for the staff alert."
+          : "",
+      );
   clientForm.clientMatches = mountClientMatches({
     form: clientForm,
     container: $("client-matches"),
@@ -2262,7 +2433,7 @@ async function clientProfile(id, back = null) {
     showDrawer(
       c.name,
       "Client profile",
-      `<div class="profile-top">${avatar("clients", c, esc)}<div class="profile-contact"><div class="tag-name-row"><h3>${esc(c.name)}</h3>${state.preview ? "" : '<button class="btn tag-add" id="profile-tag-add" type="button">Add tag</button>'}</div><div id="profile-tags"></div><p class="hint">${esc(c.phone || "No phone")}<br>${esc(c.email || "No email")}${c.instagram ? `<br><a href="https://www.instagram.com/${encodeURIComponent(c.instagram)}/" target="_blank" rel="noopener noreferrer">@${esc(c.instagram)}</a>` : ""}</p></div></div><h3 class="form-section">Client note</h3><p class="client-note">${esc(c.note || "No client note yet.")}</p>`,
+      `<div class="profile-top">${avatar("clients", c, esc)}<div class="profile-contact"><div class="tag-name-row"><h3>${esc(c.name)}</h3>${state.preview ? "" : '<button class="btn tag-add" id="profile-tag-add" type="button">Add tag</button>'}</div><div id="profile-staff-alert" class="appointment-client-context" aria-live="polite" hidden></div><div id="profile-tags"></div><p class="hint">${esc(c.phone || "No phone")}<br>${esc(c.email || "No email")}${c.instagram ? `<br><a href="https://www.instagram.com/${encodeURIComponent(c.instagram)}/" target="_blank" rel="noopener noreferrer">@${esc(c.instagram)}</a>` : ""}</p></div></div><h3 class="form-section">Client note</h3><p class="client-note">${esc(c.note || "No client note yet.")}</p>`,
     );
     const bookingsRoot = document.createElement("section");
     bookingsRoot.id = "client-native-bookings";
@@ -2271,12 +2442,23 @@ async function clientProfile(id, back = null) {
     historyRoot.id = "client-imported-history";
     $("drawer-content").append(historyRoot);
     const profileEpoch = drawerEpoch,
-      profileSession = sessionEpoch;
+      profileSession = sessionEpoch,
+      tagRefreshScope = {
+        date: state.date,
+        version: state.version,
+        session: profileSession,
+      };
     const isProfileCurrent = () =>
       $("drawer").open &&
       drawerEpoch === profileEpoch &&
       sessionEpoch === profileSession &&
       operator();
+    mountClientCalendarContext({
+      root: $("profile-staff-alert"),
+      role: state.user.role,
+      load: loadClientCalendarContext,
+      isCurrent: isProfileCurrent,
+    })(c.id, { staffAlert: c.staffAlert });
     mountTagEditor({
       root: $("profile-tags"),
       addButton: $("profile-tag-add"),
@@ -2284,6 +2466,11 @@ async function clientProfile(id, back = null) {
       api,
       isCurrent: isProfileCurrent,
       clientId: c.id,
+      onProfileChange: () => {
+        if (!calendarTagScopeCurrent(tagRefreshScope)) return;
+        calendarTagRefresh = tagRefreshScope;
+        if (!isProfileCurrent()) refreshCalendarAfterTagEdit();
+      },
     });
     clientBookingsCleanup = mountClientBookings({
       root: bookingsRoot,
@@ -2308,7 +2495,11 @@ async function clientProfile(id, back = null) {
     });
     $("drawer-footer").innerHTML =
       `${back ? '<button class="btn" id="profile-back">Back to appointment</button>' : ""}<button class="btn" id="profile-photo">Upload / change photo</button><button class="btn primary" id="profile-edit">Edit client</button>`;
-    if (back) $("profile-back").onclick = back;
+    if (back)
+      $("profile-back").onclick = () => {
+        back();
+        refreshCalendarAfterTagEdit();
+      };
     $("profile-edit").onclick = () => clientDialog(c);
     $("profile-photo").onclick = () => {
       const epoch = sessionEpoch;

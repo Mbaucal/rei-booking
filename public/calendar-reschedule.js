@@ -505,10 +505,25 @@ export function mountCalendarReschedule({
         label.textContent =
           related.name +
           (r.kind === "therapist" ? ` · table ${a.bed + 1}` : "");
-      preview.setAttribute(
-        "aria-label",
-        `${draft.kind === "block" ? calendarBlockLabel(a, context.role) : a.serviceName}. Move draft ${calendarTime(a.start)} to ${calendarTime(a.start + a.duration)}. ${r.name}${draft.kind === "block" ? ` · ${blockScope(a)}` : ""}.`,
-      );
+      const operator = context.role === "owner" || context.role === "reception";
+      const entry =
+        draft.kind === "block"
+          ? calendarBlockLabel(a, context.role)
+          : a.serviceName;
+      const tags =
+        draft.kind === "appointment" && operator && a.hasTags === true
+          ? " Has tags."
+          : "";
+      const details = `Move draft ${calendarTime(a.start)} to ${calendarTime(a.start + a.duration)}. ${r.name}${draft.kind === "block" ? ` · ${blockScope(a)}` : ""}.${tags}`;
+      const withoutClient = `${entry}. ${details}`;
+      let accessibleLabel = withoutClient;
+      if (draft.kind === "appointment" && operator) {
+        const withClient = `${a.clientName || "Walk-in"} · ${withoutClient}`;
+        preview.dataset.appointmentLabel = withClient;
+        preview.dataset.appointmentLabelWithoutClient = withoutClient;
+        if (context.showClientNames !== false) accessibleLabel = withClient;
+      }
+      preview.setAttribute("aria-label", accessibleLabel);
       column.append(preview);
       draft.previews.push(preview);
     }

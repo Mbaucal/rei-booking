@@ -40,6 +40,8 @@ test("Voucher Worker + D1: balances, linked treatments, concurrent use and corre
         "report-access-schema.mjs",
         "tags.mjs",
         "tag-schema.mjs",
+        "client-calendar-context.mjs",
+        "client-staff-alert-schema.mjs",
         "report-data.mjs",
         "treatment-colours.mjs",
         "history-preview.mjs",

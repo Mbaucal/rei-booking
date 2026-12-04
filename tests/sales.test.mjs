@@ -58,6 +58,8 @@ test("Sales Worker + D1: atomic checkout, immutable gifts and independently addr
         "report-access-schema.mjs",
         "tags.mjs",
         "tag-schema.mjs",
+        "client-calendar-context.mjs",
+        "client-staff-alert-schema.mjs",
         "report-data.mjs",
         "treatment-colours.mjs",
         "history-preview.mjs",
