@@ -1250,11 +1250,24 @@ function renderCalendar() {
   $("calendar-load-state").hidden = true;
   scroll.hidden = false;
   calendarLayoutPending = false;
-  const list = resources(),
-    displayedAppointments = [
-      ...state.appointments,
-      ...state.history.appointments,
-    ];
+  const displayedAppointments = [
+    ...state.appointments,
+    ...state.history.appointments,
+  ];
+  const columns = resources()
+    .map((resource) => ({
+      resource,
+      items: calendarResourceItems(
+        resource,
+        displayedAppointments,
+        state.blocks,
+      ),
+    }))
+    .filter(
+      ({ resource, items }) =>
+        resource.kind === "room" || resource.active || items.length > 0,
+    );
+  const list = columns.map(({ resource }) => resource);
   setCalendarScale(desiredScale);
   scroll.dataset.scale = String(SCALE);
   calendarRenderedWidth = scroll.clientWidth;
@@ -1309,14 +1322,10 @@ function renderCalendar() {
     '<div class="time-axis">' +
     ticks +
     "</div>" +
-    list
+    columns
       .map(
-        (r) =>
-          `<div class="calendar-column" data-resource="${esc(r.id)}" data-kind="${r.kind}"${r.historyOnly ? ' data-history-only="true"' : ""} aria-label="${esc(r.name)}">${availability(r)}${calendarResourceItems(
-            r,
-            displayedAppointments,
-            state.blocks,
-          )
+        ({ resource: r, items }) =>
+          `<div class="calendar-column" data-resource="${esc(r.id)}" data-kind="${r.kind}"${r.historyOnly ? ' data-history-only="true"' : ""} aria-label="${esc(r.name)}">${availability(r)}${items
             .map((item) =>
               item.kind === "block"
                 ? calendarBlockHTML(item, state.user.role)

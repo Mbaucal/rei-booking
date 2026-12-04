@@ -347,7 +347,7 @@ main {
   top: 0;
   z-index: 10;
   display: grid;
-  grid-template-columns: var(--time-axis-width) var(--columns);
+  grid-template-columns: var(--time-axis-width) var(--columns,);
   height: 76px;
   background: var(--panel);
   border-bottom: 1px solid var(--line);
@@ -391,7 +391,7 @@ main {
 }
 .calendar-body {
   display: grid;
-  grid-template-columns: var(--time-axis-width) var(--columns);
+  grid-template-columns: var(--time-axis-width) var(--columns,);
   height: 1440px;
   position: relative;
 }
