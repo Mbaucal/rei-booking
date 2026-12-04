@@ -652,6 +652,123 @@ try {
     },
   );
   await scenario(
+    "inactive therapist columns need a visible entry on the selected date",
+    desktop,
+    async ({ page, f, open }) => {
+      const inactive = [
+        "empty",
+        "booked",
+        "done",
+        "absent",
+        "archive",
+        "block",
+      ];
+      f.catalogue.therapists.push(
+        ...inactive.map((id) => ({
+          ...f.catalogue.therapists[0],
+          id: `t-${id}`,
+          name: `Fictional inactive ${id}`,
+          active: false,
+        })),
+      );
+      f.catalogue.rooms.push({
+        id: "r2",
+        name: "Fictional empty room",
+        capacity: 1,
+      });
+      f.appointments = [
+        native({ id: "inactive-booked", therapistId: "t-booked" }),
+        native({
+          id: "inactive-done",
+          therapistId: "t-done",
+          start: 750,
+          status: "done",
+        }),
+        native({
+          id: "inactive-no-show",
+          therapistId: "t-absent",
+          status: "no_show",
+        }),
+      ];
+      f.history.push(
+        historical("inactive-no-show", "t-archive", {
+          status: "no_show",
+          sourceStatus: "No Show",
+        }),
+      );
+      f.blocks = [
+        {
+          id: "inactive-note",
+          date,
+          start: 720,
+          duration: 30,
+          resourceType: "therapist",
+          resourceId: "t-block",
+          bed: null,
+          title: "Fictional retained reminder",
+          blocksAvailability: false,
+          version: 1,
+        },
+      ];
+      await open();
+      await selectMode(page, "all");
+      const columns = (kind) =>
+        page
+          .locator(`.calendar-column[data-kind="${kind}"]`)
+          .evaluateAll((elements) =>
+            elements.map((el) => el.dataset.resource).sort(),
+          );
+      const active = ["tA", "tB", "tC"];
+      assert.deepEqual(
+        await columns("therapist"),
+        [
+          ...active,
+          "tOld",
+          sourceTherapist,
+          "t-booked",
+          "t-done",
+          "t-archive",
+          "t-block",
+        ].sort(),
+      );
+      assert.deepEqual(await columns("room"), ["r1", "r2"]);
+      for (const id of [
+        "inactive-booked",
+        "inactive-done",
+        "history:inactive-no-show",
+      ])
+        assert.equal(await card(page, id).count(), 1);
+      assert.equal(await card(page, "inactive-no-show").count(), 0);
+      assert.equal(
+        await page.locator('[data-calendar-block="inactive-note"]').count(),
+        1,
+      );
+
+      await setDate(page, nextDate);
+      assert.deepEqual(await columns("therapist"), active);
+      assert.deepEqual(await columns("room"), ["r1", "r2"]);
+      await selectMode(page, "rooms");
+      assert.deepEqual(await columns("therapist"), []);
+      assert.deepEqual(await columns("room"), ["r1", "r2"]);
+
+      for (const therapist of f.catalogue.therapists) therapist.active = false;
+      await page.reload();
+      await setDate(page, nextDate);
+      await selectMode(page, "therapists");
+      assert.deepEqual(await columns("therapist"), []);
+      assert.deepEqual(
+        await page
+          .locator("#calendar-headers, #calendar-body")
+          .evaluateAll((grids) =>
+            grids.map((grid) => getComputedStyle(grid).gridTemplateColumns),
+          ),
+        ["60px", "60px"],
+        "The empty therapist view retains the desktop time axis",
+      );
+      assert.deepEqual(f.writes, []);
+    },
+  );
+  await scenario(
     "hover and details preserve source evidence without edit controls or invented room",
     desktop,
     async ({ page, f, open }) => {
