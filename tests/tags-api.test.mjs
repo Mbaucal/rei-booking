@@ -195,6 +195,107 @@ test("Client and appointment tags Worker + D1", async (t) => {
   }
 
   await t.test(
+    "calendar and save expose a tag indicator only to operators",
+    async () => {
+      const tagsTable = () =>
+        db
+          .prepare(
+            "SELECT name FROM sqlite_schema WHERE name='appointment_tags'",
+          )
+          .first();
+      const firstClient = await makeClient("Fictional badge client");
+      const otherClient = await makeClient("Fictional untagged badge client");
+      assert.equal(await tagsTable(), null);
+
+      const date = day();
+      assert.deepEqual(await calendar(date, "therapist"), []);
+      assert.equal(await tagsTable(), null);
+      const first = await createAppointment(
+        { clientId: firstClient, date },
+        "reception",
+      );
+      assert.equal(first.hasTags, false);
+
+      const clientLabel = "Private calendar badge client label";
+      const visitLabel = "Private calendar badge visit label";
+      const delta = (add, remove = []) => ({
+        appointment: { add, remove },
+      });
+      async function assertCalendarIndicator(appointment, expected) {
+        for (const role of ["owner", "reception", "therapist"]) {
+          const row = (await calendar(appointment.date, role)).find(
+            ({ id }) => id === appointment.id,
+          );
+          assert.ok(row);
+          if (role === "therapist")
+            assert.equal(Object.hasOwn(row, "hasTags"), false);
+          else assert.equal(row.hasTags, expected);
+          assert.doesNotMatch(JSON.stringify(row), /Private calendar badge/);
+        }
+      }
+      await assertCalendarIndicator(first, false);
+
+      expect(await patchClient(firstClient, [clientLabel]), 200);
+      await assertCalendarIndicator(first, true);
+      const moved = expect(
+        await editAppointment(first, { start: 610 }, "reception"),
+        200,
+      ).appointment;
+      assert.equal(moved.hasTags, true);
+      const reassigned = expect(
+        await editAppointment(moved, { clientId: otherClient }),
+        200,
+      ).appointment;
+      assert.equal(reassigned.hasTags, false);
+      await assertCalendarIndicator(reassigned, false);
+
+      const tagged = expect(
+        await editAppointment(reassigned, { tagChanges: delta([visitLabel]) }),
+        200,
+      ).appointment;
+      assert.equal(tagged.hasTags, true);
+      assert.doesNotMatch(JSON.stringify(tagged), /Private calendar badge/);
+      await assertCalendarIndicator(tagged, true);
+      const cleared = expect(
+        await editAppointment(
+          tagged,
+          { tagChanges: delta([], [visitLabel]) },
+          "reception",
+        ),
+        200,
+      ).appointment;
+      assert.equal(cleared.hasTags, false);
+
+      await createAppointment({ date, start: 720 });
+      expect(
+        await editAppointment(tagged, { tagChanges: delta([visitLabel]) }),
+        409,
+      );
+      expect(
+        await editAppointment(cleared, {
+          start: 720,
+          tagChanges: delta([visitLabel]),
+        }),
+        409,
+      );
+      await assertCalendarIndicator(cleared, false);
+      assert.deepEqual(await tagState(otherClient, cleared.id), {
+        clientTags: [],
+        appointmentTags: [],
+      });
+
+      const walkIn = await createAppointment(
+        { tagChanges: delta(["Private calendar badge walk-in label"]) },
+        "reception",
+      );
+      assert.equal(walkIn.clientId, null);
+      assert.equal(walkIn.hasTags, true);
+      assert.doesNotMatch(JSON.stringify(walkIn), /Private calendar badge/);
+      await assertCalendarIndicator(walkIn, true);
+    },
+  );
+
+  await t.test(
     "published additive migration matches the runtime and reapplies",
     async () => {
       assert.deepEqual(await tagState(), {
