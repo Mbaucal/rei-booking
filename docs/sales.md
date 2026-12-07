@@ -24,9 +24,15 @@ The Sales register measures voucher sales. Existing Dashboard/Reports continue t
 
 Open a voucher and use **Void erroneous voucher**, **Record refund** or **Correct details**. Net sales excludes voided, replaced and fully refunded codes. All records includes the reasons and adjusted amounts. Partial refunds retain the used amount in net sales. Sale-date filters include later adjustments to those original sales, not cash movement by adjustment date. See [voucher changes](voucher-changes.md) for exact eligibility and owner workflow.
 
+## Share an issued voucher
+
+Open an active voucher in **Sales → Gift vouchers** and choose **Copy gift link**. Paste the link in the message you send to the buyer or recipient. If clipboard access is unavailable, the link appears in a selectable field. Anyone with the link can open the envelope, see the gift details and download a PDF. The link only works while the voucher is available. A corrected voucher has its own link.
+
+Opening the envelope or downloading the PDF does not record a use. The link preview in messaging apps displays generic Rei gift information.
+
 ## Email delivery
 
-From is fixed to **Rei Thailand Massage <info@reithailandmassage.com>**. The owner enters the recipient and subject, opens **Review email**, then explicitly clicks **Send email**. Preparing or selling a voucher never sends it. The preview is the exact persisted HTML/text payload, with a unique delivery record. The voucher appears in the body of the email; no public voucher URL or attachment is generated. Printed vouchers are available independently of email setup. Used or closed vouchers cannot prepare or send a new original-entitlement email; historical accepted/delivered records remain available.
+From is fixed to **Rei Thailand Massage <info@reithailandmassage.com>**. The owner enters the recipient and subject, opens **Review email**, then explicitly clicks **Send email**. Preparing or selling a voucher never sends it. The preview is the exact persisted HTML/text payload, with a unique delivery record. The voucher appears in the body of the email. Copy the gift link separately for manual delivery. Printed vouchers are available independently of email setup. Used or closed vouchers cannot prepare or send a new original-entitlement email; historical accepted/delivered records remain available.
 
 Sending requires `EMAIL_ENABLED=true`, the server-only `RESEND_API_KEY` secret and `RESEND_WEBHOOK_SECRET`. See [email setup](email-setup.md). A successful provider API response is **Accepted by email service**, not **Delivered**. Signed Resend callbacks record delivery, delay, failure, bounce, complaint or suppression. Event IDs are deduplicated and late events cannot downgrade a terminal result. Callback-before-API-response races are reconciled after the provider ID is saved. Bounce/complaint/suppression blocks subsequent sends to that recipient.
 

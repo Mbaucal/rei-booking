@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="sr-Latn">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#f7f2e8" />
+    <meta name="robots" content="noindex, nofollow, noarchive" />
+    <meta name="referrer" content="no-referrer" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="Poklon vaučer · Rei Thailand Massage" />
+    <meta
+      property="og:description"
+      content="Otvori svoj poklon iz Rei Thailand Massage salona."
+    />
+    <title>Poklon vaučer · Rei Thailand Massage</title>
+    <link rel="stylesheet" href="/gift.css" />
+    <script type="module" src="/gift.js"></script>
+  </head>
+  <body>
+    <main class="gift-page">
+      <header class="gift-brand">
+        <img
+          src="/logo.png"
+          alt="Rei Thailand Massage"
+          width="144"
+          height="74"
+        />
+      </header>
+
+      <section
+        id="gift-envelope-panel"
+        class="gift-envelope-panel"
+        aria-labelledby="gift-envelope-title"
+      >
+        <h1 id="gift-envelope-title" tabindex="-1">Stigao ti je poklon</h1>
+        <button id="gift-open" class="gift-open-button" type="button" disabled>
+          <span class="gift-envelope" aria-hidden="true">
+            <span class="gift-envelope-back"></span>
+            <span class="gift-envelope-letter"></span>
+            <span class="gift-envelope-fold"></span>
+            <span class="gift-envelope-flap"></span>
+            <span class="gift-envelope-seal"><span>R</span></span>
+          </span>
+          <span class="gift-button gift-primary">Otvori poklon</span>
+        </button>
+        <p id="gift-opening-status" class="gift-status" role="status"></p>
+        <noscript>
+          <p class="gift-status">Uključi JavaScript da otvoriš poklon.</p>
+        </noscript>
+      </section>
+
+      <section id="gift-reveal-panel" class="gift-reveal-panel" hidden>
+        <article class="gift-card" aria-labelledby="gift-title">
+          <p class="gift-kicker">Poklon vaučer</p>
+          <h1 id="gift-title" tabindex="-1"></h1>
+          <p id="gift-recipient-line" class="gift-recipient" hidden>
+            Prima <strong id="gift-recipient"></strong>
+          </p>
+          <div class="gift-benefit">
+            <p id="gift-benefit-label" class="gift-benefit-label" hidden></p>
+            <h2 id="gift-benefit"></h2>
+            <p id="gift-benefit-details" hidden></p>
+          </div>
+          <blockquote
+            id="gift-message"
+            class="gift-message"
+            hidden
+          ></blockquote>
+          <p id="gift-sender-line" class="gift-sender" hidden>
+            Šalje <strong id="gift-sender"></strong>
+          </p>
+          <dl class="gift-voucher-details">
+            <div>
+              <dt>Kod vaučera</dt>
+              <dd id="gift-code"></dd>
+            </div>
+            <div id="gift-expiry-line" hidden>
+              <dt>Važi do</dt>
+              <dd><time id="gift-expiry"></time></dd>
+            </div>
+          </dl>
+          <p id="gift-terms" class="gift-terms" hidden></p>
+        </article>
+
+        <div class="gift-actions">
+          <a
+            class="gift-button gift-primary"
+            href="https://wa.me/381628555638?text=Zdravo%2C%20%C5%BEelim%20da%20zaka%C5%BEem%20tretman."
+            target="_blank"
+            rel="noopener noreferrer"
+            title="Otvori WhatsApp"
+            >Zakaži tretman</a
+          >
+          <button
+            id="gift-download"
+            class="gift-button gift-secondary"
+            type="button"
+          >
+            Preuzmi PDF
+          </button>
+        </div>
+        <p id="gift-action-status" class="gift-status" role="status"></p>
+        <button id="gift-close" class="gift-close" type="button">
+          Zatvori poklon
+        </button>
+      </section>
+    </main>
+  </body>
+</html>

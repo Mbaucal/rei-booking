@@ -489,14 +489,16 @@ ${v.kind === "amount" ? field("amount", "Gift value (RSD)", v.priceCents ? v.pri
     const actions =
       adjustments +
       (v.replacesId ? button("open-original", "View original voucher") : "");
-    drawer(
+    const shareable = ["issued", "partially_redeemed"].includes(v.status);
+    const details = drawer(
       v.serviceName,
       v.code,
       `<div class="voucher-detail">
 <div class="voucher-detail-overview">
 <p class="hint">${labelStatus(v.status)} · ${e(stamp(v.issuedAt))}</p>
 <iframe class="voucher-preview" id="voucher-preview" title="Issued voucher preview" sandbox></iframe>
-<div class="sales-actions"><a class="btn" target="_blank" rel="noopener" href="/api/sales/vouchers/${e(id)}/print">Print / Save as PDF</a>${button("open-voucher-sale", "View sale")}${["issued", "partially_redeemed"].includes(v.status) ? button("use-this-voucher", "Use voucher", true) : ""}</div>
+<div class="sales-actions"><a class="btn" target="_blank" rel="noopener" href="/api/sales/vouchers/${e(id)}/print">Print / Save as PDF</a>${button("open-voucher-sale", "View sale")}${shareable ? button("copy-gift-link", "Copy gift link") + button("use-this-voucher", "Use voucher", true) : ""}</div>
+${shareable ? '<p id="gift-link-status" class="hint" role="status" hidden></p><label id="gift-link-field" class="field" hidden>Gift link<input id="gift-link-value" type="url" readonly></label>' : ""}
 <p>Remaining: ${v.closure ? "Unavailable" : v.kind === "treatment" ? (v.remainingCents > 0 ? "1 matching treatment" : "Used") : money(v.remainingCents)}</p>
 </div>
 <div id="voucher-use-history" class="voucher-detail-section">${redemptionHistoryHTML(ctx, data.redemptions)}</div>
@@ -515,6 +517,9 @@ ${field("subject", "Subject", "A gift for you from Rei Thailand Massage", "text"
 </section>${errorHTML}</div>`,
     );
     previewFrame(data.preview.html);
+    if (shareable)
+      $("copy-gift-link").onclick = (event) =>
+        copyGiftLink(id, details, event.currentTarget);
     if ($("correct-voucher"))
       $("correct-voucher").onclick = () => correctVoucher(v);
     if ($("void-voucher"))
@@ -560,6 +565,64 @@ ${field("subject", "Subject", "A gift for you from Rei Thailand Massage", "text"
         if (submit.isConnected) submit.disabled = false;
       }
     };
+  }
+  async function copyGiftLink(id, details, submit) {
+    submit.disabled = true;
+    const status = $("gift-link-status");
+    const field = $("gift-link-field");
+    const value = $("gift-link-value");
+    status.hidden = true;
+    field.hidden = true;
+    value.value = "";
+    $("drawer-content").querySelector(".sales-error").hidden = true;
+    try {
+      const link = api(`/sales/vouchers/${encodeURIComponent(id)}/gift-link`, {
+        method: "POST",
+      }).then(({ url }) => {
+        if (!stillDrawer(details)) throw new Error("Voucher details closed.");
+        return url;
+      });
+      let copied = false;
+      if (navigator.clipboard?.write && typeof ClipboardItem === "function") {
+        // Use the original click activation while the server prepares the link.
+        const clipboardText = link.then(
+          (url) => new Blob([url], { type: "text/plain" }),
+        );
+        try {
+          await navigator.clipboard.write([
+            new ClipboardItem({ "text/plain": clipboardText }),
+          ]);
+          copied = true;
+        } catch {
+          await clipboardText.catch(() => {});
+        }
+      }
+      const url = await link;
+      if (!stillDrawer(details)) return;
+      if (!copied && navigator.clipboard?.writeText) {
+        try {
+          await navigator.clipboard.writeText(url);
+          copied = true;
+        } catch {
+          // A selectable link remains available when clipboard access is denied.
+        }
+      }
+      if (!stillDrawer(details)) return;
+      if (!copied) {
+        field.hidden = false;
+        value.value = url;
+        value.focus();
+        value.select();
+      }
+      status.textContent = copied
+        ? "Gift link copied."
+        : "Copy the gift link below.";
+      status.hidden = false;
+    } catch (error) {
+      if (stillDrawer(details)) err(error);
+    } finally {
+      if (submit.isConnected) submit.disabled = false;
+    }
   }
   function changeSubmit(v, form, buildPayload, successText) {
     const submit = $("drawer-footer").querySelector('[type="submit"]');

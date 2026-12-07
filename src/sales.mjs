@@ -11,6 +11,7 @@ import { ensureSalesSchema } from "./sales-schema.mjs";
 import { ensureVoucherChangeSchema } from "./voucher-change-schema.mjs";
 import { changeVoucher, correctionDetails } from "./voucher-changes.mjs";
 import { ensureRedemptionSchema } from "./redemption-schema.mjs";
+import { createGiftLink } from "./voucher-gift-link.mjs";
 import {
   redeemVoucher,
   reverseRedemption,
@@ -527,6 +528,9 @@ export async function salesRoutes(request, env, user) {
   await ensureRedemptionSchema(db);
   await ensureVoucherChangeSchema(db);
   const json = (value, status = 200) => Response.json(value, { status });
+  const giftLink = path.match(/^\/api\/sales\/vouchers\/([^/]+)\/gift-link$/);
+  if (giftLink && method === "POST")
+    return json(await createGiftLink(db, env.APP_ORIGIN, user.id, giftLink[1]));
   const change = path.match(
     /^\/api\/sales\/vouchers\/([^/]+)\/(change|correction-preview)$/,
   );

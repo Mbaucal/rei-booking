@@ -83,6 +83,7 @@ test("Private profile photos: processing, transactional storage and role boundar
       "voucher-changes.mjs",
       "voucher-change-schema.mjs",
       "voucher-render.mjs",
+      "voucher-gift-link.mjs",
       "voucher-email.mjs",
     ].map((f) => ({ type: "ESModule", path: resolve("src", f) })),
     modulesRoot: resolve("src"),

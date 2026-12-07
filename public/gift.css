@@ -1,0 +1,432 @@
+:root {
+  color-scheme: light;
+  --ivory: #f7f2e8;
+  --paper: #fffcf5;
+  --forest: #203c32;
+  --forest-dark: #142d25;
+  --soft-ink: #605a49;
+  --gold: #806034;
+  --rule: #ddd0b7;
+  --serif: Georgia, "Times New Roman", serif;
+  --sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+body {
+  min-height: 100vh;
+  min-height: 100svh;
+  margin: 0;
+  color: var(--forest-dark);
+  background:
+    radial-gradient(ellipse at 50% 22%, #fffdf6 0%, transparent 65%),
+    var(--ivory);
+  font: 1rem / 1.5 var(--sans);
+}
+
+button {
+  font: inherit;
+}
+
+.gift-page {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: min(100%, 40rem);
+  min-height: 100svh;
+  margin: 0 auto;
+  padding: clamp(1.25rem, 5vw, 3.25rem) clamp(1rem, 4vw, 2rem) 2rem;
+}
+
+.gift-brand {
+  margin: 0 auto clamp(2rem, 6vw, 3.5rem);
+}
+
+.gift-brand img {
+  display: block;
+  width: clamp(6.75rem, 24vw, 9rem);
+  height: auto;
+  mix-blend-mode: multiply;
+}
+
+.gift-envelope-panel {
+  width: min(100%, 29rem);
+  text-align: center;
+}
+
+.gift-envelope-panel h1,
+.gift-card h1,
+.gift-card h2 {
+  font-family: var(--serif);
+  font-weight: 400;
+  line-height: 1.08;
+  overflow-wrap: anywhere;
+}
+
+.gift-envelope-panel h1,
+.gift-card h1 {
+  margin: 0;
+  font-size: clamp(2rem, 7vw, 3.625rem);
+  letter-spacing: -0.035em;
+}
+
+.gift-envelope {
+  position: relative;
+  isolation: isolate;
+  display: block;
+  width: min(100%, 27rem);
+  aspect-ratio: 1.65;
+  margin: clamp(2rem, 8vw, 3rem) auto clamp(2rem, 7vw, 2.75rem);
+  perspective: 60rem;
+}
+
+.gift-envelope-back,
+.gift-envelope-fold,
+.gift-envelope-flap {
+  position: absolute;
+  inset: 0;
+  border-radius: 0.6rem;
+}
+
+.gift-envelope-back {
+  background: #172f27;
+  box-shadow:
+    0 1.25rem 2.25rem #182c2230,
+    0 0.25rem 0.625rem #182c2226;
+}
+
+.gift-envelope-letter {
+  position: absolute;
+  inset: 10% 7% 7%;
+  border: 1px solid #e7d6b6;
+  border-radius: 0.3rem;
+  background: linear-gradient(135deg, #fffcf4, #ebddc0);
+}
+
+.gift-envelope-fold {
+  z-index: 2;
+  background: linear-gradient(146deg, #466354, #274439 72%);
+  clip-path: polygon(0 0, 50% 60%, 100% 0, 100% 100%, 0 100%);
+}
+
+.gift-envelope-fold::before {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(160deg, #3d584c, #20392f);
+  clip-path: polygon(0 100%, 50% 46%, 100% 100%);
+  content: "";
+}
+
+.gift-envelope-flap {
+  z-index: 3;
+  background: linear-gradient(158deg, #3e5d4e, #244238 78%);
+  clip-path: polygon(0 0, 100% 0, 50% 67%);
+  transform-origin: center top;
+  filter: drop-shadow(0 0.15rem 0.1rem #091b1680);
+}
+
+.gift-envelope-seal {
+  position: absolute;
+  z-index: 4;
+  top: 62%;
+  left: 50%;
+  display: grid;
+  place-items: center;
+  width: clamp(2.75rem, 12vw, 3.75rem);
+  aspect-ratio: 1;
+  border: 0.18rem double #886139;
+  border-radius: 50%;
+  background: linear-gradient(140deg, #e9c799, #bd8e52);
+  box-shadow: 0 0.2rem 0.4rem #102b2260;
+  color: #48331c;
+  font: italic clamp(1.5rem, 6vw, 2.25rem) / 1 var(--serif);
+  transform: translate(-50%, -50%);
+}
+
+.gift-envelope-panel.is-opening .gift-envelope-seal {
+  animation: seal-release 420ms ease forwards;
+}
+
+.gift-envelope-panel.is-opening .gift-envelope-flap {
+  animation: envelope-open 610ms 50ms ease forwards;
+}
+
+.gift-envelope-panel.is-opening .gift-envelope-letter {
+  animation: letter-rise 350ms 310ms ease-out forwards;
+}
+
+@keyframes seal-release {
+  to {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.78);
+  }
+}
+
+@keyframes envelope-open {
+  from {
+    transform: rotateX(0);
+  }
+  to {
+    transform: rotateX(170deg);
+  }
+}
+
+@keyframes letter-rise {
+  to {
+    transform: translateY(-27%);
+  }
+}
+
+.gift-button,
+.gift-close {
+  display: inline-flex;
+  min-height: 3rem;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  border-radius: 0.4rem;
+  padding: 0.75rem 1.15rem;
+  font-size: 0.95rem;
+  font-weight: 650;
+  line-height: 1.25;
+  text-align: center;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.gift-primary {
+  background: var(--forest);
+  color: #fffdf7;
+}
+
+.gift-primary:hover:not(:disabled) {
+  background: var(--forest-dark);
+}
+
+.gift-secondary {
+  border-color: #aa9371;
+  background: var(--paper);
+  color: var(--forest-dark);
+}
+
+.gift-secondary:hover:not(:disabled) {
+  background: #f5ecd8;
+}
+
+.gift-close {
+  margin-top: 0.75rem;
+  background: transparent;
+  color: var(--soft-ink);
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+.gift-button:focus-visible,
+.gift-close:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 3px;
+}
+
+.gift-button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.gift-open-button {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.gift-open-button:disabled {
+  cursor: default;
+}
+
+.gift-open-button .gift-button {
+  min-width: min(100%, 12rem);
+  pointer-events: none;
+}
+
+.gift-open-button:disabled .gift-button {
+  opacity: 0.6;
+}
+
+.gift-open-button:hover:not(:disabled) .gift-primary {
+  background: var(--forest-dark);
+}
+
+.gift-open-button:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 5px;
+  border-radius: 0.6rem;
+}
+
+.gift-status {
+  max-width: 27rem;
+  margin: 0.85rem auto 0;
+  color: var(--soft-ink);
+  font-size: 0.9rem;
+  text-align: center;
+}
+
+.gift-status:empty {
+  margin: 0;
+}
+
+.gift-reveal-panel {
+  width: 100%;
+  text-align: center;
+}
+
+.gift-reveal-panel:not([hidden]) {
+  animation: gift-reveal 260ms ease-out both;
+}
+
+@keyframes gift-reveal {
+  from {
+    opacity: 0;
+    transform: translateY(0.35rem);
+  }
+}
+
+.gift-card {
+  position: relative;
+  padding: clamp(1.5rem, 6vw, 3rem) clamp(1.25rem, 6vw, 3rem);
+  border: 1px solid #cdbd9d;
+  border-radius: 0.6rem;
+  background: var(--paper);
+  box-shadow: 0 0.75rem 2rem #4f412718;
+}
+
+.gift-card::before {
+  position: absolute;
+  inset: 0.5rem;
+  border: 1px solid #e5dac1;
+  border-radius: 0.35rem;
+  pointer-events: none;
+  content: "";
+}
+
+.gift-kicker {
+  margin: 0 0 0.75rem;
+  color: var(--gold);
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.17em;
+  text-transform: uppercase;
+}
+
+.gift-card h1 {
+  font-size: clamp(1.8rem, 6vw, 3rem);
+}
+
+.gift-recipient,
+.gift-sender {
+  margin: 0.8rem 0 0;
+  color: var(--soft-ink);
+  overflow-wrap: anywhere;
+}
+
+.gift-benefit {
+  margin-top: 1.5rem;
+  padding-block: 1.25rem;
+  border-block: 1px solid var(--rule);
+}
+
+.gift-card h2 {
+  margin: 0;
+  font-size: clamp(1.45rem, 4.8vw, 2.125rem);
+}
+
+.gift-benefit p {
+  margin: 0.35rem 0 0;
+  color: var(--soft-ink);
+  font-size: 0.9rem;
+}
+
+.gift-benefit .gift-benefit-label {
+  margin: 0 0 0.35rem;
+  font-weight: 650;
+}
+
+.gift-message {
+  margin: 1.25rem auto 0;
+  font-family: var(--serif);
+  font-size: 1.125rem;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.gift-voucher-details {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.85rem 1.25rem;
+  margin: 1.5rem 0 0;
+}
+
+.gift-voucher-details > div {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.gift-voucher-details dt {
+  color: var(--soft-ink);
+  font-size: 0.78rem;
+}
+
+.gift-voucher-details dd {
+  margin: 0.2rem 0 0;
+  font-size: 0.9rem;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+#gift-code {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  user-select: all;
+}
+
+.gift-terms {
+  margin: 1.25rem 0 0;
+  padding-top: 1rem;
+  border-top: 1px solid var(--rule);
+  color: var(--soft-ink);
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.gift-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem;
+  width: min(100%, 25rem);
+  margin: 1.35rem auto 0;
+}
+
+@media (max-width: 340px) {
+  .gift-actions {
+    grid-template-columns: 1fr;
+    gap: 0.6rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gift-envelope-panel.is-opening .gift-envelope-seal,
+  .gift-envelope-panel.is-opening .gift-envelope-flap,
+  .gift-envelope-panel.is-opening .gift-envelope-letter,
+  .gift-reveal-panel:not([hidden]) {
+    animation: none;
+  }
+}
