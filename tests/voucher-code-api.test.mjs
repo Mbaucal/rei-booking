@@ -156,6 +156,39 @@ test("Short native voucher codes through Worker and D1", async (t) => {
       code,
       recipientName,
     }));
+  async function redeemFully(voucher, start = 600) {
+    const { data: therapist } = await request("/therapists", {
+      name: "Fictional therapist",
+    });
+    const { data: service } = await request("/services", {
+      name: "Fictional massage",
+      duration: 60,
+      priceCents: 470000,
+      color: "#2e87a0",
+    });
+    const {
+      data: { appointment },
+    } = await request("/appointments", {
+      date: belgradeToday(),
+      start,
+      duration: 60,
+      therapistId: therapist.id,
+      serviceId: service.id,
+      roomId: "r1",
+      bed: 0,
+      status: "done",
+      grossCents: 470000,
+      netCents: 470000,
+    });
+    await request("/sales/redemptions", {
+      requestId: randomUUID(),
+      voucherId: voucher.id,
+      appointmentId: appointment.id,
+      appointmentVersion: appointment.version,
+      appliedCents: 470000,
+      confirmed: true,
+    });
+  }
 
   await seedExisting([
     ...legacy,
@@ -163,6 +196,7 @@ test("Short native voucher codes through Worker and D1", async (t) => {
     "R-12",
     "R-000999",
     "R-99998-EXTERNAL",
+    "old-lower-code",
   ]);
   await t.test(
     "bootstraps existing canonical codes and returns each cart in issuance order",
@@ -329,37 +363,7 @@ test("Short native voucher codes through Worker and D1", async (t) => {
     async () => {
       const redeemable = await lookup(legacy[0].toLowerCase());
       assert.equal(redeemable.code, legacy[0]);
-      const { data: therapist } = await request("/therapists", {
-        name: "Fictional therapist",
-      });
-      const { data: service } = await request("/services", {
-        name: "Fictional massage",
-        duration: 60,
-        priceCents: 470000,
-        color: "#2e87a0",
-      });
-      const {
-        data: { appointment },
-      } = await request("/appointments", {
-        date: belgradeToday(),
-        start: 600,
-        duration: 60,
-        therapistId: therapist.id,
-        serviceId: service.id,
-        roomId: "r1",
-        bed: 0,
-        status: "done",
-        grossCents: 470000,
-        netCents: 470000,
-      });
-      await request("/sales/redemptions", {
-        requestId: randomUUID(),
-        voucherId: redeemable.id,
-        appointmentId: appointment.id,
-        appointmentVersion: appointment.version,
-        appliedCents: 470000,
-        confirmed: true,
-      });
+      await redeemFully(redeemable);
       assert.equal((await lookup(legacy[0])).status, "redeemed");
       assert.equal(await sequence(), 16);
 
@@ -418,6 +422,244 @@ test("Short native voucher codes through Worker and D1", async (t) => {
       );
       assert.equal((await lookup("r-100000")).id, issued(result)[1].id);
       assert.equal(await sequence(), 100000);
+    },
+  );
+
+  await t.test(
+    "manual codes normalize and automatic codes skip only those already claimed",
+    async () => {
+      const before = await sequence();
+      const manual = cart(
+        "Existing claim",
+        "High claim",
+        "Unpadded code",
+        "Padded code",
+      );
+      const claims = [code(before + 2), code(before + 50000), "R-1", "R-00001"];
+      manual.items.forEach((item, index) => {
+        item.code = claims[index].toLowerCase();
+      });
+      assert.deepEqual(
+        new Set(issued(await checkout(manual)).map((v) => v.code)),
+        new Set(claims),
+      );
+      assert.equal(await sequence(), before);
+
+      const body = cart(
+        "Omitted code",
+        "Custom code",
+        "Blank code",
+        "Second custom",
+      );
+      body.items[1].code = "  team-gift-42  ";
+      body.items[2].code = "   ";
+      body.items[3].code = code(before + 1).toLowerCase();
+      const { data: preview } = await request(
+        "/sales/preview",
+        body.items[1],
+        200,
+      );
+      assert.match(preview.html, /TEAM-GIFT-42/);
+      assert.match(preview.html, /PREVIEW/);
+      assert.equal(await sequence(), before);
+
+      const result = await checkout(body);
+      assert.deepEqual(
+        Object.fromEntries(
+          issued(result).map((v) => [v.recipientName, v.code]),
+        ),
+        {
+          "Omitted code": code(before + 3),
+          "Custom code": "TEAM-GIFT-42",
+          "Blank code": code(before + 4),
+          "Second custom": code(before + 1),
+        },
+      );
+      const normalized = structuredClone(body);
+      normalized.items[1].code = "TEAM-GIFT-42";
+      normalized.items[2].code = null;
+      normalized.items[3].code = code(before + 1);
+      assert.deepEqual(
+        receipt(await checkout(normalized, 200)),
+        receipt(result),
+      );
+      normalized.items[1].code = "DIFFERENT-CODE";
+      await checkout(normalized, 409);
+      assert.equal(await sequence(), before + 4);
+    },
+  );
+
+  await t.test(
+    "invalid and duplicate codes reject the entire cart",
+    async () => {
+      const fixture = cart("Fixture closed voucher");
+      fixture.items[0].code = "FIXTURE-CLOSED-27";
+      const [closed] = issued(await checkout(fixture));
+      await request(`/sales/vouchers/${closed.id}/change`, {
+        requestId: randomUUID(),
+        kind: "void",
+        expectedRemainingCents: closed.remainingCents,
+        reason: "Fictional duplicate voucher",
+        confirmed: true,
+        noPaymentConfirmed: true,
+      });
+      const snapshot = () =>
+        db
+          .prepare(
+            `SELECT
+      (SELECT last_number FROM voucher_code_sequence WHERE id=1) AS sequence,
+      (SELECT count(*) FROM sales) AS sales,
+      (SELECT count(*) FROM gift_vouchers) AS vouchers,
+      (SELECT count(*) FROM clients) AS clients,
+      (SELECT count(*) FROM audit_log) AS audit`,
+          )
+          .first();
+      const before = await snapshot();
+      const reject = async (sentCodes, status) => {
+        const body = cart(
+          "Automatic item must roll back",
+          ...sentCodes.map((_, n) => `Rejected item ${n}`),
+        );
+        body.newBuyer = {
+          name: "Fictional rejected buyer",
+          email: "rejected@example.test",
+        };
+        sentCodes.forEach((sent, index) => {
+          body.items[index + 1].code = sent;
+        });
+        await checkout(body, status);
+        assert.deepEqual(await snapshot(), before);
+      };
+      for (const malformed of [
+        "AB",
+        "-BAD",
+        "BAD-",
+        "BAD_CODE",
+        "ß123",
+        "X".repeat(25),
+        9124,
+      ])
+        await reject([malformed], 400);
+      for (const occupied of [
+        " team-gift-42",
+        "fixture-closed-27",
+        "R-99998-external",
+        "OLD-LOWER-CODE",
+        "r-100000",
+      ])
+        await reject([occupied], 409);
+      await reject(["same-cart-12", "  SAME-CART-12  "], 409);
+
+      const first = cart("Concurrent automatic A", "Concurrent custom A");
+      const second = cart("Concurrent automatic B", "Concurrent custom B");
+      first.items[1].code = " RACE-CUSTOM-9 ";
+      second.items[1].code = "race-custom-9";
+      const results = await Promise.all([
+        checkout(first, null),
+        checkout(second, null),
+      ]);
+      assert.deepEqual(results.map(({ status }) => status).sort(), [201, 409]);
+      const saved = issued(results.find(({ status }) => status === 201));
+      assert.deepEqual(
+        new Set(saved.map((v) => v.code)),
+        new Set(["RACE-CUSTOM-9", code(before.sequence + 1)]),
+      );
+      assert.deepEqual(await snapshot(), {
+        ...before,
+        sequence: before.sequence + 1,
+        sales: before.sales + 1,
+        vouchers: before.vouchers + 2,
+        audit: before.audit + 1,
+      });
+    },
+  );
+
+  await t.test(
+    "custom correction, gift link and redemption preserve the automatic sequence",
+    async () => {
+      const before = await sequence();
+      const revisedCode = code(before + 1);
+      const body = cart("Fictional original custom gift");
+      body.items[0].code = " original-gift-56 ";
+      const [original] = issued(await checkout(body));
+      assert.equal(original.code, "ORIGINAL-GIFT-56");
+      const share = async (voucher) => {
+        const {
+          data: { url },
+        } = await request(`/sales/vouchers/${voucher.id}/gift-link`, {}, 200);
+        return new URL(url).pathname;
+      };
+      const publicGift = async (path, expected) => {
+        const response = await mf.dispatchFetch(origin + "/api" + path);
+        assert.equal(response.status, expected);
+        return response.json();
+      };
+      const originalLink = await share(original);
+      assert.equal(
+        (await publicGift(originalLink, 200)).gift.code,
+        original.code,
+      );
+      const path = `/sales/vouchers/${original.id}`;
+      const correction = {
+        requestId: randomUUID(),
+        kind: "replaced",
+        expectedRemainingCents: original.remainingCents,
+        reason: "Fictional correction with new code",
+        confirmed: true,
+        details: {
+          code: `  ${revisedCode.toLowerCase()} `,
+          recipientName: "Corrected fictional recipient",
+          expiresOn: null,
+          design: DEFAULT_DESIGN,
+        },
+      };
+      await request(
+        `${path}/change`,
+        {
+          ...correction,
+          details: { ...correction.details, code: original.code },
+        },
+        409,
+      );
+      assert.equal(
+        (await publicGift(originalLink, 200)).gift.code,
+        original.code,
+      );
+      const { data: preview } = await request(
+        `${path}/correction-preview`,
+        { details: correction.details },
+        200,
+      );
+      assert.ok(preview.html.includes(revisedCode));
+      assert.match(preview.html, /PREVIEW/);
+      const { data: saved } = await request(`${path}/change`, correction);
+      const { data: replay } = await request(
+        `${path}/change`,
+        {
+          ...correction,
+          details: { ...correction.details, code: revisedCode },
+        },
+        200,
+      );
+      assert.equal(replay.replacementId, saved.replacementId);
+      await publicGift(originalLink, 404);
+
+      const replacement = await lookup(revisedCode.toLowerCase());
+      assert.equal(replacement.id, saved.replacementId);
+      const correctedLink = await share(replacement);
+      assert.notEqual(correctedLink, originalLink);
+      assert.equal(
+        (await publicGift(correctedLink, 200)).gift.code,
+        revisedCode,
+      );
+      await redeemFully(replacement, 690);
+      assert.equal((await lookup(revisedCode)).status, "redeemed");
+      await publicGift(correctedLink, 404);
+      assert.equal(await sequence(), before);
+      assert.equal(
+        issued(await checkout(cart("Next automatic code")))[0].code,
+        code(before + 2),
+      );
     },
   );
 });

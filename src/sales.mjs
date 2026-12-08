@@ -13,9 +13,12 @@ import { changeVoucher, correctionDetails } from "./voucher-changes.mjs";
 import { ensureRedemptionSchema } from "./redemption-schema.mjs";
 import { createGiftLink } from "./voucher-gift-link.mjs";
 import {
-  ensureVoucherCodeSequence,
+  assertVoucherCodeAvailable,
+  customVoucherCode,
+  ensureVoucherCodeSchema,
+  rejectVoucherCodeConflict,
   reservedVoucherCode,
-  reserveVoucherCodes,
+  reserveVoucherCode,
 } from "./voucher-code-sequence.mjs";
 import {
   redeemVoucher,
@@ -59,6 +62,7 @@ function itemInput(item) {
   if (item.expiresOn !== null && typeof item.expiresOn !== "string")
     fail(400, "Choose a validity date or explicitly select no expiry.");
   const expiresOn = item.expiresOn === null ? null : isoDate(item.expiresOn);
+  const code = customVoucherCode(item.code);
   return {
     kind: item.kind,
     serviceId:
@@ -73,6 +77,7 @@ function itemInput(item) {
     message: text(item.message || "", 1000, "gift message", true),
     expiresOn,
     design: designInput(item.design),
+    ...(code ? { code } : {}),
   };
 }
 function saleInput(body) {
@@ -83,6 +88,9 @@ function saleInput(body) {
   )
     fail(400, "Add between 1 and 20 vouchers.");
   const items = body.items.map(itemInput);
+  const codes = items.map((item) => item.code).filter(Boolean);
+  if (new Set(codes).size !== codes.length)
+    fail(409, "Use a different custom code for each voucher in this sale.");
   if (body.buyerId && body.newBuyer)
     fail(400, "Choose an existing buyer or add a new one.");
   const buyerId = body.buyerId ? text(body.buyerId, 100, "buyer") : null;
@@ -190,7 +198,8 @@ async function saleDetail(db, id) {
   const vouchers = await all(
     db,
     `SELECT * FROM voucher_register WHERE sale_id=?
-ORDER BY CASE WHEN code GLOB 'R-[0-9]*' THEN CAST(substr(code,3) AS INTEGER) END,id`,
+ORDER BY CASE WHEN code GLOB 'R-[0-9]*' AND code=printf('R-%05d',CAST(substr(code,3) AS INTEGER))
+ THEN CAST(substr(code,3) AS INTEGER) END,id`,
     id,
   );
   return {
@@ -222,19 +231,22 @@ ORDER BY CASE WHEN code GLOB 'R-[0-9]*' THEN CAST(substr(code,3) AS INTEGER) END
 export async function checkout(db, user, body) {
   const input = saleInput(body),
     requestHash = digest(JSON.stringify(input));
-  const existing = await one(
-    db,
-    "SELECT id,request_hash FROM sales WHERE request_id=?",
-    input.requestId,
-  );
-  if (existing) {
-    if (existing.request_hash !== requestHash)
+  const replay = async () => {
+    const saved = await one(
+      db,
+      "SELECT id,request_hash FROM sales WHERE request_id=?",
+      input.requestId,
+    );
+    if (saved && saved.request_hash !== requestHash)
       fail(
         409,
         "This checkout was already completed with different contents. Start a new sale.",
       );
+    return saved;
+  };
+  const existing = await replay();
+  if (existing)
     return { ...(await saleDetail(db, existing.id)), replayed: true };
-  }
   const items = await Promise.all(input.items.map((i) => hydrateItem(db, i)));
   const total = integer(
     items.reduce((sum, i) => sum + i.priceCents, 0),
@@ -287,16 +299,19 @@ export async function checkout(db, user, body) {
       time,
     ),
   );
-  await ensureVoucherCodeSequence(db);
-  queries.push(reserveVoucherCodes(db, items.length));
-  for (const [index, item] of items.entries()) {
+  await ensureVoucherCodeSchema(db);
+  // Register manual choices first so automatic numbers in the same cart skip them.
+  const manual = items.filter((item) => item.code);
+  const automatic = items.filter((item) => !item.code);
+  for (const item of [...manual, ...automatic]) {
+    if (!item.code) queries.push(reserveVoucherCode(db));
     queries.push(
       statement(
         db,
-        `INSERT INTO gift_vouchers(id,sale_id,code,kind,service_id,service_version,service_name,duration,price_cents,recipient_name,sender_name,message,expires_on,design_json,issued_at) VALUES(?,?,${reservedVoucherCode},?,?,?,?,?,?,?,?,?,?,?,?)`,
+        `INSERT INTO gift_vouchers(id,sale_id,code,kind,service_id,service_version,service_name,duration,price_cents,recipient_name,sender_name,message,expires_on,design_json,issued_at) VALUES(?,?,${item.code ? "?" : reservedVoucherCode},?,?,?,?,?,?,?,?,?,?,?,?)`,
         randomUUID(),
         id,
-        items.length - index - 1,
+        ...(item.code ? [item.code] : []),
         item.kind,
         item.serviceId,
         item.serviceVersion,
@@ -354,13 +369,9 @@ export async function checkout(db, user, body) {
   } catch (error) {
     // A concurrent retry may have completed after the initial lookup. Every other
     // statement (including a staged buyer) rolls back with the unique request ID.
-    const replay = await one(
-      db,
-      "SELECT id,request_hash FROM sales WHERE request_id=?",
-      input.requestId,
-    );
-    if (replay?.request_hash === requestHash)
-      return { ...(await saleDetail(db, replay.id)), replayed: true };
+    const saved = await replay();
+    if (saved) return { ...(await saleDetail(db, saved.id)), replayed: true };
+    rejectVoucherCodeConflict(error);
     if (String(error.message).includes("voucher_treatment_changed"))
       fail(
         409,
@@ -559,12 +570,14 @@ export async function salesRoutes(request, env, user) {
     if (!row) fail(404, "Voucher not found.");
     if (row.closure_kind || row.used_cents > 0)
       fail(409, "Only an unused, open voucher can be corrected.");
+    const details = correctionDetails(row, body, designInput);
+    await assertVoucherCodeAvailable(db, details.code);
     return json(
       voucherContent(
         {
           ...voucherView(row),
-          ...correctionDetails(row, body, designInput),
-          code: "PREVIEW",
+          ...details,
+          code: details.code || "PREVIEW",
         },
         env.APP_ORIGIN,
         { preview: true },
@@ -654,10 +667,15 @@ ON CONFLICT(id) DO UPDATE SET design_json=excluded.design_json,version=voucher_s
   if (path === "/api/sales/preview" && method === "POST") {
     const body = await readJSON(request, 8192),
       item = await hydrateItem(db, itemInput(body));
+    await assertVoucherCodeAvailable(db, item.code);
     return json(
-      voucherContent({ ...item, code: "PREVIEW" }, env.APP_ORIGIN, {
-        preview: true,
-      }),
+      voucherContent(
+        { ...item, code: item.code || "PREVIEW" },
+        env.APP_ORIGIN,
+        {
+          preview: true,
+        },
+      ),
     );
   }
   if (path === "/api/sales/checkout" && method === "POST") {

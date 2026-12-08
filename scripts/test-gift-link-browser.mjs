@@ -110,6 +110,29 @@ function waitForWrite(page, path) {
   );
 }
 
+async function copyGiftLink(sales, voucherId) {
+  const issuing = waitForWrite(
+    sales,
+    `/api/sales/vouchers/${voucherId}/gift-link`,
+  );
+  await sales.locator("#copy-gift-link").click();
+  const issued = await issuing;
+  assert.equal(issued.status(), 200);
+  const { url } = await issued.json();
+  assert.equal(new URL(url).origin, origin);
+  assert.match(new URL(url).pathname, /^\/gift\/[A-Za-z0-9_-]{43}$/);
+  await sales.getByText("Gift link copied.", { exact: true }).waitFor();
+  assert.equal(await sales.evaluate(() => navigator.clipboard.readText()), url);
+  return url;
+}
+
+async function assertVoucherPDF(download, code) {
+  assert.equal(download.suggestedFilename(), `rei-gift-voucher-${code}.pdf`);
+  const pdf = await readFile(await download.path());
+  assert.ok(pdf.subarray(0, 5).equals(Buffer.from("%PDF-")));
+  assert.match(pdf.subarray(-32).toString(), /%%EOF\s*$/);
+}
+
 let browser;
 const persistence = await mkdtemp(resolve(tmpdir(), "rei-gift-browser-"));
 try {
@@ -207,18 +230,7 @@ try {
   const sales = await owner.newPage();
   await sales.goto(origin + "/#page=sales");
   await sales.locator(`[data-voucher="${voucher.id}"]`).click();
-  const issuing = waitForWrite(
-    sales,
-    `/api/sales/vouchers/${voucher.id}/gift-link`,
-  );
-  await sales.locator("#copy-gift-link").click();
-  const issued = await issuing;
-  assert.equal(issued.status(), 200);
-  const { url } = await issued.json();
-  assert.equal(new URL(url).origin, origin);
-  assert.match(new URL(url).pathname, /^\/gift\/[A-Za-z0-9_-]{43}$/);
-  await sales.getByText("Gift link copied.", { exact: true }).waitFor();
-  assert.equal(await sales.evaluate(() => navigator.clipboard.readText()), url);
+  const url = await copyGiftLink(sales, voucher.id);
   console.log("PASS owner copies the bearer link from Sales");
 
   const preview = await fetch(url, {
@@ -330,14 +342,7 @@ try {
   assert.equal(refreshed.status(), 200);
   assert.equal((await refreshed.json()).gift.code, voucher.code);
   assert.deepEqual(giftReads, [giftAPI, giftAPI]);
-  const download = await downloading;
-  assert.equal(
-    download.suggestedFilename(),
-    `rei-gift-voucher-${voucher.code}.pdf`,
-  );
-  const pdf = await readFile(await download.path());
-  assert.ok(pdf.subarray(0, 5).equals(Buffer.from("%PDF-")));
-  assert.match(pdf.subarray(-32).toString(), /%%EOF\s*$/);
+  await assertVoucherPDF(await downloading, voucher.code);
   console.log("PASS recipient downloads a real PDF from the revealed voucher");
 
   await sales.locator("#void-voucher").click();
@@ -374,9 +379,110 @@ try {
     await revoked.getByRole("button", { name: "Preuzmi PDF" }).isVisible(),
     false,
   );
-  assert.deepEqual(browserErrors, []);
   console.log(
     "PASS voiding the voucher makes the previous recipient link unavailable",
+  );
+
+  await sales.reload();
+  await sales.getByRole("button", { name: "New sale" }).click();
+  await sales.getByRole("button", { name: /Fictional Thai massage/ }).click();
+  await sales.getByLabel("For (optional)").fill("Ana");
+  await sales.getByLabel("Gift from (optional)").fill("Milica");
+  await sales.getByLabel("Personal message").fill("Uživaj u svom poklonu!");
+  await sales.getByLabel("Validity").selectOption("none");
+  await sales.getByLabel("Voucher code (optional)").fill("poklon-ana");
+  await sales.getByRole("button", { name: "Preview gift" }).click();
+  const customCode = "POKLON-ANA";
+  await sales
+    .frameLocator("#voucher-preview")
+    .getByText(customCode, { exact: true })
+    .waitFor();
+  await sales.getByRole("button", { name: "Add to cart" }).click();
+  await sales.getByText(`Code ${customCode}`, { exact: true }).waitFor();
+  await sales.getByLabel("Payment has been received").check();
+  const buying = waitForWrite(sales, "/api/sales/checkout");
+  await sales
+    .getByRole("button", { name: "Complete sale & issue vouchers" })
+    .click();
+  const bought = await buying;
+  assert.equal(bought.status(), 201, await bought.text());
+  assert.equal(bought.request().postDataJSON().items[0].code, customCode);
+  const { sale } = await bought.json();
+  const [customVoucher] = sale.vouchers;
+  assert.equal(customVoucher.code, customCode);
+  await sales.locator(`[data-voucher="${customVoucher.id}"]`).click();
+  const customLink = await copyGiftLink(sales, customVoucher.id);
+  assert.notEqual(customLink, url);
+
+  const customGift = await recipient.newPage();
+  await customGift.addInitScript((code) => {
+    // The voucher PDF rasterizes its text using the actual browser canvas.
+    const drawText = CanvasRenderingContext2D.prototype.fillText;
+    CanvasRenderingContext2D.prototype.fillText = function (text, ...args) {
+      if (text === code) window.drewCustomVoucherCode = true;
+      return drawText.call(this, text, ...args);
+    };
+  }, customCode);
+  await customGift.goto(customLink);
+  await customGift.getByRole("button", { name: "Otvori poklon" }).click();
+  await customGift.getByText(customCode, { exact: true }).waitFor();
+  const customDownloading = customGift.waitForEvent("download");
+  await customGift.getByRole("button", { name: "Preuzmi PDF" }).click();
+  await assertVoucherPDF(await customDownloading, customCode);
+  assert.equal(
+    await customGift.evaluate(() => window.drewCustomVoucherCode),
+    true,
+  );
+  console.log(
+    "PASS Sales previews and issues the chosen code, and the share link and PDF display it",
+  );
+
+  const customArtifacts = process.env.REI_GIFT_CUSTOM_ARTIFACT_DIR;
+  if (customArtifacts) {
+    await mkdir(customArtifacts, { recursive: true });
+    await customGift.screenshot({
+      path: resolve(customArtifacts, "gift-custom-code.png"),
+      fullPage: true,
+    });
+  }
+
+  await sales.getByRole("button", { name: "Correct details" }).click();
+  const correctionCode = sales.getByLabel("Voucher code (optional)");
+  assert.equal(await correctionCode.inputValue(), "");
+  await correctionCode.fill("poklon-ana-v2");
+  await sales
+    .getByLabel("Reason for correction")
+    .fill("Fictional code correction");
+  await sales.getByRole("button", { name: "Preview correction" }).click();
+  const replacementCode = "POKLON-ANA-V2";
+  await sales
+    .frameLocator("#voucher-preview")
+    .getByText(replacementCode, { exact: true })
+    .waitFor();
+  await sales
+    .getByRole("checkbox", { name: /I confirm the old code will be invalid/ })
+    .check();
+  const replacing = waitForWrite(
+    sales,
+    `/api/sales/vouchers/${customVoucher.id}/change`,
+  );
+  await sales.getByRole("button", { name: "Issue corrected voucher" }).click();
+  const replaced = await replacing;
+  assert.ok(replaced.ok(), await replaced.text());
+  const { replacementId } = await replaced.json();
+  assert.ok(replacementId);
+  assert.notEqual(replacementId, customVoucher.id);
+  const replacementLink = await copyGiftLink(sales, replacementId);
+  assert.notEqual(replacementLink, customLink);
+  await customGift.getByRole("button", { name: "Preuzmi PDF" }).click();
+  await customGift
+    .getByText("Ovaj link za poklon više nije dostupan.", { exact: true })
+    .waitFor();
+  await customGift.goto(replacementLink);
+  await customGift.getByRole("button", { name: "Otvori poklon" }).click();
+  await customGift.getByText(replacementCode, { exact: true }).waitFor();
+  console.log(
+    "PASS Sales corrects a chosen code and only the replacement gift link remains usable",
   );
 
   const artifacts = process.env.REI_GIFT_ARTIFACT_DIR;
@@ -421,6 +527,7 @@ try {
       fullPage: true,
     });
   }
+  assert.deepEqual(browserErrors, []);
 } finally {
   await browser?.close();
   await worker?.dispose();
