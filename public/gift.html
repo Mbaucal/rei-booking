@@ -25,6 +25,11 @@
           width="144"
           height="74"
         />
+        <select id="gift-language" class="gift-language" aria-label="Jezik">
+          <option value="sr-Latn" lang="sr-Latn" selected>Srpski</option>
+          <option value="en" lang="en">English</option>
+          <option value="ru" lang="ru">Русский</option>
+        </select>
       </header>
 
       <section
@@ -32,7 +37,13 @@
         class="gift-envelope-panel"
         aria-labelledby="gift-envelope-title"
       >
-        <h1 id="gift-envelope-title" tabindex="-1">Stigao ti je poklon</h1>
+        <h1
+          id="gift-envelope-title"
+          data-gift-copy="envelopeTitle"
+          tabindex="-1"
+        >
+          Stigao ti je poklon
+        </h1>
         <button id="gift-open" class="gift-open-button" type="button" disabled>
           <span class="gift-envelope" aria-hidden="true">
             <span class="gift-envelope-back"></span>
@@ -41,7 +52,9 @@
             <span class="gift-envelope-flap"></span>
             <span class="gift-envelope-seal"><span>R</span></span>
           </span>
-          <span class="gift-button gift-primary">Otvori poklon</span>
+          <span class="gift-button gift-primary" data-gift-copy="open">
+            Otvori poklon
+          </span>
         </button>
         <p id="gift-opening-status" class="gift-status" role="status"></p>
         <noscript>
@@ -51,10 +64,11 @@
 
       <section id="gift-reveal-panel" class="gift-reveal-panel" hidden>
         <article class="gift-card" aria-labelledby="gift-title">
-          <p class="gift-kicker">Poklon vaučer</p>
+          <p class="gift-kicker" data-gift-copy="kicker">Poklon vaučer</p>
           <h1 id="gift-title" tabindex="-1"></h1>
           <p id="gift-recipient-line" class="gift-recipient" hidden>
-            Prima <strong id="gift-recipient"></strong>
+            <span data-gift-copy="recipient">Prima</span>
+            <strong id="gift-recipient"></strong>
           </p>
           <div class="gift-benefit">
             <p id="gift-benefit-label" class="gift-benefit-label" hidden></p>
@@ -67,15 +81,16 @@
             hidden
           ></blockquote>
           <p id="gift-sender-line" class="gift-sender" hidden>
-            Šalje <strong id="gift-sender"></strong>
+            <span data-gift-copy="sender">Šalje</span>
+            <strong id="gift-sender"></strong>
           </p>
           <dl class="gift-voucher-details">
             <div>
-              <dt>Kod vaučera</dt>
+              <dt data-gift-copy="voucherCode">Kod vaučera</dt>
               <dd id="gift-code"></dd>
             </div>
             <div id="gift-expiry-line" hidden>
-              <dt>Važi do</dt>
+              <dt data-gift-copy="validUntil">Važi do</dt>
               <dd><time id="gift-expiry"></time></dd>
             </div>
           </dl>
@@ -84,7 +99,9 @@
 
         <div class="gift-actions">
           <a
+            id="gift-book"
             class="gift-button gift-primary"
+            data-gift-copy="book"
             href="https://wa.me/381628555638?text=Zdravo%2C%20%C5%BEelim%20da%20zaka%C5%BEem%20tretman."
             target="_blank"
             rel="noopener noreferrer"
@@ -94,13 +111,19 @@
           <button
             id="gift-download"
             class="gift-button gift-secondary"
+            data-gift-copy="download"
             type="button"
           >
             Preuzmi PDF
           </button>
         </div>
         <p id="gift-action-status" class="gift-status" role="status"></p>
-        <button id="gift-close" class="gift-close" type="button">
+        <button
+          id="gift-close"
+          class="gift-close"
+          data-gift-copy="close"
+          type="button"
+        >
           Zatvori poklon
         </button>
       </section>

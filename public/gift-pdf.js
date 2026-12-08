@@ -1,3 +1,11 @@
+import {
+  DEFAULT_GIFT_LANGUAGE,
+  formatGiftAmount,
+  formatGiftDate,
+  giftCopy,
+  giftDesignText,
+} from "./gift-locales.js";
+
 const width = 595;
 const height = 842;
 const scale = 2;
@@ -7,35 +15,10 @@ const gold = "#ae8a4e";
 const ivory = "#fffaf0";
 const serif = "Georgia, 'Times New Roman', serif";
 const sans = "Arial, sans-serif";
-const currencyWithDecimals = new Intl.NumberFormat("sr-Latn-RS", {
-  style: "currency",
-  currency: "RSD",
-  minimumFractionDigits: 2,
-  maximumFractionDigits: 2,
-});
-const currencyWhole = new Intl.NumberFormat("sr-Latn-RS", {
-  style: "currency",
-  currency: "RSD",
-  maximumFractionDigits: 0,
-});
-const date = new Intl.DateTimeFormat("sr-Latn-RS", {
-  dateStyle: "long",
-  timeZone: "UTC",
-});
 const graphemes =
   typeof Intl.Segmenter === "function"
-    ? new Intl.Segmenter("sr-Latn-RS", { granularity: "grapheme" })
+    ? new Intl.Segmenter(undefined, { granularity: "grapheme" })
     : null;
-
-export function formatGiftAmount(cents) {
-  if (!Number.isSafeInteger(cents)) return "";
-  return (cents % 100 === 0 ? currencyWhole : currencyWithDecimals).format(
-    cents / 100,
-  );
-}
-
-export const formatGiftDate = (expiresOn) =>
-  expiresOn ? date.format(new Date(`${expiresOn}T00:00:00Z`)) : "";
 
 function loadLogo() {
   return new Promise((resolve) => {
@@ -80,12 +63,12 @@ function wrapText(context, value) {
   return lines;
 }
 
-function canvasImage(canvas) {
+function canvasImage(canvas, errorMessage) {
   return new Promise((resolve, reject) => {
     canvas.toBlob(
       (blob) => {
         if (blob?.type === "image/jpeg" && blob.size) resolve(blob);
-        else reject(new Error("PDF vaučera nije mogao da se napravi."));
+        else reject(new Error(errorMessage));
       },
       "image/jpeg",
       0.94,
@@ -93,55 +76,70 @@ function canvasImage(canvas) {
   });
 }
 
-async function drawGift(gift) {
+async function drawGift(gift, language) {
+  const copy = giftCopy(language);
   const logo = await loadLogo();
   const canvas = document.createElement("canvas");
   canvas.width = width * scale;
   canvas.height = height * scale;
   const context = canvas.getContext("2d", { alpha: false });
-  if (!context) throw new Error("PDF vaučera nije mogao da se napravi.");
+  if (!context) throw new Error(copy.pdfBuildError);
   context.scale(scale, scale);
   context.textAlign = "center";
   context.textBaseline = "top";
 
-  const design = gift.design;
-  const money = formatGiftAmount(gift.priceCents);
-  const expiry = formatGiftDate(gift.expiresOn);
+  const design = gift.design || {};
+  const { title, terms } = giftDesignText(design, language);
+  const money = formatGiftAmount(gift.priceCents, language);
+  const expiry = formatGiftDate(gift.expiresOn, language);
   const isAmount = gift.kind === "amount";
   const partial =
     isAmount &&
     Number.isSafeInteger(gift.remainingCents) &&
     gift.remainingCents > 0 &&
     gift.remainingCents < gift.priceCents;
+  const amount = partial
+    ? formatGiftAmount(gift.remainingCents, language)
+    : money;
   const entitlement = isAmount
-    ? partial
-      ? formatGiftAmount(gift.remainingCents)
-      : money
-    : gift.serviceName || "Poklon tretman";
+    ? amount
+    : gift.serviceName || copy.treatmentFallback;
   const details = [
-    gift.duration ? `${gift.duration} minuta` : "",
+    Number.isSafeInteger(gift.duration) && gift.duration > 0
+      ? copy.duration(gift.duration)
+      : "",
     !isAmount && design.showPrice === true ? money : "",
-    partial ? `Prvobitni iznos ${money}` : "",
+    partial ? `${copy.original} ${money}` : "",
   ]
     .filter(Boolean)
     .join(" · ");
   const sections = [
-    [design.title || "Tvoj poklon", `36px ${serif}`, 44, 16],
+    [title, `36px ${serif}`, 44, 16],
     [
-      gift.recipientName && `Prima ${gift.recipientName}`,
+      gift.recipientName && `${copy.recipient} ${gift.recipientName}`,
       `17px ${sans}`,
       23,
       20,
     ],
-    [partial ? "Preostali iznos" : "", `14px ${sans}`, 19, 4],
+    [partial ? copy.remaining : "", `14px ${sans}`, 19, 4],
     [entitlement, `bold 30px ${serif}`, 37, details ? 5 : 22],
     [details, `16px ${sans}`, 21, 22],
-    ["Kod vaučera", `bold 13px ${sans}`, 17, 5],
+    [copy.voucherCode, `bold 13px ${sans}`, 17, 5],
     [gift.code, "bold 22px monospace", 28, 5],
-    [expiry ? `Važi do ${expiry}` : "Bez roka važenja", `14px ${sans}`, 20, 24],
+    [
+      expiry ? `${copy.validUntil} ${expiry}` : copy.noExpiry,
+      `14px ${sans}`,
+      20,
+      24,
+    ],
     [gift.message, `18px ${serif}`, 25, 14],
-    [gift.senderName && `Šalje ${gift.senderName}`, `17px ${sans}`, 23, 20],
-    [design.terms, `14px ${sans}`, 20, 0],
+    [
+      gift.senderName && `${copy.sender} ${gift.senderName}`,
+      `17px ${sans}`,
+      23,
+      20,
+    ],
+    [terms, `14px ${sans}`, 20, 0],
   ];
 
   function startPage(first) {
@@ -168,7 +166,7 @@ async function drawGift(gift) {
     }
     context.font = `bold 12px ${sans}`;
     context.fillText(
-      first ? "Poklon vaučer" : gift.code,
+      first ? copy.kicker : gift.code,
       width / 2,
       first ? 163 : 100,
     );
@@ -182,7 +180,7 @@ async function drawGift(gift) {
     context.font = font;
     for (const line of wrapText(context, value)) {
       if (y + lineHeight > height - 61) {
-        pages.push(await canvasImage(canvas));
+        pages.push(await canvasImage(canvas, copy.pdfBuildError));
         y = startPage(false);
         context.font = font;
       }
@@ -191,7 +189,7 @@ async function drawGift(gift) {
     }
     y += gap;
   }
-  pages.push(await canvasImage(canvas));
+  pages.push(await canvasImage(canvas, copy.pdfBuildError));
   canvas.width = canvas.height = 0;
   return pages;
 }
@@ -245,8 +243,8 @@ function pdfDocument(pages) {
   return new Blob(parts, { type: "application/pdf" });
 }
 
-export async function downloadGiftPDF(gift) {
-  const url = URL.createObjectURL(pdfDocument(await drawGift(gift)));
+export async function downloadGiftPDF(gift, language = DEFAULT_GIFT_LANGUAGE) {
+  const url = URL.createObjectURL(pdfDocument(await drawGift(gift, language)));
   const link = document.createElement("a");
   const code = gift.code.replace(/[^a-z0-9-]/giu, "-");
   link.href = url;

@@ -1,8 +1,11 @@
+import { downloadGiftPDF } from "./gift-pdf.js";
 import {
-  downloadGiftPDF,
+  DEFAULT_GIFT_LANGUAGE,
   formatGiftAmount,
   formatGiftDate,
-} from "./gift-pdf.js";
+  giftCopy,
+  giftDesignText,
+} from "./gift-locales.js";
 
 const $ = (id) => document.getElementById(id),
   envelope = $("gift-envelope-panel"),
@@ -10,14 +13,17 @@ const $ = (id) => document.getElementById(id),
   open = $("gift-open"),
   close = $("gift-close"),
   download = $("gift-download"),
+  languageSelect = $("gift-language"),
+  booking = $("gift-book"),
   title = $("gift-title"),
   openingStatus = $("gift-opening-status"),
   actionStatus = $("gift-action-status"),
   secret = /^\/gift\/([A-Za-z0-9_-]{43})$/.exec(location.pathname)?.[1],
-  reducedMotion = matchMedia("(prefers-reduced-motion: reduce)"),
-  unavailableMessage = "Ovaj link za poklon više nije dostupan.";
+  reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 
 let controller;
+let language = DEFAULT_GIFT_LANGUAGE;
+let activeGift;
 
 class GiftUnavailable extends Error {}
 
@@ -63,9 +69,35 @@ function optionalText(id, value, lineId = id) {
   $(lineId).hidden = !value;
 }
 
+function setStatus(element, key = "") {
+  element.dataset.giftStatus = key;
+  element.textContent = giftCopy(language)[key] || "";
+}
+
+function applyLanguage() {
+  const copy = giftCopy(language);
+  document.documentElement.lang = language;
+  document.title = `${copy.kicker} · Rei Thailand Massage`;
+  document.querySelector('meta[property="og:title"]').content = document.title;
+  document.querySelector('meta[property="og:description"]').content =
+    copy.description;
+  languageSelect.setAttribute("aria-label", copy.language);
+  for (const element of document.querySelectorAll("[data-gift-copy]"))
+    element.textContent = copy[element.dataset.giftCopy];
+  booking.title = copy.whatsappTitle;
+  booking.href =
+    "https://wa.me/381628555638?text=" +
+    encodeURIComponent(copy.whatsappMessage);
+  for (const element of [openingStatus, actionStatus])
+    setStatus(element, element.dataset.giftStatus);
+  if (activeGift) paintGift(activeGift);
+}
+
 function paintGift(gift) {
-  const design = gift.design || {};
-  title.textContent = string(design.title) || "Tvoj poklon";
+  const copy = giftCopy(language),
+    design = gift.design || {},
+    designText = giftDesignText(design, language);
+  title.textContent = designText.title;
   optionalText(
     "gift-recipient",
     string(gift.recipientName),
@@ -73,7 +105,7 @@ function paintGift(gift) {
   );
   optionalText("gift-sender", string(gift.senderName), "gift-sender-line");
   optionalText("gift-message", string(gift.message));
-  optionalText("gift-terms", string(design.terms));
+  optionalText("gift-terms", designText.terms);
   $("gift-code").textContent = gift.code;
 
   const treatment = gift.kind === "treatment",
@@ -83,19 +115,24 @@ function paintGift(gift) {
       gift.remainingCents < gift.priceCents,
     details = [];
   $("gift-benefit").textContent = treatment
-    ? string(gift.serviceName) || "Poklon tretman"
-    : formatGiftAmount(partial ? gift.remainingCents : gift.priceCents);
-  optionalText("gift-benefit-label", partial ? "Preostali iznos" : "");
+    ? string(gift.serviceName) || copy.treatmentFallback
+    : formatGiftAmount(
+        partial ? gift.remainingCents : gift.priceCents,
+        language,
+      );
+  optionalText("gift-benefit-label", partial ? copy.remaining : "");
   if (partial)
-    details.push("Prvobitni iznos " + formatGiftAmount(gift.priceCents));
+    details.push(
+      `${copy.original} ${formatGiftAmount(gift.priceCents, language)}`,
+    );
   if (treatment && Number.isSafeInteger(gift.duration) && gift.duration > 0)
-    details.push(`${gift.duration} min`);
+    details.push(copy.duration(gift.duration));
   if (treatment && design.showPrice === true && validPrice(gift.priceCents))
-    details.push(formatGiftAmount(gift.priceCents));
+    details.push(formatGiftAmount(gift.priceCents, language));
   optionalText("gift-benefit-details", details.join(" · "));
 
   const expiresOn = string(gift.expiresOn),
-    expiry = formatGiftDate(expiresOn);
+    expiry = formatGiftDate(expiresOn, language);
   if (expiry) {
     $("gift-expiry").dateTime = expiresOn;
     optionalText("gift-expiry", expiry, "gift-expiry-line");
@@ -106,6 +143,7 @@ function paintGift(gift) {
 }
 
 function clearGift() {
+  activeGift = undefined;
   for (const id of [
     "gift-title",
     "gift-recipient",
@@ -132,16 +170,21 @@ function showEnvelope() {
   envelope.removeAttribute("aria-busy");
   open.disabled = !secret;
   download.disabled = false;
-  openingStatus.textContent = secret ? "" : unavailableMessage;
-  actionStatus.textContent = "";
+  setStatus(openingStatus, secret ? "" : "unavailable");
+  setStatus(actionStatus);
 }
+
+languageSelect.addEventListener("change", () => {
+  language = languageSelect.value;
+  applyLanguage();
+});
 
 open.addEventListener("click", async () => {
   const request = newRequest();
   envelope.classList.add("is-opening");
   envelope.setAttribute("aria-busy", "true");
   open.disabled = true;
-  openingStatus.textContent = "Otvaramo poklon…";
+  setStatus(openingStatus, "opening");
   try {
     const [gift] = await Promise.all([
       readGift(request),
@@ -150,8 +193,9 @@ open.addEventListener("click", async () => {
         : new Promise((resolve) => setTimeout(resolve, 660)),
     ]);
     if (controller !== request) return;
-    paintGift(gift);
-    openingStatus.textContent = "";
+    activeGift = gift;
+    paintGift(activeGift);
+    setStatus(openingStatus);
     envelope.hidden = true;
     reveal.hidden = false;
     title.focus();
@@ -159,10 +203,9 @@ open.addEventListener("click", async () => {
     if (controller !== request) return;
     envelope.classList.remove("is-opening");
     if (error instanceof GiftUnavailable) {
-      openingStatus.textContent = unavailableMessage;
+      setStatus(openingStatus, "unavailable");
     } else {
-      openingStatus.textContent =
-        "Poklon trenutno ne može da se otvori. Pokušaj ponovo.";
+      setStatus(openingStatus, "openError");
       open.disabled = false;
     }
   } finally {
@@ -173,22 +216,21 @@ open.addEventListener("click", async () => {
 download.addEventListener("click", async () => {
   const request = newRequest();
   download.disabled = true;
-  actionStatus.textContent = "Pripremamo PDF…";
+  setStatus(actionStatus, "downloading");
   try {
     const gift = await readGift(request);
     if (controller !== request) return;
-    await downloadGiftPDF(gift);
-    if (controller === request) actionStatus.textContent = "";
+    await downloadGiftPDF(gift, language);
+    if (controller === request) setStatus(actionStatus);
   } catch (error) {
     if (controller !== request) return;
     if (error instanceof GiftUnavailable) {
       showEnvelope();
       open.disabled = true;
-      openingStatus.textContent = unavailableMessage;
+      setStatus(openingStatus, "unavailable");
       $("gift-envelope-title").focus();
     } else {
-      actionStatus.textContent =
-        "PDF trenutno ne može da se preuzme. Pokušaj ponovo.";
+      setStatus(actionStatus, "downloadError");
     }
   } finally {
     if (controller === request) download.disabled = false;
@@ -205,4 +247,6 @@ window.addEventListener("pageshow", (event) => {
   if (event.persisted) showEnvelope();
 });
 
+languageSelect.value = language;
+applyLanguage();
 showEnvelope();

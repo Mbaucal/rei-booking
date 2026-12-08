@@ -6,7 +6,7 @@ Owner navigation: **Sales → Gift vouchers → New sale**. The register searche
 
 The buyer is optional. Choose an existing client or stage a new client in the cart; a new client, the sale, all vouchers and audit records commit together. Duplicate client contacts reject the entire transaction. The buyer never determines the delivery address automatically. After issuance, **Use buyer’s email** is an explicit optional action in the email form; there are no automatic CC/BCC recipients.
 
-Each voucher has a random 96-bit, unique code and an immutable copy of its treatment/amount, price, recipient display name, gift sender, message, validity and design. Treatments are checked again by a database trigger during checkout, preventing issuance using a concurrently changed menu. The owner must choose a validity date or explicitly choose **No expiry date** for each voucher. This does not establish a salon-wide expiry policy.
+New vouchers and replacements get unique sequential codes such as `R-00001` and `R-00002`. Previously issued codes remain valid under their original terms. Each new voucher stores an immutable copy of its treatment/amount, price, recipient display name, gift sender, message, validity and design. Treatments are checked again by a database trigger during checkout, preventing issuance using a concurrently changed menu. The owner must choose a validity date or explicitly choose **No expiry date** for each voucher. This does not establish a salon-wide expiry policy.
 
 Design controls: ivory/forest brand palette, centred/personal-letter layout, title, terms/instructions, message and optional treatment price. The original logo is used. Saved defaults affect future vouchers only. A server-rendered preview is required by the cart interface before adding a voucher. Issued vouchers can be printed or saved as PDF through the browser’s print dialog; there is no separate generated PDF attachment in this release.
 
@@ -28,7 +28,7 @@ Open a voucher and use **Void erroneous voucher**, **Record refund** or **Correc
 
 Open an active voucher in **Sales → Gift vouchers** and choose **Copy gift link**. Paste the link in the message you send to the buyer or recipient. If clipboard access is unavailable, the link appears in a selectable field. Anyone with the link can open the envelope, see the gift details and download a PDF. The link only works while the voucher is available. A corrected voucher has its own link.
 
-Opening the envelope or downloading the PDF does not record a use. The link preview in messaging apps displays generic Rei gift information.
+The recipient can choose Serbian, English or Russian. The PDF uses the chosen language. The saved recipient name, sender, dedication, treatment name and custom terms keep their original wording. The link uses its own unpredictable identifier. Opening the envelope or downloading the PDF does not record a use. The link preview in messaging apps displays generic Rei gift information.
 
 ## Email delivery
 

@@ -13,6 +13,11 @@ import { changeVoucher, correctionDetails } from "./voucher-changes.mjs";
 import { ensureRedemptionSchema } from "./redemption-schema.mjs";
 import { createGiftLink } from "./voucher-gift-link.mjs";
 import {
+  ensureVoucherCodeSequence,
+  reservedVoucherCode,
+  reserveVoucherCodes,
+} from "./voucher-code-sequence.mjs";
+import {
   redeemVoucher,
   reverseRedemption,
   redemptionHistory,
@@ -184,7 +189,8 @@ async function saleDetail(db, id) {
   if (!sale) fail(404, "Sale not found.");
   const vouchers = await all(
     db,
-    "SELECT * FROM voucher_register WHERE sale_id=? ORDER BY id",
+    `SELECT * FROM voucher_register WHERE sale_id=?
+ORDER BY CASE WHEN code GLOB 'R-[0-9]*' THEN CAST(substr(code,3) AS INTEGER) END,id`,
     id,
   );
   return {
@@ -281,17 +287,16 @@ export async function checkout(db, user, body) {
       time,
     ),
   );
-  for (const item of items) {
-    const code =
-      "REI-" +
-      randomBytes(12).toString("hex").toUpperCase().match(/.{4}/g).join("-");
+  await ensureVoucherCodeSequence(db);
+  queries.push(reserveVoucherCodes(db, items.length));
+  for (const [index, item] of items.entries()) {
     queries.push(
       statement(
         db,
-        `INSERT INTO gift_vouchers(id,sale_id,code,kind,service_id,service_version,service_name,duration,price_cents,recipient_name,sender_name,message,expires_on,design_json,issued_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        `INSERT INTO gift_vouchers(id,sale_id,code,kind,service_id,service_version,service_name,duration,price_cents,recipient_name,sender_name,message,expires_on,design_json,issued_at) VALUES(?,?,${reservedVoucherCode},?,?,?,?,?,?,?,?,?,?,?,?)`,
         randomUUID(),
         id,
-        code,
+        items.length - index - 1,
         item.kind,
         item.serviceId,
         item.serviceVersion,

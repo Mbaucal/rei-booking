@@ -24,7 +24,9 @@ const rawSession = token(),
   sessionName = "rei_session";
 const recipientName = '<b data-gift-probe="recipient">Fictional Guest</b>',
   senderName = '<i data-gift-probe="sender">Fictional Giver</i>',
-  message = '<em data-gift-probe="message">Uživaj</em> & relax.';
+  message = '<em data-gift-probe="message">Uživaj</em> & relax.',
+  title = "Fictional gift for some quiet time",
+  terms = "Navedi kod vaučera u salonu.";
 
 let origin, worker;
 const server = createServer(async (request, response) => {
@@ -92,7 +94,7 @@ async function issueVoucher({
         senderName,
         message,
         expiresOn: null,
-        design: { ...DEFAULT_DESIGN, showPrice: false },
+        design: { ...DEFAULT_DESIGN, title, terms, showPrice: false },
         ...gift,
       },
     ],
@@ -170,7 +172,7 @@ try {
     .run();
 
   const voucher = await issueVoucher();
-  assert.ok(voucher.code);
+  assert.equal(voucher.code, "R-00001");
   browser = await chromium.launch({ headless: true });
   const owner = await browser.newContext();
   const recipient = await browser.newContext({
@@ -240,6 +242,12 @@ try {
   );
 
   const gift = await recipient.newPage();
+  const giftAPI = new URL("/api" + new URL(url).pathname, origin).href;
+  const giftReads = [];
+  gift.on("request", (request) => {
+    if (new URL(request.url()).pathname.startsWith("/api/gift/"))
+      giftReads.push(request.url());
+  });
   const available = await gift.goto(url);
   assert.equal(available.status(), 200);
   assert.equal(
@@ -248,16 +256,25 @@ try {
     ),
     true,
   );
-  const open = gift.getByRole("button", { name: "Otvori poklon" });
-  await open.waitFor();
-  assert.equal(
-    await gift.getByText(voucher.code, { exact: true }).isVisible(),
-    false,
-  );
-  await open.click();
-  const downloadButton = gift.getByRole("button", { name: "Preuzmi PDF" });
+  const language = gift.locator("#gift-language");
+  await gift.getByRole("button", { name: "Otvori poklon" }).waitFor();
+  assert.equal(await language.inputValue(), "sr-Latn");
+  await language.selectOption("en");
+  const openInEnglish = gift.getByRole("button", { name: "Open gift" });
+  await openInEnglish.waitFor();
+  assert.equal(await gift.locator("html").getAttribute("lang"), "en");
+  assert.equal(await gift.locator("#gift-reveal-panel").isVisible(), false);
+  assert.equal(await gift.locator("#gift-code").textContent(), "");
+  assert.deepEqual(giftReads, []);
+  assert.equal(gift.url(), url);
+  console.log("PASS language changes before opening without fetching the gift");
+
+  await openInEnglish.click();
+  const downloadButton = gift.locator("#gift-download");
   await downloadButton.waitFor({ timeout: 2000 });
+  assert.equal(await downloadButton.innerText(), "Download PDF");
   await gift.getByText(voucher.code, { exact: true }).waitFor();
+  assert.deepEqual(giftReads, [giftAPI]);
   assert.equal(
     await gift
       .locator("#gift-title")
@@ -271,12 +288,31 @@ try {
         .evaluate((element) => getComputedStyle(element).animationName),
       "none",
     );
-  const giftContent = await gift.locator("body").innerText();
-  for (const value of [recipientName, senderName, message])
-    assert.ok(
-      giftContent.includes(value),
-      "Gift should render literal voucher text",
-    );
+  await language.selectOption("ru");
+  await gift.getByRole("button", { name: "Скачать PDF" }).waitFor();
+  assert.equal(await gift.locator("html").getAttribute("lang"), "ru");
+  assert.equal(await gift.locator("#gift-envelope-panel").isVisible(), false);
+  for (const [part, value] of Object.entries({
+    title,
+    terms,
+    recipient: recipientName,
+    sender: senderName,
+    message,
+    code: voucher.code,
+  }))
+    assert.equal(await gift.locator(`#gift-${part}`).textContent(), value);
+  assert.deepEqual(giftReads, [giftAPI]);
+  assert.equal(gift.url(), url);
+  const sharedAgain = await ownerRequest(
+    `/sales/vouchers/${voucher.id}/gift-link`,
+    undefined,
+    200,
+  );
+  assert.equal(sharedAgain.url, url);
+  console.log(
+    "PASS the opened gift changes language while keeping its content and link",
+  );
+
   assert.equal(await gift.locator("[data-gift-probe]").count(), 0);
   assert.equal(
     await gift.evaluate(
@@ -288,9 +324,17 @@ try {
     "PASS signed-out phone opens the gift with reduced motion and literal text",
   );
   const downloading = gift.waitForEvent("download");
+  const refreshing = gift.waitForResponse(giftAPI);
   await downloadButton.click();
+  const refreshed = await refreshing;
+  assert.equal(refreshed.status(), 200);
+  assert.equal((await refreshed.json()).gift.code, voucher.code);
+  assert.deepEqual(giftReads, [giftAPI, giftAPI]);
   const download = await downloading;
-  assert.match(download.suggestedFilename(), /^rei-gift-voucher-.*\.pdf$/);
+  assert.equal(
+    download.suggestedFilename(),
+    `rei-gift-voucher-${voucher.code}.pdf`,
+  );
   const pdf = await readFile(await download.path());
   assert.ok(pdf.subarray(0, 5).equals(Buffer.from("%PDF-")));
   assert.match(pdf.subarray(-32).toString(), /%%EOF\s*$/);
@@ -311,14 +355,17 @@ try {
     voided.ok(),
     `Expected a successful void, received ${voided.status()}`,
   );
-  const unavailable = "Ovaj link za poklon više nije dostupan.";
   await downloadButton.click();
-  await gift.getByText(unavailable, { exact: true }).waitFor();
+  await gift
+    .getByText("Ссылка на подарок больше не действует.", { exact: true })
+    .waitFor();
   assert.equal(await gift.locator("#gift-code").textContent(), "");
   const revoked = await recipient.newPage();
   await revoked.goto(url);
   await revoked.getByRole("button", { name: "Otvori poklon" }).click();
-  await revoked.getByText(unavailable, { exact: true }).waitFor();
+  await revoked
+    .getByText("Ovaj link za poklon više nije dostupan.", { exact: true })
+    .waitFor();
   assert.equal(
     await revoked.getByText(voucher.code, { exact: true }).isVisible(),
     false,
@@ -335,17 +382,17 @@ try {
   const artifacts = process.env.REI_GIFT_ARTIFACT_DIR;
   if (artifacts) {
     const sample = await issueVoucher({
-      treatment: "Tajlandska masaža",
-      recipientName: "Ana",
-      senderName: "Milica",
-      message: "Poklanjam ti trenutak mira i opuštanja. Uživaj!",
+      treatment: "Тайский массаж",
+      recipientName: "Анна",
+      senderName: "Милица",
+      message: "Пусть этот подарок подарит тебе спокойствие и отдых.",
       expiresOn: new Date(Date.now() + 90 * 86400000)
         .toISOString()
         .slice(0, 10),
       design: {
         ...DEFAULT_DESIGN,
-        title: "Tvoj trenutak za opuštanje",
-        terms: "Pri zakazivanju navedi kod vaučera.",
+        title: "Твой момент для отдыха",
+        terms: "Назови код ваучера при записи.",
         showPrice: false,
       },
     });
@@ -356,8 +403,9 @@ try {
     );
     const samplePage = await recipient.newPage();
     await samplePage.goto(sampleLink.url);
+    await samplePage.locator("#gift-language").selectOption("ru");
     const sampleOpen = samplePage.getByRole("button", {
-      name: "Otvori poklon",
+      name: "Открыть подарок",
     });
     await sampleOpen.waitFor();
     await mkdir(artifacts, { recursive: true });
@@ -366,7 +414,7 @@ try {
     });
     await sampleOpen.click();
     await samplePage
-      .getByRole("heading", { name: "Tvoj trenutak za opuštanje" })
+      .getByRole("heading", { name: "Твой момент для отдыха" })
       .waitFor();
     await samplePage.screenshot({
       path: resolve(artifacts, "gift-mobile-opened.png"),

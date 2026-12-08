@@ -45,14 +45,38 @@ button {
 }
 
 .gift-brand {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  gap: 0.5rem;
+  align-items: start;
+  width: 100%;
   margin: 0 auto clamp(2rem, 6vw, 3.5rem);
 }
 
 .gift-brand img {
   display: block;
+  grid-column: 2;
   width: clamp(6.75rem, 24vw, 9rem);
   height: auto;
   mix-blend-mode: multiply;
+}
+
+.gift-language {
+  grid-column: 3;
+  justify-self: end;
+  min-height: 2.75rem;
+  padding: 0.3rem 0.35rem 0.3rem 0.55rem;
+  border: 1px solid var(--rule);
+  border-radius: 0.4rem;
+  background: var(--paper);
+  color: var(--forest-dark);
+  font: 500 0.875rem / 1.25 var(--sans);
+  cursor: pointer;
+}
+
+.gift-language:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 3px;
 }
 
 .gift-envelope-panel {
@@ -416,6 +440,11 @@ button {
 }
 
 @media (max-width: 340px) {
+  .gift-brand {
+    display: flex;
+    justify-content: space-between;
+  }
+
   .gift-actions {
     grid-template-columns: 1fr;
     gap: 0.6rem;

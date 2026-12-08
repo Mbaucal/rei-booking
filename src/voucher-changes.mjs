@@ -1,7 +1,12 @@
-import { randomUUID, randomBytes } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { fail, digest } from "./security.mjs";
 import { text, integer, isoDate } from "./domain.mjs";
 import { belgradeToday } from "./reports.mjs";
+import {
+  ensureVoucherCodeSequence,
+  reservedVoucherCode,
+  reserveVoucherCodes,
+} from "./voucher-code-sequence.mjs";
 const one = (db, sql, ...args) =>
   db
     .prepare(sql)
@@ -129,15 +134,11 @@ export async function changeVoucher(db, user, id, body, validateDesign) {
     voucher_id: id,
     replacement_id: kind === "replaced" ? randomUUID() : null,
   };
-  const code =
-    kind === "replaced"
-      ? "REI-" +
-        randomBytes(12).toString("hex").toUpperCase().match(/.{4}/g).join("-")
-      : null;
+  const replacing = kind === "replaced";
   try {
-    await db
+    const query = db
       .prepare(
-        `INSERT INTO voucher_changes(id,voucher_id,request_id,request_hash,kind,expected_remaining_cents,amount_cents,reason,payment_method,payment_reference,replacement_id,replacement_code,replacement_json,created_by,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        `INSERT INTO voucher_changes(id,voucher_id,request_id,request_hash,kind,expected_remaining_cents,amount_cents,reason,payment_method,payment_reference,replacement_id,replacement_code,replacement_json,created_by,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,${replacing ? reservedVoucherCode : "?"},?,?,?)`,
       )
       .bind(
         entry.id,
@@ -146,17 +147,20 @@ export async function changeVoucher(db, user, id, body, validateDesign) {
         hash,
         kind,
         input.expectedRemainingCents,
-        kind === "replaced" ? 0 : input.expectedRemainingCents,
+        replacing ? 0 : input.expectedRemainingCents,
         reason,
         input.paymentMethod,
         input.paymentReference,
         entry.replacement_id,
-        code,
+        replacing ? 0 : null,
         input.details ? JSON.stringify(input.details) : null,
         user.id,
         new Date().toISOString(),
-      )
-      .run();
+      );
+    if (replacing) {
+      await ensureVoucherCodeSequence(db);
+      await db.batch([reserveVoucherCodes(db, 1), query]);
+    } else await query.run();
   } catch (error) {
     const old = await replay();
     if (old) return response(old, true);

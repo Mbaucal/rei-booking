@@ -88,6 +88,7 @@ test("real Worker + D1: authenticated booking workflow, privacy and persistence"
       "voucher-change-schema.mjs",
       "voucher-render.mjs",
       "voucher-gift-link.mjs",
+      "voucher-code-sequence.mjs",
       "voucher-email.mjs",
     ].map((f) => ({
       type: "ESModule",
