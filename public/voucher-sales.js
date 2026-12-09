@@ -336,11 +336,21 @@ export async function renderVoucherSales({
   }
   function renderMapping() {
     const headerNames = parsed.headers.map((header) => header.trim());
+    const matchColumns = (aliases) =>
+      headerNames.flatMap((header, column) =>
+        aliases.includes(header.toLowerCase()) ? [column] : [],
+      );
+    const dateColumns = matchColumns(importFields.soldOn.slice(1));
+    const dateFormat =
+      dateColumns.length === 1 &&
+      parsed.rows.every((row) =>
+        parseSaleDate(row[dateColumns[0]], "month-name"),
+      )
+        ? "month-name"
+        : "iso";
     const fields = Object.entries(importFields)
       .map(([name, [label, ...aliases]], index) => {
-        const matching = headerNames.flatMap((header, column) =>
-          aliases.includes(header.toLowerCase()) ? [column] : [],
-        );
+        const matching = matchColumns(aliases);
         const options = headerNames
           .map(
             (header, column) =>
@@ -350,7 +360,7 @@ export async function renderVoucherSales({
         return `<label><span>${label}</span><select name="${name}"${index < 3 ? " required" : ""}><option value="">${index < 3 ? "Choose column" : "No column"}</option>${options}</select></label>`;
       })
       .join("");
-    mapping.innerHTML = `<div class="report-controls">${fields}${select("dateFormat", "Date format", { iso: "YYYY-MM-DD", dmy: "DD/MM/YYYY or DD.MM.YYYY", mdy: "MM/DD/YYYY", "month-name": "D Mon YYYY (optional time)" }, "iso")}${select("amountFormat", "Amount format", { dot: "1,234.56", comma: "1.234,56" }, "dot")}</div><label class="check voucher-import-ack"><input id="voucher-import-currency" type="checkbox" required>The amounts in this CSV are in RSD.</label><button class="btn primary" id="voucher-import-preview" type="submit">Preview import</button>`;
+    mapping.innerHTML = `<div class="report-controls">${fields}${select("dateFormat", "Date format", { iso: "YYYY-MM-DD", dmy: "DD/MM/YYYY or DD.MM.YYYY", mdy: "MM/DD/YYYY", "month-name": "D Mon YYYY (optional time)" }, dateFormat)}${select("amountFormat", "Amount format", { dot: "1,234.56", comma: "1.234,56" }, "dot")}</div><label class="check voucher-import-ack"><input id="voucher-import-currency" type="checkbox" required>The amounts in this CSV are in RSD.</label><button class="btn primary" id="voucher-import-preview" type="submit">Preview import</button>`;
     mapping.hidden = false;
   }
   function renderReview(result, rows) {
