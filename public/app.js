@@ -169,13 +169,17 @@ let state = {
   appointmentPreview = null,
   calendarViewEpoch = 0,
   calendarLoadEpoch = 0,
-  sessionEpoch = 0;
+  sessionEpoch = 0,
+  requestEpoch = 0,
+  heldForm = null;
 let historyPreviewCleanup = null,
   reportAccessCleanup = null,
   clientHistoryCleanup = null,
   clientBookingsCleanup = null,
   accountAccess = null,
-  sessionRefreshPromise = null;
+  sessionRefreshPromise = null,
+  sessionRefreshController = null,
+  signingOut = false;
 const owner = () => state.user?.role === "owner",
   operator = () => ["owner", "reception"].includes(state.user?.role);
 const therapist = (id) => state.catalogue.therapists.find((t) => t.id === id),
@@ -197,7 +201,7 @@ function toast(message) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => ($("toast").hidden = true), 4500);
 }
-async function api(path, { method = "GET", body } = {}) {
+async function api(path, { method = "GET", body, signal } = {}) {
   if (
     state.preview &&
     method !== "GET" &&
@@ -206,10 +210,12 @@ async function api(path, { method = "GET", body } = {}) {
   ) {
     throw new Error("Preview is read-only. Return to Owner to make changes.");
   }
-  const epoch = sessionEpoch;
+  const epoch = sessionEpoch,
+    requestVersion = requestEpoch;
   const response = await fetch("/api" + path, {
     method,
     credentials: "same-origin",
+    signal,
     headers: {
       ...(body ? { "Content-Type": "application/json" } : {}),
       ...(method === "GET" ? {} : { "X-CSRF-Token": state.csrf }),
@@ -217,10 +223,13 @@ async function api(path, { method = "GET", body } = {}) {
     body: body ? JSON.stringify(body) : undefined,
   });
   const data = await response.json();
-  if (epoch !== sessionEpoch) throw new Error("The session changed.");
+  if (epoch !== sessionEpoch || requestVersion !== requestEpoch)
+    throw new Error("The session changed.");
   if (response.status === 401 && path !== "/login") {
-    signOutView();
-    throw new Error("Your session ended. Please sign in.");
+    if (path === "/logout" || !holdOpenForm()) signOutView();
+    const error = new Error("Your session ended. Please sign in.");
+    error.status = 401;
+    throw error;
   }
   if (!response.ok) {
     const error = new Error(data.error || "Something went wrong.");
@@ -245,6 +254,7 @@ function disposeCalendarUI() {
   preview?.dispose();
 }
 function signOutView() {
+  heldForm = null;
   reportAccessCleanup?.();
   reportAccessCleanup = null;
   historyPreviewCleanup?.();
@@ -265,6 +275,14 @@ function signOutView() {
     catalogue: { therapists: [], rooms: [], services: [] },
     version: state.version + 1,
   };
+  closeDrawer();
+  $("page-content").textContent = "";
+  $("drawer-title").textContent = "";
+  $("drawer-kicker").textContent = "";
+  showSignIn();
+}
+function showSignIn() {
+  cancelSessionRefresh();
   clearInterval(refreshTimer);
   clearTimeout(toastTimer);
   $("toast").hidden = true;
@@ -273,16 +291,76 @@ function signOutView() {
   $("preview-account-name").textContent = "";
   $("preview-account-role").textContent = "";
   $("change-password").hidden = false;
-  closeDrawer();
-  $("page-content").textContent = "";
-  $("drawer-content").textContent = "";
-  $("drawer-footer").textContent = "";
   $("signed-name").textContent = "";
   $("signed-role").textContent = "";
   $("app").hidden = true;
   $("mobile-navigation").hidden = true;
   delete $("app").dataset.page;
   $("login-screen").hidden = false;
+}
+function holdOpenForm() {
+  const drawer = $("drawer");
+  const form = drawer.querySelector("#appointment-form, #client-form");
+  if (!form || !drawer.open || !operator() || state.preview) return false;
+
+  heldForm = {
+    userId: state.user.id,
+    role: state.user.role,
+    form,
+    focus: drawer.contains(document.activeElement)
+      ? document.activeElement
+      : null,
+    contents: [
+      "page-content",
+      "drawer-title",
+      "drawer-kicker",
+      "drawer-content",
+      "drawer-footer",
+    ].map((id) => [$(id), [...$(id).childNodes]]),
+  };
+  // Keep the original form and its staged controls in memory, outside the
+  // document until the same account and role have authenticated again.
+  drawer.close();
+  for (const [root] of heldForm.contents) root.replaceChildren();
+  requestEpoch++;
+  state.user = null;
+  state.csrf = "";
+  showSignIn();
+  $("login-error").textContent =
+    "Your session ended. Sign in with the same account to return to your form.";
+  $("login-error").hidden = false;
+  $("login-form").elements.email.focus();
+  return true;
+}
+function restoreOpenForm(session) {
+  const draft = heldForm;
+  heldForm = null;
+  if (
+    !draft ||
+    session.user.id !== draft.userId ||
+    session.user.role !== draft.role ||
+    session.mustChangePassword ||
+    session.preview
+  )
+    return false;
+
+  state.user = session.user;
+  state.csrf = session.csrf;
+  $("signed-name").textContent = session.user.name;
+  $("signed-role").textContent = roleLabel(session.user.role);
+  $("mobile-navigation").hidden = false;
+  $("app").dataset.page = state.page;
+  $("app-error").hidden = true;
+  $("login-screen").hidden = true;
+  $("app").hidden = false;
+  for (const [root, contents] of draft.contents)
+    root.replaceChildren(...contents);
+  $("drawer").showModal();
+  draft.focus?.focus({ preventScroll: true });
+  draft.form.resumeAfterSignIn?.();
+  startSessionRefresh();
+  toast("Your unsaved form was restored. Review it and save when ready.");
+  return true;
 }
 let drawerEpoch = 0,
   drawerReturnFocus = null,
@@ -416,10 +494,8 @@ function bindForm(id, save, label = "Save changes") {
     } catch (error) {
       if (form.isConnected && drawerEpoch === epoch) formError(error);
     } finally {
-      if (form.isConnected) {
-        controls.forEach((el, i) => (el.disabled = disabled[i]));
-      }
-      if (button.isConnected) button.disabled = false;
+      controls.forEach((el, i) => (el.disabled = disabled[i]));
+      button.disabled = false;
     }
   };
 }
@@ -501,10 +577,19 @@ async function enterApp(session, { page = null } = {}) {
     if (epoch === sessionEpoch) showAppError(error);
   }
   if (epoch !== sessionEpoch) return;
+  startSessionRefresh();
+}
+function startSessionRefresh() {
+  clearInterval(refreshTimer);
   refreshTimer = setInterval(() => {
     if (state.user && !document.hidden && !calendarReschedule?.isActive())
       refreshSessionContext().catch(showAppError);
   }, 30000);
+}
+function cancelSessionRefresh() {
+  sessionRefreshController?.abort();
+  sessionRefreshController = null;
+  sessionRefreshPromise = null;
 }
 const roleLabel = (role) =>
   ({ owner: "Owner", reception: "Reception", therapist: "Therapist" })[role] ||
@@ -522,12 +607,14 @@ function sessionContext(session) {
   ]);
 }
 async function refreshSessionContext() {
-  if (!state.user) return;
+  if (!state.user || signingOut) return;
   if (sessionRefreshPromise) return sessionRefreshPromise;
-  sessionRefreshPromise = (async () => {
+  const controller = new AbortController();
+  sessionRefreshController = controller;
+  const refresh = (async () => {
     const before = sessionContext(state),
       previousPreview = !!state.preview;
-    const session = await api("/session");
+    const session = await api("/session", { signal: controller.signal });
     if (sessionContext(session) !== before) {
       await enterApp(session, {
         page: session.preview ? "calendar" : previousPreview ? "team" : null,
@@ -540,10 +627,14 @@ async function refreshSessionContext() {
       await loadCalendar();
     }
   })();
+  sessionRefreshPromise = refresh;
   try {
-    await sessionRefreshPromise;
+    await refresh;
   } finally {
-    sessionRefreshPromise = null;
+    if (sessionRefreshController === controller) {
+      sessionRefreshController = null;
+      sessionRefreshPromise = null;
+    }
   }
 }
 async function startAccountPreview(userId) {
@@ -567,7 +658,8 @@ async function returnToOwner() {
   }
 }
 function showAppError(error) {
-  if (error.message === "The session changed.") return;
+  if (error.name === "AbortError" || error.message === "The session changed.")
+    return;
   $("app-error").textContent = error.message;
   $("app-error").hidden = false;
 }
@@ -1954,6 +2046,7 @@ async function appointmentDialog(existing = null, defaults = {}) {
         availabilityVersion === state.version &&
         operator(),
     });
+  form.resumeAfterSignIn = () => void availability?.resume();
 }
 function calendarBlockDetails(block) {
   showDrawer(
@@ -2724,13 +2817,14 @@ $("login-form").onsubmit = async (event) => {
     button = form.querySelector("button");
   button.disabled = true;
   $("login-error").hidden = true;
+  cancelSessionRefresh();
   try {
     const session = await api("/login", {
       method: "POST",
       body: Object.fromEntries(new FormData(form)),
     });
     form.reset();
-    await enterApp(session);
+    if (!restoreOpenForm(session)) await enterApp(session);
   } catch (error) {
     $("login-error").textContent = error.message;
     $("login-error").hidden = false;
@@ -2739,12 +2833,17 @@ $("login-form").onsubmit = async (event) => {
   }
 };
 async function signOut() {
+  if (signingOut) return;
+  signingOut = true;
+  cancelSessionRefresh();
   try {
     await api("/logout", { method: "POST" });
     signOutView();
   } catch (error) {
     if ($("drawer").open && $("form-error")) formError(error);
     else showAppError(error);
+  } finally {
+    signingOut = false;
   }
 }
 $("preview-return").onclick = returnToOwner;

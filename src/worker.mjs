@@ -98,18 +98,55 @@ const APP_SELECT_WITH_TAGS = `SELECT ${APP_COLUMNS},(
 // Valid scrypt encoding with a fixed salt, used only to equalize missing-account work.
 const DUMMY_HASH =
   "scrypt$32768$8$3$00000000000000000000000000000000$0000000000000000000000000000000000000000000000000000000000000000";
+// Match the browser's supported persistent-cookie horizon. Ongoing signed-in
+// use renews it without a fixed end time, with at most one renewal write per day.
+const SESSION_COOKIE_SECONDS = 400 * 86400;
+const SESSION_LIFETIME_MS = SESSION_COOKIE_SECONDS * 1000;
+const SESSION_RENEWAL_STEP_MS = 86400000;
+const ELIGIBLE_ACCOUNT = "u.active=1 AND (u.role!='therapist' OR t.active=1)";
 
 async function authenticate(request, db) {
   const raw = readSessionToken(request);
   if (!/^[A-Za-z0-9_-]{43}$/.test(raw)) fail(401, "Please sign in.");
   const found = await one(
     db,
-    `SELECT u.*,s.token_hash,s.csrf_token FROM sessions s JOIN users u ON u.id=s.user_id LEFT JOIN therapists t ON t.id=u.therapist_id WHERE s.token_hash=? AND s.expires_at>? AND u.active=1 AND (u.role!='therapist' OR t.active=1)`,
+    `SELECT u.*,s.token_hash,s.csrf_token,s.expires_at AS session_expires_at FROM sessions s JOIN users u ON u.id=s.user_id LEFT JOIN therapists t ON t.id=u.therapist_id WHERE s.token_hash=? AND s.expires_at>? AND ${ELIGIBLE_ACCOUNT}`,
     digest(raw),
     Date.now(),
   );
   if (!found) fail(401, "Please sign in.");
   return found;
+}
+async function renewSessionCookie(request, db, principal) {
+  const time = Date.now();
+  const target = time + SESSION_LIFETIME_MS;
+  const renewBefore = target - SESSION_RENEWAL_STEP_MS;
+  if (principal.session_expires_at > renewBefore) return null;
+  const updated = await one(
+    db,
+    `UPDATE sessions SET expires_at=?
+       WHERE token_hash=? AND expires_at>? AND expires_at<=? AND EXISTS(
+         SELECT 1 FROM users u LEFT JOIN therapists t ON t.id=u.therapist_id
+         WHERE u.id=sessions.user_id AND ${ELIGIBLE_ACCOUNT}
+       ) RETURNING expires_at`,
+    target,
+    principal.token_hash,
+    time,
+    renewBefore,
+  );
+  // Check the current expiry when another heartbeat or a revocation won.
+  const expiresAt =
+    updated?.expires_at ?? (await authenticate(request, db)).session_expires_at;
+  const maxAge = Math.min(
+    SESSION_COOKIE_SECONDS,
+    Math.floor((expiresAt - Date.now()) / 1000),
+  );
+  if (maxAge <= 0) fail(401, "Please sign in.");
+  return sessionCookie(
+    readSessionToken(request),
+    new URL(request.url).protocol === "https:",
+    maxAge,
+  );
 }
 function checkOrigin(request, env) {
   const url = new URL(request.url);
@@ -166,13 +203,14 @@ async function login(request, env) {
   )
     fail(401, "Email, username or password is incorrect.");
   const raw = token(),
-    csrf = token();
+    csrf = token(),
+    time = Date.now();
   await env.DB.batch([
-    stmt(env.DB, "DELETE FROM sessions WHERE expires_at<=?", Date.now()),
+    stmt(env.DB, "DELETE FROM sessions WHERE expires_at<=?", time),
     stmt(
       env.DB,
       "DELETE FROM login_limits WHERE window_start<?",
-      Date.now() - 86400000,
+      time - 86400000,
     ),
     stmt(
       env.DB,
@@ -180,7 +218,7 @@ async function login(request, env) {
       digest(raw),
       user.id,
       csrf,
-      Date.now() + 43200000,
+      time + SESSION_LIFETIME_MS,
       now(),
     ),
   ]);
@@ -195,6 +233,7 @@ async function login(request, env) {
       "Set-Cookie": sessionCookie(
         raw,
         new URL(request.url).protocol === "https:",
+        SESSION_COOKIE_SECONDS,
       ),
     },
   );
@@ -541,14 +580,20 @@ async function routes(request, env) {
       digest(principal.csrf_token)
   )
     fail(403, "The session changed. Refresh the page.");
-  if (path === "/api/session" && method === "GET")
-    return json(accountSession(principal, user, effective.preview));
+  if (path === "/api/session" && method === "GET") {
+    const cookie = await renewSessionCookie(request, db, principal);
+    return json(
+      accountSession(principal, user, effective.preview),
+      200,
+      cookie ? { "Set-Cookie": cookie } : {},
+    );
+  }
   if (path === "/api/account-preview")
     return previewRoute(request, db, principal, effective.preview);
   if (path === "/api/logout" && method === "POST") {
     await logoutAccount(db, principal);
     return json({ ok: true }, 200, {
-      "Set-Cookie": sessionCookie("", url.protocol === "https:", true),
+      "Set-Cookie": sessionCookie("", url.protocol === "https:", 0),
     });
   }
   if (effective.preview) {
@@ -576,7 +621,7 @@ async function routes(request, env) {
       stmt(db, "DELETE FROM sessions WHERE user_id=?", user.id),
     ]);
     return json({ ok: true }, 200, {
-      "Set-Cookie": sessionCookie("", url.protocol === "https:", true),
+      "Set-Cookie": sessionCookie("", url.protocol === "https:", 0),
     });
   }
   if (!effective.preview && user.must_change_password)
