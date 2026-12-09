@@ -170,7 +170,7 @@ let state = {
   calendarViewEpoch = 0,
   calendarLoadEpoch = 0,
   sessionEpoch = 0,
-  requestEpoch = 0,
+  authRequestEpoch = 0,
   heldForm = null;
 let historyPreviewCleanup = null,
   reportAccessCleanup = null,
@@ -211,7 +211,7 @@ async function api(path, { method = "GET", body, signal } = {}) {
     throw new Error("Preview is read-only. Return to Owner to make changes.");
   }
   const epoch = sessionEpoch,
-    requestVersion = requestEpoch;
+    requestVersion = authRequestEpoch;
   const response = await fetch("/api" + path, {
     method,
     credentials: "same-origin",
@@ -223,7 +223,7 @@ async function api(path, { method = "GET", body, signal } = {}) {
     body: body ? JSON.stringify(body) : undefined,
   });
   const data = await response.json();
-  if (epoch !== sessionEpoch || requestVersion !== requestEpoch)
+  if (epoch !== sessionEpoch || requestVersion !== authRequestEpoch)
     throw new Error("The session changed.");
   if (response.status === 401 && path !== "/login") {
     if (path === "/logout" || !holdOpenForm()) signOutView();
@@ -322,7 +322,8 @@ function holdOpenForm() {
   // document until the same account and role have authenticated again.
   drawer.close();
   for (const [root] of heldForm.contents) root.replaceChildren();
-  requestEpoch++;
+  authRequestEpoch++;
+  calendarLoadEpoch++;
   state.user = null;
   state.csrf = "";
   showSignIn();
@@ -357,7 +358,7 @@ function restoreOpenForm(session) {
     root.replaceChildren(...contents);
   $("drawer").showModal();
   draft.focus?.focus({ preventScroll: true });
-  draft.form.resumeAfterSignIn?.();
+  draft.form.dispatchEvent(new Event("formrestored"));
   startSessionRefresh();
   toast("Your unsaved form was restored. Review it and save when ready.");
   return true;
@@ -2046,7 +2047,7 @@ async function appointmentDialog(existing = null, defaults = {}) {
         availabilityVersion === state.version &&
         operator(),
     });
-  form.resumeAfterSignIn = () => void availability?.resume();
+  form.addEventListener("formrestored", () => void availability?.resume());
 }
 function calendarBlockDetails(block) {
   showDrawer(
