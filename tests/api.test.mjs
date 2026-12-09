@@ -58,6 +58,7 @@ test("real Worker + D1: authenticated booking workflow, privacy and persistence"
       "history-bulk.mjs",
       "history-bulk-schema.mjs",
       "history-archive-schema.mjs",
+      "history-source-details.mjs",
       "history-preview-schema.mjs",
       "history-normalize.mjs",
       "history-import-plan.mjs",

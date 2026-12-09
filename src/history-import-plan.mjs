@@ -492,9 +492,11 @@ export function planHistoryImport({
     if (!input || Array.isArray(input) || typeof input !== "object")
       throw new TypeError("Normalized history rows must be objects.");
     const record = JSON.parse(canonical(input));
+    // Supplemental source details preserve evidence without changing duplicate identity.
     const payload = Object.fromEntries(
       Object.entries(record).filter(
-        ([key]) => !["row", "fileDigest", "issues"].includes(key),
+        ([key]) =>
+          !["row", "fileDigest", "issues", "sourceDetails"].includes(key),
       ),
     );
     const entry = {

@@ -53,6 +53,33 @@ const clientProjection = (c) =>
 const clientSelect = `SELECT c.id,c.name,c.phone,c.email,c.version,COALESCE(i.instagram,'') AS instagram FROM clients c LEFT JOIN client_instagram i ON i.client_id=c.id`;
 const clock = `(SELECT revision FROM client_transfer_state WHERE id=1)`;
 
+function freshaSourceDetailColumns(headers) {
+  const columns = new Map();
+  headers.forEach((header, index) => {
+    const name = header.trim();
+    columns.set(name, columns.has(name) ? -1 : index);
+  });
+  const uniqueColumn = (name) => (columns.get(name) ?? -1) >= 0;
+  const signature = [
+    "Appt. ref.",
+    "Scheduled date",
+    "Duration (mins)",
+    "Appt. slot",
+  ];
+  if (!signature.every(uniqueColumn)) return [];
+  return [
+    "Category",
+    "Created by",
+    "Cancelled by",
+    "Location",
+    "Cancellation reason",
+    "Fees charged",
+    "Prepayments",
+  ]
+    .filter(uniqueColumn)
+    .map((name) => [name, columns.get(name)]);
+}
+
 function contact(field, value) {
   try {
     if (!value) return null;
@@ -136,6 +163,11 @@ function configInput(body) {
   } catch (e) {
     fail(400, e.message);
   }
+  if (
+    body.preserveSourceDetails === true &&
+    freshaSourceDetailColumns(config.headers).length
+  )
+    config.preserveSourceDetails = true;
   return config;
 }
 async function start(db, user, body) {
@@ -253,10 +285,23 @@ async function upload(db, user, r, body) {
     rows: records,
     referenceMode: config.referenceMode,
   });
+  const detailColumns = config.preserveSourceDetails
+    ? freshaSourceDetailColumns(config.headers)
+    : [];
   const packed = JSON.stringify(
-    planned.rows.map((e) => ({
+    planned.rows.map((e, index) => ({
       row: e.record.row,
-      record: e.record,
+      record: detailColumns.length
+        ? {
+            ...e.record,
+            sourceDetails: Object.fromEntries(
+              detailColumns.map(([label, column]) => [
+                label,
+                body.rows[index][column],
+              ]),
+            ),
+          }
+        : e.record,
       key: e.sourceKey,
       hash: e.payloadDigest,
       invalid: e.disposition === "invalid" ? 1 : 0,

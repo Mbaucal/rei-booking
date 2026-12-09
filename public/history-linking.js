@@ -1,3 +1,8 @@
+import {
+  freshaSourceDetailFacts,
+  originalHistoryValue,
+} from "./history-preview-helpers.js";
+
 /** Owner-reviewed links from immutable imported visits to existing clients. */
 export function renderHistoryLinking({
   root,
@@ -25,6 +30,17 @@ export function renderHistoryLinking({
     Number.isInteger(value)
       ? `${String(Math.floor(value / 60)).padStart(2, "0")}:${String(value % 60).padStart(2, "0")}`
       : "Time unknown";
+  const sourceValues = (row) => {
+    const pairs = freshaSourceDetailFacts(row.sourceDetails);
+    if (typeof row.cancelledDate === "string")
+      pairs.unshift([
+        "Cancelled date",
+        originalHistoryValue(row.cancelledDate),
+      ]);
+    return pairs.length
+      ? `<details><summary>Original source values</summary><dl class="history-facts">${pairs.map(([label, value]) => `<dt>${safe(label)}</dt><dd>${safe(value)}</dd>`).join("")}</dl></details>`
+      : "";
+  };
   root.innerHTML = `<section class="history-preview history-salon history-linking">
     <div class="history-topline"><button class="btn" id="links-back">← Back to history</button><span class="history-badge">Saved visits</span></div>
     <h2>Link imported clients</h2><p class="history-lead">Choose saved visits and the existing client they belong to. Original report details stay unchanged.</p>
@@ -147,7 +163,7 @@ export function renderHistoryLinking({
         <h3>${safe(review.group.label || "Unknown client")}</h3><p class="hint">${safe(review.group.source)} · ${safe(review.total)} unlinked visits. Select visits shown on this page.</p>
         ${review.ambiguous ? '<p class="hint">This source name may refer to more than one client. Check each visit and its source contact details.</p>' : ""}
         <label class="check"><input type="checkbox" id="links-select-page">Select all visits on this page</label>
-        <div id="links-rows">${review.rows.map((row, index) => `<article class="salon-candidate"><label class="check"><input type="checkbox" data-link-row="${index}" ${selectedRows.has(row.id) ? "checked" : ""}><strong>${safe(row.date)} · ${safe(clock(row.startMinute))} · ${safe(row.duration)} min</strong></label><p>${safe(row.serviceName || "Treatment unknown")} · ${safe(row.therapistName || "Therapist unknown")}</p><p class="hint">${safe(row.clientLabel || "Unknown client")} · ${safe(row.status)}${row.sourceClientId ? ` · Source client ID: ${safe(row.sourceClientId)}` : ""}${row.phone ? ` · ${safe(row.phone)}` : ""}${row.email ? ` · ${safe(row.email)}` : ""}${row.instagram ? ` · ${safe(row.instagram)}` : ""}</p></article>`).join("") || "<p>No unlinked visits remain on this page.</p>"}</div>
+        <div id="links-rows">${review.rows.map((row, index) => `<article class="salon-candidate"><label class="check"><input type="checkbox" data-link-row="${index}" ${selectedRows.has(row.id) ? "checked" : ""}><strong>${safe(row.date)} · ${safe(clock(row.startMinute))} · ${safe(row.duration)} min</strong></label><p>${safe(row.serviceName || "Treatment unknown")} · ${safe(row.therapistName || "Therapist unknown")}</p><p class="hint">${safe(row.clientLabel || "Unknown client")} · ${safe(row.status)}${row.sourceClientId ? ` · Source client ID: ${safe(row.sourceClientId)}` : ""}${row.phone ? ` · ${safe(row.phone)}` : ""}${row.email ? ` · ${safe(row.email)}` : ""}${row.instagram ? ` · ${safe(row.instagram)}` : ""}</p>${sourceValues(row)}</article>`).join("") || "<p>No unlinked visits remain on this page.</p>"}</div>
         <div class="history-pagination"><button class="btn" type="button" id="links-rows-prev" ${review.offset === 0 ? 'disabled data-locked="true"' : ""}>Previous visits</button><span>${review.rows.length ? `${review.offset + 1}–${review.offset + review.rows.length} of ${review.total}` : "0 visits"}</span><button class="btn" type="button" id="links-rows-next" ${!review.hasMore ? 'disabled data-locked="true"' : ""}>Next visits</button></div>
       </section>
       <section class="history-card"><h3>Choose an existing client</h3><p class="hint">A matching name is a suggestion. Check the contact details before selecting.</p>

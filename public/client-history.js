@@ -1,4 +1,9 @@
-import { HISTORY_COLUMNS, historyTime } from "./history-preview-helpers.js";
+import {
+  HISTORY_COLUMNS,
+  freshaSourceDetailFacts,
+  historyTime,
+  originalHistoryValue,
+} from "./history-preview-helpers.js";
 
 const requestLabels = { yes: "Yes", no: "No", unknown: "Unknown" };
 const count = (value) =>
@@ -26,6 +31,19 @@ export function renderClientHistoryPage(
   const safe = (value) => esc(String(value ?? ""));
   const facts = (pairs) =>
     `<dl class="client-history-facts">${pairs.map(([label, value]) => `<dt>${safe(label)}</dt><dd>${safe(value ?? "Unknown")}</dd>`).join("")}</dl>`;
+  const sourceValues = (item) => {
+    if (!canViewSource) return "";
+    const pairs = [
+      ...Object.entries(item.record?.raw || {}).map(([key, value]) => [
+        HISTORY_COLUMNS[key] || key,
+        originalHistoryValue(value),
+      ]),
+      ...freshaSourceDetailFacts(item.sourceDetails),
+    ];
+    return pairs.length
+      ? `<details class="client-history-source-values"><summary>Original source values</summary>${facts(pairs)}</details>`
+      : "";
+  };
   const statuses = (data.statusCounts || []).map((item) => ({
     status: item.status,
     count: item.count,
@@ -68,7 +86,7 @@ export function renderClientHistoryPage(
               ["Added to history", importedTime(item.importedAt)],
             ],
           )}
-      ${canViewSource && item.record?.raw ? `<details class="client-history-source-values"><summary>Original source values</summary>${facts(Object.entries(item.record.raw).map(([key, value]) => [HISTORY_COLUMNS[key] || key, value == null ? "Not supplied" : value === "" ? "(empty)" : value]))}</details>` : ""}</details></article>`,
+      ${sourceValues(item)}</details></article>`,
         )
         .join("") ||
       `<p class="client-history-empty">No imported appointment history yet.</p>`

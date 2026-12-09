@@ -73,6 +73,7 @@ test("Sales Worker + D1: atomic checkout, immutable gifts and independently addr
         "history-bulk.mjs",
         "history-bulk-schema.mjs",
         "history-archive-schema.mjs",
+        "history-source-details.mjs",
         "history-preview-schema.mjs",
         "history-normalize.mjs",
         "history-import-plan.mjs",

@@ -1,5 +1,6 @@
 import { HISTORY_BULK_SCHEMA } from "./history-bulk-schema.mjs";
 import { ensureHistoryIdentitySchema } from "./history-identity-schema.mjs";
+import { HISTORY_SOURCE_DETAILS_SCHEMA } from "./history-source-details.mjs";
 // Accepted source evidence is separate from live appointments and financial reports.
 export const HISTORY_ARCHIVE_SCHEMA = [
   `CREATE TABLE IF NOT EXISTS history_archive_state (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL)`,
@@ -60,6 +61,9 @@ export async function ensureHistoryArchiveSchema(db) {
         ),
       )
       .then(() => ensureHistoryIdentitySchema(db))
+      .then(() =>
+        db.batch(HISTORY_SOURCE_DETAILS_SCHEMA.map((q) => db.prepare(q))),
+      )
       .catch((e) => {
         initialized.delete(db);
         throw e;

@@ -6,6 +6,7 @@ import { ensureHistoryPreviewSchema } from "./history-preview-schema.mjs";
 import { ensureHistoryArchiveSchema } from "./history-archive-schema.mjs";
 import { ensureHistoryBulkSchema } from "./history-bulk-schema.mjs";
 import { historyArchiveReview } from "./history-archive.mjs";
+import { historySourceDetailsStatement } from "./history-source-details.mjs";
 
 export const HISTORY_BULK_LIMITS = Object.freeze({
   stepRows: 50,
@@ -622,9 +623,22 @@ async function importStep(db, user, j, body) {
     ),
     stmt(
       db,
-      `INSERT INTO history_archive(id,import_id,source,ref_hash,line_key,client_id,evidence_hash,source_status,completion_state,date,start_minute,duration,record_json,imported_at) SELECT x.archive_id,?,json_extract(x.plan_json,'$.source'),x.ref_hash,x.line_key,x.client_id,x.evidence_hash,json_extract(x.record_json,'$.sourceStatus'),json_extract(x.plan_json,'$.completionState'),json_extract(x.record_json,'$.scheduledLocalDate'),json_extract(x.record_json,'$.startMinute'),json_extract(x.record_json,'$.durationMinutes'),x.record_json,? FROM history_import_job_rows x WHERE x.job_id=? AND x.row_num IN(SELECT value FROM json_each(?)) AND x.disposition='import' AND ${guard}`,
+      `INSERT INTO history_archive(id,import_id,source,ref_hash,line_key,client_id,evidence_hash,source_status,completion_state,date,start_minute,duration,record_json,imported_at) SELECT x.archive_id,?,json_extract(x.plan_json,'$.source'),x.ref_hash,x.line_key,x.client_id,x.evidence_hash,json_extract(x.record_json,'$.sourceStatus'),json_extract(x.plan_json,'$.completionState'),json_extract(x.record_json,'$.scheduledLocalDate'),json_extract(x.record_json,'$.startMinute'),json_extract(x.record_json,'$.durationMinutes'),json_remove(x.record_json,'$.sourceDetails'),? FROM history_import_job_rows x WHERE x.job_id=? AND x.row_num IN(SELECT value FROM json_each(?)) AND x.disposition='import' AND ${guard}`,
       importId,
       importedAt,
+      j.id,
+      numbers,
+      j.id,
+      mutation,
+    ),
+    historySourceDetailsStatement(
+      db,
+      importId,
+      importedAt,
+      `SELECT x.archive_id,json_extract(x.plan_json,'$.source') AS source,x.ref_hash,x.line_key,
+       x.evidence_hash,x.row_num,x.record_json FROM history_import_job_rows x
+       WHERE x.job_id=? AND x.row_num IN(SELECT value FROM json_each(?))
+       AND x.disposition IN ('import','duplicate') AND ${guard}`,
       j.id,
       numbers,
       j.id,
