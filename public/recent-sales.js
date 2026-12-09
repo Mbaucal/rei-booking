@@ -106,13 +106,16 @@ function watchPlot(
   treatments,
   position,
   hasTreatments,
+  showBeforeAdjustments,
 ) {
   const styles = getComputedStyle(canvas);
   const series = [
     {
       values: vouchers,
       color: styles.getPropertyValue("--sales-voucher").trim(),
-      incomplete: days.map((day) => day.voucher.unknownNetRows > 0),
+      incomplete: showBeforeAdjustments
+        ? []
+        : days.map((day) => day.voucher.unknownNetRows > 0),
     },
     ...(hasTreatments
       ? [
@@ -158,6 +161,17 @@ function watchPlot(
 export function renderRecentSales(root, { data, esc, openReport }) {
   const money = formatRecentSaleAmount;
   const { from, to, totals, days = [] } = data;
+  const showBeforeAdjustments = unknownNet(totals);
+  const voucherLabel = (voucher) =>
+    showBeforeAdjustments
+      ? "Voucher sales before adjustments"
+      : netLabel(voucher);
+  const voucherAmount = (voucher) =>
+    showBeforeAdjustments
+      ? money(voucher.originalCents)
+      : netAmount(voucher, money);
+  const netUnavailable = (voucher) =>
+    showBeforeAdjustments && unknownNet(voucher);
   const count = Number(totals.count).toLocaleString("en-GB");
   const hasTreatments = days.some((day) => day.appointmentCount > 0);
   const hasVoucherActivity = days.some(
@@ -167,9 +181,10 @@ export function renderRecentSales(root, { data, esc, openReport }) {
       day.voucher.knownNetRows ||
       day.voucher.unknownNetRows,
   );
-  const vouchers = days.map(({ voucher }) =>
-    unknownNet(voucher) ? null : voucher.netCents,
-  );
+  const vouchers = days.map(({ voucher }) => {
+    if (showBeforeAdjustments) return voucher.originalCents;
+    return unknownNet(voucher) ? null : voucher.netCents;
+  });
   const treatments = days.map(({ appointmentsCents }) => appointmentsCents);
   const { position, ticks } = chartScale([
     ...vouchers,
@@ -177,20 +192,20 @@ export function renderRecentSales(root, { data, esc, openReport }) {
   ]);
   const chart = hasVoucherActivity || hasTreatments;
   const details = (day) =>
-    `<div class="recent-sales-voucher-detail"><span>${netLabel(day.voucher)}</span><strong>${esc(netAmount(day.voucher, money))}</strong></div>${hasTreatments ? `<div class="recent-sales-treatment-detail"><span>Recorded treatment value</span><strong>${day.appointmentsCents == null ? "Unavailable" : esc(money(day.appointmentsCents))}</strong></div>` : ""}`;
+    `<div class="recent-sales-voucher-detail"><span>${voucherLabel(day.voucher)}</span><strong>${esc(voucherAmount(day.voucher))}</strong>${netUnavailable(day.voucher) ? "<small>Net sales unavailable</small>" : ""}</div>${hasTreatments ? `<div class="recent-sales-treatment-detail"><span>Recorded treatment value</span><strong>${day.appointmentsCents == null ? "Unavailable" : esc(money(day.appointmentsCents))}</strong></div>` : ""}`;
   root.innerHTML = `<section class="recent-sales" aria-labelledby="recent-sales-heading">
     <header class="recent-sales-header">
       <div><h2 id="recent-sales-heading">Recent sales</h2><p class="hint">${esc(dateText(from))} – ${esc(dateText(to))}</p></div>
       ${openReport ? '<button class="btn recent-sales-report-link" type="button" id="recent-sales-report">Gift voucher sales report</button>' : ""}
     </header>
     <div class="recent-sales-summary">
-      <div class="recent-sales-net"><span>${netLabel(totals)}</span><strong>${esc(netAmount(totals, money))}</strong>${totals.unknownNetRows ? `<small>${Number(totals.unknownNetRows).toLocaleString("en-GB")} ${totals.unknownNetRows === 1 ? "voucher has an unavailable adjustment" : "vouchers have unavailable adjustments"}</small>` : ""}</div>
+      <div class="recent-sales-net"><span>${voucherLabel(totals)}</span><strong>${esc(voucherAmount(totals))}</strong>${showBeforeAdjustments ? "<small>Net sales unavailable</small>" : ""}${totals.unknownNetRows ? `<small>${Number(totals.unknownNetRows).toLocaleString("en-GB")} ${totals.unknownNetRows === 1 ? "voucher has an unavailable adjustment" : "vouchers have unavailable adjustments"}</small>` : ""}</div>
       <dl class="recent-sales-totals"><div><dt>Vouchers sold</dt><dd>${count}</dd></div><div><dt>${totals.unknownNetRows ? "Recorded refunds" : "Refunds"}</dt><dd>${esc(money(totals.refundCents))}</dd></div><div><dt>${totals.unknownNetRows ? "Recorded voids" : "Voids"}</dt><dd>${esc(money(totals.voidCents))}</dd></div></dl>
     </div>
     ${
       chart
         ? `<div class="recent-sales-chart">
-      <div class="recent-sales-chart-head"><h3>Daily totals</h3><ul class="recent-sales-legend"><li class="recent-sales-voucher-key"><span></span>${netLabel(totals)}</li>${hasTreatments ? '<li class="recent-sales-treatment-key"><span></span>Recorded treatment value</li>' : ""}${totals.unknownNetRows || (hasTreatments && treatments.includes(null)) ? '<li class="recent-sales-unknown-key"><span></span>Incomplete data</li>' : ""}</ul></div>
+      <div class="recent-sales-chart-head"><h3>Daily totals</h3><ul class="recent-sales-legend"><li class="recent-sales-voucher-key"><span></span>${voucherLabel(totals)}</li>${hasTreatments ? '<li class="recent-sales-treatment-key"><span></span>Recorded treatment value</li>' : ""}${(!showBeforeAdjustments && totals.unknownNetRows) || (hasTreatments && treatments.includes(null)) ? '<li class="recent-sales-unknown-key"><span></span>Incomplete data</li>' : ""}</ul></div>
       <div class="recent-sales-chart-body">
         <div class="recent-sales-axis" aria-hidden="true"><div class="recent-sales-ticks">${ticks.map((tick) => `<span style="top:${position(tick) * 100}%">${esc(money(tick))}</span>`).join("")}</div></div>
         <div class="recent-sales-scroll">
@@ -206,7 +221,10 @@ export function renderRecentSales(root, { data, esc, openReport }) {
                   const missing =
                     vouchers[index] === null ||
                     (hasTreatments && treatments[index] === null);
-                  return `<button class="recent-sales-day" type="button" data-day="${index}"${missing ? ' data-missing="true"' : ""} aria-pressed="false" tabindex="-1" aria-label="${esc(`${dateText(day.date, dayDate)}, ${netLabel(day.voucher)} ${netAmount(day.voucher, money)}${amount}`)}"></button>`;
+                  const unavailable = netUnavailable(day.voucher)
+                    ? ", net sales unavailable"
+                    : "";
+                  return `<button class="recent-sales-day" type="button" data-day="${index}"${missing ? ' data-missing="true"' : ""} aria-pressed="false" tabindex="-1" aria-label="${esc(`${dateText(day.date, dayDate)}, ${voucherLabel(day.voucher)} ${voucherAmount(day.voucher)}${unavailable}${amount}`)}"></button>`;
                 })
                 .join("")}</div>
             </div>
@@ -236,6 +254,7 @@ export function renderRecentSales(root, { data, esc, openReport }) {
     treatments,
     position,
     hasTreatments,
+    showBeforeAdjustments,
   );
 
   const buttons = [...root.querySelectorAll(".recent-sales-day")];
