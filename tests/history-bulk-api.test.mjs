@@ -5,6 +5,10 @@ import { mkdtemp, rm, readFile, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve, join } from "node:path";
 import { Miniflare, Log, LogLevel, convertV4MiniflareOptions } from "miniflare";
+import {
+  freshaHistoryPreset,
+  historyChunk,
+} from "../public/history-preview-helpers.js";
 import { token, digest } from "../src/security.mjs";
 import { defaultWeek } from "../src/domain.mjs";
 import { HISTORY_BULK_SCHEMA } from "../src/history-bulk-schema.mjs";
@@ -486,6 +490,208 @@ test("Whole-report history jobs: complete review, durable progress and exactly-o
       d = await finish(await accept(d));
       assert.equal(d.created, 0);
       assert.equal(d.duplicates, 121);
+    },
+  );
+  await t.test(
+    "Fresha source details preserve exact evidence and supplement existing records without duplication",
+    async () => {
+      const sourceHeaders = [
+        "Appt. ref.",
+        "Client",
+        "Team member",
+        "Resource",
+        "Status",
+        "Created date",
+        "Scheduled date",
+        "Cancelled date",
+        "Category",
+        "Service",
+        "Duration (mins)",
+        "Appt. slot",
+        "Created by",
+        "Cancelled by",
+        "Location",
+        "Net sales",
+        "Cancellation reason",
+        "Fees charged",
+        "Prepayments",
+      ];
+      const sourceDetails = {
+        Category: "Fictional massage category",
+        "Created by": "Fictional booking operator",
+        "Cancelled by": "  Fictional cancellation operator  ",
+        Location: "Fictional salon",
+        "Cancellation reason": "Fictional café cancellation",
+        "Fees charged": "0.00",
+        Prepayments: "",
+      };
+      const record = (reference, status, changes = {}) => ({
+        "Appt. ref.": reference,
+        Client: "Synthetic One",
+        "Team member": "Synthetic team",
+        Resource: "No resource",
+        Status: status,
+        "Created date": "21 Nov 2026, 9:00am",
+        "Scheduled date": "1 Dec 2026, 10:00am",
+        "Cancelled date": status === "Cancelled" ? "30 Nov 2026, 9:00am" : "",
+        Service: "Fictional treatment",
+        "Duration (mins)": "1h 0min",
+        "Appt. slot": "10:00:00-11:00:00",
+        "Net sales": "0",
+        ...sourceDetails,
+        ...changes,
+      });
+      const cancelled = record("fresha-detail-cancelled", "Cancelled");
+      const noShow = record("fresha-detail-no-show", "No Show", {
+        "Cancelled by": "",
+        "Cancellation reason": "Fictional no-show reason",
+      });
+      const block = record("fresha-detail-block", "New", {
+        Service: "Block",
+        "Cancelled by": "",
+        "Cancellation reason": "",
+      });
+      const prepare = (records, preserveSourceDetails = true) => {
+        const preset = freshaHistoryPreset(sourceHeaders);
+        const data = {
+          headers: sourceHeaders,
+          preserveSourceDetails,
+          rows: records.map((entry) => sourceHeaders.map((key) => entry[key])),
+        };
+        return {
+          config: {
+            headers: sourceHeaders,
+            ...preset,
+            ...(preserveSourceDetails ? { preserveSourceDetails: true } : {}),
+          },
+          rows: historyChunk(data, preset.mapping, 0),
+        };
+      };
+      const legacy = prepare([cancelled], false);
+      const legacyJob = await readyJob(
+        await preview(legacy.rows, legacy.config),
+      );
+      assert.equal((await finish(await accept(legacyJob))).created, 1);
+      const archived = (reference) =>
+        sql(
+          "SELECT id,evidence_hash,record_json FROM history_archive WHERE json_extract(record_json,'$.sourceAppointmentRef')=?",
+          reference,
+        ).first();
+      const original = await archived(cancelled["Appt. ref."]);
+      const before = await count("history_archive");
+      const nativeBefore = await count("appointments");
+      const findOwnerRecord = async (entry) =>
+        (await expect("/clients/c1/history", "GET")).rows.find(
+          (item) => item.provenance.appointmentRef === entry["Appt. ref."],
+        );
+      assert.equal(
+        Object.hasOwn(await findOwnerRecord(cancelled), "sourceDetails"),
+        false,
+      );
+
+      const complete = prepare([cancelled, noShow, block]);
+      complete.config.fileDigest = digest("fictional source details report");
+      for (const [key, value] of Object.entries(sourceDetails))
+        assert.equal(complete.rows[0][sourceHeaders.indexOf(key)], value);
+      const review = await readyJob(
+        await preview(complete.rows, complete.config),
+      );
+      assert.equal(review.canConfirm, true);
+      assert.equal(review.counts.importable, 2);
+      assert.equal(review.counts.duplicates, 1);
+      assert.equal(review.counts.blocked, 0);
+      assert.equal(await count("history_archive"), before);
+      assert.equal(
+        Object.hasOwn(await findOwnerRecord(cancelled), "sourceDetails"),
+        false,
+      );
+      const confirmId = randomUUID();
+      const applied = await finish(
+        await accept(review, { requestId: confirmId }),
+      );
+      assert.equal(applied.created, 2);
+      assert.equal(applied.duplicates, 1);
+      assert.equal(
+        (await accept(review, { requestId: confirmId })).phase,
+        "completed",
+      );
+      assert.equal(await count("history_archive"), before + 2);
+      assert.deepEqual(await archived(cancelled["Appt. ref."]), original);
+
+      const history = await expect("/clients/c1/history", "GET");
+      const affected = history.rows.filter((item) =>
+        item.provenance.appointmentRef.startsWith("fresha-detail-"),
+      );
+      assert.deepEqual(affected.map((item) => item.sourceStatus).sort(), [
+        "Cancelled",
+        "New",
+        "No Show",
+      ]);
+      const getSource = (entry) =>
+        affected.find(
+          (item) => item.provenance.appointmentRef === entry["Appt. ref."],
+        );
+      for (const entry of [cancelled, noShow, block]) {
+        const item = getSource(entry);
+        assert.deepEqual(
+          item.sourceDetails,
+          Object.fromEntries(
+            Object.keys(sourceDetails).map((key) => [key, entry[key]]),
+          ),
+        );
+        assert.equal(item.record.raw.cancelledAt, entry["Cancelled date"]);
+      }
+      assert.equal(getSource(cancelled).countsAsVisit, false);
+      assert.equal(getSource(noShow).countsAsVisit, false);
+      assert.equal(getSource(block).serviceName, "Block");
+      const reception = await expect(
+        "/clients/c1/history",
+        "GET",
+        undefined,
+        200,
+        "reception",
+      );
+      for (const item of reception.rows) {
+        assert.equal(Object.hasOwn(item, "sourceDetails"), false);
+        assert.equal(Object.hasOwn(item, "record"), false);
+      }
+      await expect("/clients/c1/history", "GET", undefined, 403, "therapist");
+      await expect(
+        `/history/jobs/${review.id}`,
+        "GET",
+        undefined,
+        403,
+        "reception",
+      );
+
+      const retry = await readyJob(
+        await preview(complete.rows, complete.config),
+      );
+      assert.equal(retry.counts.duplicates, 3);
+      const supplementCount = await count("history_archive_source_details");
+      assert.equal((await finish(await accept(retry))).created, 0);
+      assert.equal(
+        await count("history_archive_source_details"),
+        supplementCount,
+      );
+      const changed = prepare([{ ...noShow, Status: "Confirmed" }]);
+      const conflict = await readyJob(
+        await preview(changed.rows, changed.config),
+      );
+      assert.equal(conflict.canConfirm, false);
+      assert.equal(conflict.counts.conflicts, 1);
+      const conflictDetails = await expect(
+        `/history/jobs/${conflict.id}`,
+        "GET",
+      );
+      assert.ok(
+        conflictDetails.rows[0].issues.some(
+          (issue) => issue.code === "archive_conflict",
+        ),
+      );
+      await cancelJob(conflict);
+      assert.equal(await count("history_archive"), before + 2);
+      assert.equal(await count("appointments"), nativeBefore);
     },
   );
   await t.test(

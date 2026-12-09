@@ -155,7 +155,11 @@ test("Unlinked archive Worker + D1: reviewed client identity, atomic links and d
     assert.equal(response.status, status, JSON.stringify(response.data));
     return response.data;
   }
-  async function archive(label = "Synthetic Same", additions = {}) {
+  async function archive(
+    label = "Synthetic Same",
+    additions = {},
+    status = "Confirmed",
+  ) {
     const id = randomUUID(),
       importId = randomUUID(),
       reference = randomUUID(),
@@ -187,11 +191,12 @@ test("Unlinked archive Worker + D1: reviewed client identity, atomic links and d
         reference,
       ),
       sql(
-        "INSERT INTO history_archive(id,import_id,source,ref_hash,line_key,client_id,evidence_hash,source_status,completion_state,date,start_minute,duration,record_json,imported_at) VALUES(?,?,'fresha',?,'',NULL,?,'Confirmed','unknown','2026-01-27',600,60,?,?)",
+        "INSERT INTO history_archive(id,import_id,source,ref_hash,line_key,client_id,evidence_hash,source_status,completion_state,date,start_minute,duration,record_json,imported_at) VALUES(?,?,'fresha',?,'',NULL,?,?,'unknown','2026-01-27',600,60,?,?)",
         id,
         importId,
         refHash,
         digest(JSON.stringify(record)),
+        status,
         JSON.stringify(record),
         ts,
       ),
@@ -315,6 +320,40 @@ test("Unlinked archive Worker + D1: reviewed client identity, atomic links and d
           ).first()
         ).n,
         1,
+      );
+    },
+  );
+
+  await t.test(
+    "unlinked review exposes the original cancellation detail only to the owner",
+    async () => {
+      const cancelledDate = "26 Jan 2026, 8:00pm";
+      const id = await archive(
+        "Synthetic cancellation",
+        { raw: { cancelledAt: cancelledDate } },
+        "Cancelled",
+      );
+      const sourceDetails = {
+        "Cancelled by": "Synthetic actor",
+        "Cancellation reason": "Synthetic cancellation reason",
+      };
+      await sql(
+        "INSERT INTO history_archive_source_details(archive_id,file_digest,import_id,source_row,details_json,created_at) SELECT id,?,import_id,2,?,? FROM history_archive WHERE id=?",
+        digest("synthetic cancellation report"),
+        JSON.stringify(sourceDetails),
+        ts,
+        id,
+      ).run();
+      const result = await review("Synthetic cancellation");
+      assert.equal(result.rows[0].status, "Cancelled");
+      assert.equal(result.rows[0].cancelledDate, cancelledDate);
+      assert.deepEqual(result.rows[0].sourceDetails, sourceDetails);
+      await expect(
+        "/history/links/review?groupKey=" + result.group.key,
+        "GET",
+        undefined,
+        403,
+        "reception",
       );
     },
   );

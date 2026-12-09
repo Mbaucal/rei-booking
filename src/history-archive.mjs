@@ -9,6 +9,10 @@ import {
   historyPreviewContactKey,
 } from "./history-preview.mjs";
 import { planHistoryImport } from "./history-import-plan.mjs";
+import {
+  historySourceDetailsStatement,
+  readHistorySourceDetails,
+} from "./history-source-details.mjs";
 
 export const HISTORY_ARCHIVE_LIMITS = Object.freeze({
   selection: 50,
@@ -120,7 +124,8 @@ function evidence(record) {
     canonical(
       Object.fromEntries(
         Object.entries(record).filter(
-          ([key]) => !["row", "fileDigest", "issues"].includes(key),
+          ([key]) =>
+            !["row", "fileDigest", "issues", "sourceDetails"].includes(key),
         ),
       ),
     ),
@@ -247,8 +252,9 @@ async function review(db, user, body) {
   const refHashes = refs.map(digest);
   const prepared = base.rows.map((n) => {
     const stored = byRow.get(n),
-      record = JSON.parse(stored.record_json),
-      ref = record.sourceAppointmentRef?.trim() ?? "",
+      record = JSON.parse(stored.record_json);
+    delete record.sourceDetails;
+    const ref = record.sourceAppointmentRef?.trim() ?? "",
       line = record.sourceServiceLineRef?.trim() ?? "";
     const entry = {
       row: n,
@@ -731,10 +737,24 @@ async function confirm(db, user, body) {
     ),
     stmt(
       db,
-      `INSERT INTO history_archive(id,import_id,source,ref_hash,line_key,client_id,evidence_hash,source_status,completion_state,date,start_minute,duration,record_json,imported_at) SELECT json_extract(p.value,'$.id'),?,?,json_extract(p.value,'$.refHash'),json_extract(p.value,'$.lineKey'),json_extract(p.value,'$.clientId'),json_extract(p.value,'$.evidenceHash'),json_extract(x.record_json,'$.sourceStatus'),json_extract(p.value,'$.completionState'),json_extract(x.record_json,'$.scheduledLocalDate'),json_extract(x.record_json,'$.startMinute'),json_extract(x.record_json,'$.durationMinutes'),x.record_json,? FROM json_each(?) p JOIN history_preview_rows x ON x.preview_id=? AND x.row_num=json_extract(p.value,'$.row') WHERE json_extract(p.value,'$.disposition')='import' AND ${guard}`,
+      `INSERT INTO history_archive(id,import_id,source,ref_hash,line_key,client_id,evidence_hash,source_status,completion_state,date,start_minute,duration,record_json,imported_at) SELECT json_extract(p.value,'$.id'),?,?,json_extract(p.value,'$.refHash'),json_extract(p.value,'$.lineKey'),json_extract(p.value,'$.clientId'),json_extract(p.value,'$.evidenceHash'),json_extract(x.record_json,'$.sourceStatus'),json_extract(p.value,'$.completionState'),json_extract(x.record_json,'$.scheduledLocalDate'),json_extract(x.record_json,'$.startMinute'),json_extract(x.record_json,'$.durationMinutes'),json_remove(x.record_json,'$.sourceDetails'),? FROM json_each(?) p JOIN history_preview_rows x ON x.preview_id=? AND x.row_num=json_extract(p.value,'$.row') WHERE json_extract(p.value,'$.disposition')='import' AND ${guard}`,
       importId,
       r.source,
       importedAt,
+      packed,
+      r.preview_id,
+      importId,
+      commitToken,
+    ),
+    historySourceDetailsStatement(
+      db,
+      importId,
+      importedAt,
+      `SELECT json_extract(p.value,'$.id') AS archive_id,json_extract(p.value,'$.source') AS source,
+        json_extract(p.value,'$.refHash') AS ref_hash,json_extract(p.value,'$.lineKey') AS line_key,
+        json_extract(p.value,'$.evidenceHash') AS evidence_hash,x.row_num,x.record_json
+       FROM json_each(?) p JOIN history_preview_rows x ON x.preview_id=? AND x.row_num=json_extract(p.value,'$.row')
+       WHERE json_extract(p.value,'$.disposition') IN ('import','duplicate') AND ${guard}`,
       packed,
       r.preview_id,
       importId,
@@ -830,6 +850,17 @@ async function clientHistory(db, user, clientId, url) {
   ).first();
   if (visits.revision !== clock.results[0].revision)
     fail(409, "Imported history changed while loading. Try again.");
+  const sourceDetails =
+    user.role === "owner"
+      ? await readHistorySourceDetails(
+          db,
+          data.results.map((row) => row.id),
+          data.results.reduce(
+            (total, row) => total + Buffer.byteLength(row.record_json),
+            0,
+          ),
+        )
+      : null;
   const rows = data.results.map((r) => {
     const record = user.role === "owner" ? JSON.parse(r.record_json) : null;
     const safe = {
@@ -850,6 +881,9 @@ async function clientHistory(db, user, clientId, url) {
       ? {
           ...safe,
           record,
+          ...(sourceDetails.has(r.id)
+            ? { sourceDetails: sourceDetails.get(r.id) }
+            : {}),
           provenance: {
             source: r.source,
             appointmentRef: record.sourceAppointmentRef,

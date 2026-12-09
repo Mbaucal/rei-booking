@@ -3,8 +3,11 @@ import {
   HISTORY_PREVIEW_LIMITS,
   parseHistoryCSV,
   freshaHistoryPreset,
+  freshaSourceDetailColumns,
+  freshaSourceDetailFacts,
   validateHistoryMapping,
   historySourceValues,
+  originalHistoryValue,
   historyFileDigest,
   historyChunk,
   historyDispositionLabel,
@@ -489,6 +492,9 @@ export function renderHistoryPreview({
           mapping,
           format,
           referenceMode: $("history-reference-mode").value,
+          ...(freshaSourceDetailColumns(parsed.headers).length
+            ? { preserveSourceDetails: true }
+            : {}),
         };
         draft = null;
         await prepare(++generation);
@@ -556,7 +562,14 @@ export function renderHistoryPreview({
           pendingUpload = {
             id: draft.id,
             offset: draft.uploaded,
-            rows: historyChunk(parsed, config.mapping, draft.uploaded, 100),
+            rows: historyChunk(
+              {
+                ...parsed,
+                preserveSourceDetails: draft.config?.preserveSourceDetails,
+              },
+              config.mapping,
+              draft.uploaded,
+            ),
           };
         const rows = pendingUpload.rows;
         $("history-progress-text").textContent =
@@ -713,7 +726,13 @@ export function renderHistoryPreview({
       <section><h3>Client matches to review</h3><p class="hint">A matching name alone does not identify a client.</p>${entry.candidates?.length ? entry.candidates.map((candidate) => `<div class="history-candidate"><strong>${safe(candidate.name)}</strong><p>${contacts(candidate)}</p><div class="history-actions"><button class="btn" data-history-profile="${safe(candidate.id)}" data-history-busy>Open profile</button><button class="btn" data-history-use-candidate="${safe(candidate.id)}" data-history-candidate-row="${entry.row}" data-history-busy>Choose for selected rows</button></div></div>`).join("") : `<p class="hint">No unique candidate is available. Search current clients to make an explicit draft choice.</p>`}</section></div>
       ${entry.issues?.length ? `<h3>Review notes</h3><ul class="history-issues">${entry.issues.map((issue) => `<li>${safe(issue.message)}</li>`).join("")}</ul>` : ""}
       ${entry.duplicateOf ? `<p class="hint">This source row repeats content already represented in the ${entry.duplicateOf.kind === "preview-row" ? "preview" : "historical archive"}. It will not be counted twice.</p>` : ""}
-      <details><summary>Original source values</summary>${facts(Object.entries(record.raw || {}).map(([key, value]) => [HISTORY_COLUMNS[key] || key, value == null ? "Not supplied" : value === "" ? "(empty)" : value]))}</details></div>`;
+      <details><summary>Original source values</summary>${facts([
+        ...Object.entries(record.raw || {}).map(([key, value]) => [
+          HISTORY_COLUMNS[key] || key,
+          originalHistoryValue(value),
+        ]),
+        ...freshaSourceDetailFacts(record.sourceDetails),
+      ])}</details></div>`;
   }
   function previewView() {
     const rows = pageData.rows || [];

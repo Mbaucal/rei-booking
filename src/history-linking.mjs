@@ -5,6 +5,7 @@ import { ensureClientTransferSchema } from "./client-transfer-schema.mjs";
 import { ensureHistoryPreviewSchema } from "./history-preview-schema.mjs";
 import { ensureHistoryArchiveSchema } from "./history-archive-schema.mjs";
 import { historyPreviewContactKey } from "./history-preview.mjs";
+import { readHistorySourceDetails } from "./history-source-details.mjs";
 
 // A label groups rows for review. It never establishes that two rows concern
 // the same person, and linking never changes the archived source evidence.
@@ -185,7 +186,7 @@ async function reviewGroup(db, user, url) {
   const rows = (
     await stmt(
       db,
-      `SELECT id,evidence_hash AS evidenceHash,${labelExpr} AS clientLabel,date,start_minute AS startMinute,duration,source_status AS status,json_extract(record_json,'$.sourceServiceLabel') AS serviceName,json_extract(record_json,'$.sourceTherapistLabel') AS therapistName,json_extract(record_json,'$.sourceClientId') AS sourceClientId,json_extract(record_json,'$.phone') AS phone,json_extract(record_json,'$.email') AS email,json_extract(record_json,'$.instagram') AS instagram FROM history_archive_effective WHERE client_id IS NULL AND source=? AND ${labelExpr} IN(SELECT value FROM json_each(?)) ORDER BY date DESC,start_minute DESC,id LIMIT ? OFFSET ?`,
+      `SELECT id,evidence_hash AS evidenceHash,${labelExpr} AS clientLabel,date,start_minute AS startMinute,duration,source_status AS status,json_extract(record_json,'$.sourceServiceLabel') AS serviceName,json_extract(record_json,'$.sourceTherapistLabel') AS therapistName,json_extract(record_json,'$.sourceClientId') AS sourceClientId,json_extract(record_json,'$.phone') AS phone,json_extract(record_json,'$.email') AS email,json_extract(record_json,'$.instagram') AS instagram,json_extract(record_json,'$.raw.cancelledAt') AS cancelledDate FROM history_archive_effective WHERE client_id IS NULL AND source=? AND ${labelExpr} IN(SELECT value FROM json_each(?)) ORDER BY date DESC,start_minute DESC,id LIMIT ? OFFSET ?`,
       group.source,
       JSON.stringify(group.labels),
       HISTORY_LINK_LIMITS.pageSize,
@@ -194,6 +195,11 @@ async function reviewGroup(db, user, url) {
   ).results;
   if (!rows.length)
     fail(400, "Choose a page containing unresolved history rows.");
+  const sourceDetails = await readHistorySourceDetails(
+    db,
+    rows.map(({ id }) => id),
+    Buffer.byteLength(JSON.stringify(rows)),
+  );
   const candidates = await nameCandidates(db, group.normalized),
     reviewId = randomUUID(),
     rawToken = token(),
@@ -242,7 +248,12 @@ async function reviewGroup(db, user, url) {
     total: group.count,
     offset,
     hasMore: offset + rows.length < group.count,
-    rows: rows.map(({ evidenceHash: _, ...row }) => row),
+    rows: rows.map(({ evidenceHash: _, ...row }) => ({
+      ...row,
+      ...(sourceDetails.has(row.id)
+        ? { sourceDetails: sourceDetails.get(row.id) }
+        : {}),
+    })),
     ...candidates,
     ambiguous: candidates.candidateCount > 1 || identities.size > 1,
     explanation:
