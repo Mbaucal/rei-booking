@@ -10,6 +10,13 @@ const count = (value) =>
   Number.isSafeInteger(value) && value >= 0
     ? value.toLocaleString("en-GB")
     : "0";
+const sourceAmount = ({ amountMinor, currency, minorUnitDigits }) => {
+  const amount = amountMinor / 10 ** minorUnitDigits;
+  return `${currency} ${amount.toLocaleString("en-GB", {
+    minimumFractionDigits: minorUnitDigits,
+    maximumFractionDigits: minorUnitDigits,
+  })}`;
+};
 const importedTime = (value) => {
   if (!value) return null;
   const time = new Date(value);
@@ -55,9 +62,17 @@ export function renderClientHistoryPage(
     1,
     data.totalPages || Math.ceil(data.total / (data.pageSize || 25)),
   );
+  const sourceAmounts = canViewSource
+    ? (data.sourceNetSales || []).map(sourceAmount)
+    : [];
+  const unavailableMoneyRows = canViewSource ? data.unavailableMoneyRows : 0;
+  const sourceNetSales =
+    sourceAmounts.length || unavailableMoneyRows
+      ? `<div id="client-history-source-net-sales"><p class="client-history-total">Imported source net sales · <strong>${safe(sourceAmounts.join(" · ") || "Unavailable")}</strong></p>${unavailableMoneyRows ? `<p class="hint">${count(unavailableMoneyRows)} eligible ${unavailableMoneyRows === 1 ? "record" : "records"} without an available amount.</p>` : ""}</div>`
+      : "";
   return `<section class="client-history-section" aria-label="Imported appointment history">
     <header><p class="eyebrow">PREVIOUS BOOKING SYSTEMS</p><h3>Imported appointment history</h3><p class="hint">Saved source records. Bookings in Rei are shown separately.</p></header>
-    <div id="client-history-summary"><p class="client-history-total"><strong>${count(data.visitCount)}</strong> imported ${data.visitCount === 1 ? "visit" : "visits"}</p><p class="hint">${count(data.total)} imported ${data.total === 1 ? "record" : "records"}</p><div class="client-history-statuses" aria-label="Original status counts across this client's imported history">${statuses.map((item) => `<span class="client-history-status-count"><strong>${count(item.count)}</strong> ${safe(item.status ?? "Unknown status")}</span>`).join("")}</div></div>
+    <div id="client-history-summary"><p class="client-history-total"><strong>${count(data.visitCount)}</strong> imported ${data.visitCount === 1 ? "visit" : "visits"}</p><p class="hint">${count(data.total)} imported ${data.total === 1 ? "record" : "records"}</p><div class="client-history-statuses" aria-label="Original status counts across this client's imported history">${statuses.map((item) => `<span class="client-history-status-count"><strong>${count(item.count)}</strong> ${safe(item.status ?? "Unknown status")}</span>`).join("")}</div>${sourceNetSales}</div>
     <p id="client-history-loading" class="hint" role="status" hidden>Loading history…</p><div id="client-history-error" class="client-history-error" role="alert" hidden></div>
     <div class="client-history-records">${
       (data.rows || [])
