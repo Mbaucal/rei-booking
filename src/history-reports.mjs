@@ -56,7 +56,7 @@ export async function loadHistoricalReportRows(db, { from, to }) {
   const [range, selected, labels, revisions] = await db.batch([
     stmt(
       db,
-      "SELECT COUNT(*) AS totalRows, MIN(date) AS minDate, MAX(date) AS maxDate FROM history_archive",
+      "SELECT COUNT(*) AS totalRows, MIN(date) AS minDate, MAX(date) AS maxDate FROM history_archive_effective",
     ),
     stmt(
       db,
@@ -80,7 +80,7 @@ export async function loadHistoricalReportRows(db, { from, to }) {
     ),
     stmt(
       db,
-      `SELECT source,json_extract(record_json,'$.sourceTherapistLabel') AS therapist_label,json_extract(record_json,'$.sourceServiceLabel') AS service_label,duration FROM history_archive GROUP BY source,therapist_label,service_label,duration LIMIT 50001`,
+      `SELECT source,json_extract(record_json,'$.sourceTherapistLabel') AS therapist_label,json_extract(record_json,'$.sourceServiceLabel') AS service_label,duration FROM history_archive_effective GROUP BY source,therapist_label,service_label,duration LIMIT 50001`,
     ),
     stmt(
       db,

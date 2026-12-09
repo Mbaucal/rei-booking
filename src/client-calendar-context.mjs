@@ -40,20 +40,19 @@ export function writeStaffAlert(db, clientId, alert) {
     .bind(clientId, alert);
 }
 
-const selectArchivedVisits = `WITH linked AS (
- SELECT h.source,h.ref_hash,h.source_status,h.completion_state,h.date,h.start_minute,h.duration
- FROM history_archive h WHERE h.client_id=?
+const selectArchivedVisits = `WITH linked(id) AS (
+ SELECT id FROM history_archive WHERE client_id=?
  UNION ALL
- SELECT h.source,h.ref_hash,h.source_status,h.completion_state,h.date,h.start_minute,h.duration
- FROM history_archive_client_links l JOIN history_archive h ON h.id=l.archive_id
- WHERE l.client_id=? AND h.client_id IS NULL
+ SELECT l.archive_id FROM history_archive_client_links l JOIN history_archive a ON a.id=l.archive_id
+ WHERE l.client_id=? AND a.client_id IS NULL
 )
 SELECT h.source,h.ref_hash,h.source_status,h.completion_state,
  MAX(EXISTS (
   SELECT 1 FROM appointments a WHERE a.client_id=? AND a.date=h.date
    AND a.start_minute<h.start_minute+h.duration AND h.start_minute<a.start_minute+a.duration
  )) AS native_overlap
-FROM linked h GROUP BY h.source,h.ref_hash,h.source_status,h.completion_state`;
+FROM linked JOIN history_archive_effective h ON h.id=linked.id
+GROUP BY h.source,h.ref_hash,h.source_status,h.completion_state`;
 
 export async function clientCalendarContext(db, user, clientId) {
   requireRole(user, "owner", "reception");

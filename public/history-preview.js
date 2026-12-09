@@ -16,6 +16,30 @@ import {
 
 const BASE = "/history/previews";
 const JOBS = "/history/jobs";
+const isFresha = (source) =>
+  String(source ?? "")
+    .normalize("NFKC")
+    .trim()
+    .toLowerCase() === "fresha";
+function canReviewFinalFresha({ source, config }) {
+  if (
+    !isFresha(source) ||
+    !config?.headers ||
+    config.referenceMode === "service-line"
+  )
+    return false;
+  const preset = freshaHistoryPreset(config.headers);
+  return (
+    ["appointmentRef", "scheduledDate", "slot", "duration", "status"].every(
+      (key) =>
+        preset.mapping[key] !== undefined &&
+        preset.mapping[key] === config.mapping?.[key],
+    ) &&
+    Object.entries(preset.format).every(
+      ([key, value]) => config.format?.[key] === value,
+    )
+  );
+}
 const primaryFields = [
   "clientName",
   "serviceName",
@@ -763,7 +787,7 @@ export function renderHistoryPreview({
       <p class="hint">Across the file: ${number(summary.invalidRows)} invalid rows, ${number(summary.sourceConflictRows)} source conflicts and ${number(summary.duplicateRows)} duplicate rows.</p>
       <details><summary>Unknown values on this page</summary>${facts(Object.entries(pageData.pageSummary?.unknown || {}).map(([key, value]) => [{ completion: "Completion", request: "Requested therapist", sourceTimeZone: "Timezone", sourceNetSales: "Source net sales", currency: "Currency", fullPrice: "Full price", paidAmount: "Payment", bonusRule: "Bonus rule", bonusAmount: "Bonus amount" }[key] || key, `${number(value)} rows`]))}</details></div>
       <div class="history-selection"><strong id="history-selected-count">0 rows selected</strong><button class="btn" id="history-select-page" data-history-busy>Select this page</button><button class="btn" id="history-clear-selection" data-history-busy>Clear selection</button><button class="btn" id="history-choose-client" data-history-busy>Choose client</button><button class="btn" id="history-clear-choices" data-history-busy>Clear draft matches</button><p id="history-selected-dates">Select rows only to save client matches. The import review covers the entire report.</p></div>
-      <div class="history-full-report"><div><h3>Import the whole report</h3><p class="hint">Review all ${number(draft.total)} rows, across every page, then confirm once. No file splitting or repeated confirmations.</p>${unlinkedChoice("history-allow-unlinked", allowUnlinkedClients)}</div><button class="btn primary" id="history-review-import" data-history-busy>Review full report</button></div>
+      <div class="history-full-report"><div><h3>Import the whole report</h3><p class="hint">Review all ${number(draft.total)} rows, across every page, then confirm once. No file splitting or repeated confirmations.</p>${unlinkedChoice("history-allow-unlinked", allowUnlinkedClients)}</div><button class="btn primary" id="history-review-import" data-history-busy>Review full report</button>${canReviewFinalFresha(draft) ? '<button class="btn" id="history-review-final-fresha" data-history-busy>Review as final Fresha export</button>' : ""}</div>
       <div id="history-choice-panel" hidden></div><div id="history-import-review" hidden></div><div id="history-rows">${rows.map((entry) => `<article class="history-record" data-history-row="${entry.row}"><div class="history-record-head"><label class="history-row-check"><input type="checkbox" data-history-select="${entry.row}" aria-label="Select history row ${entry.row}: ${safe(entry.record.sourceClientLabel || "Unknown client")}" ${selected.has(entry.row) ? "checked" : ""} data-history-busy></label><div class="history-record-title"><strong>${safe(entry.record.sourceClientLabel || "Client unknown")}</strong><small>Row ${entry.row} · ${safe(entry.record.scheduledLocalDate || "Date unknown")} · ${safe(historyTime(entry.record.startMinute, entry.record.durationMinutes))}</small>${entry.draftChoice ? `<small>Draft match: ${safe(entry.draftChoice.name)}${entry.draftChoice.stale ? " · review changed profile" : ""}</small>` : ""}</div><div class="history-record-treatment"><strong>${safe(entry.record.sourceServiceLabel || "Treatment unknown")}</strong><small>${safe(entry.record.sourceTherapistLabel || "Therapist unknown")}</small><small class="history-original-status">Original status: ${safe(entry.record.sourceStatus ?? "Unknown")}</small></div><span class="history-result" data-result="${safe(entry.disposition)}">${historyDispositionLabel(entry.disposition)}</span><button class="btn history-record-action" data-history-details="${entry.row}" aria-expanded="false" aria-controls="history-row-detail-${entry.row}">Details</button></div>${detailHTML(entry)}</article>`).join("") || `<p class="history-empty">No source rows on this page.</p>`}</div>
       <div class="history-pagination"><button class="btn" id="history-prev" data-history-busy data-unavailable="${page === 0}" ${page === 0 ? "disabled" : ""}>Previous</button><span>Page ${page + 1} of ${pages} · ${number(rows.length)} rows</span><button class="btn" id="history-next" data-history-busy data-unavailable="${page + 1 >= pages}" ${page + 1 >= pages ? "disabled" : ""}>Next</button></div><p class="history-readiness">Draft matches stay in this preview. Review full report checks every row before a single import confirmation.</p></section>`;
     $("history-new-file").onclick = reset;
@@ -803,7 +827,9 @@ export function renderHistoryPreview({
     $("history-clear-choices").onclick = () => {
       if (selected.size) saveChoices(null);
     };
-    $("history-review-import").onclick = reviewImport;
+    $("history-review-import").onclick = () => reviewImport();
+    if ($("history-review-final-fresha"))
+      $("history-review-final-fresha").onclick = () => reviewImport(true);
     $("history-allow-unlinked").onchange = (event) => {
       allowUnlinkedClients = event.target.checked;
       clearImportReview();
@@ -1064,7 +1090,7 @@ export function renderHistoryPreview({
       const result = await api(JOBS);
       if (!live(version)) return;
       $("history-jobs").innerHTML =
-        `<h3>Saved imports</h3><p class="hint">Resume a report after closing this page. Processing continues while this page is open.</p>${result.jobs?.length ? result.jobs.map((item) => `<div class="history-saved-job"><div><strong>${safe(item.source || "Report")} · ${number(item.total)} rows</strong><p class="hint">${safe(jobLabel(item))} · ${number(item.created)} imported${item.createdAt ? ` · ${safe(expiry(item.createdAt))}` : ""}</p></div><button class="btn" data-history-job-open="${safe(item.id)}" data-history-busy>${["reviewing", "importing"].includes(item.phase) ? "Resume" : "Open"}</button></div>`).join("") : `<p class="hint">No saved imports yet.</p>`}`;
+        `<h3>Saved imports</h3><p class="hint">Resume a report after closing this page. Processing continues while this page is open.</p>${result.jobs?.length ? result.jobs.map((item) => `<div class="history-saved-job"><div><strong>${safe(item.source || "Report")} · ${number(item.total)} rows${item.refreshExisting ? " · Final Fresha export" : ""}</strong><p class="hint">${safe(jobLabel(item))} · ${number(item.created)} imported${item.refreshExisting ? ` · ${number(item.updated)} updated` : ""}${item.createdAt ? ` · ${safe(expiry(item.createdAt))}` : ""}</p></div><button class="btn" data-history-job-open="${safe(item.id)}" data-history-busy>${["reviewing", "importing"].includes(item.phase) ? "Resume" : "Open"}</button></div>`).join("") : `<p class="hint">No saved imports yet.</p>`}`;
       $("history-jobs")
         .querySelectorAll("[data-history-job-open]")
         .forEach((button) => {
@@ -1155,7 +1181,7 @@ export function renderHistoryPreview({
       );
     }
   }
-  async function reviewImport() {
+  async function reviewImport(refreshExisting = false) {
     if (busy || importPending || !draft) return;
     const version = generation;
     $("history-import-result").innerHTML = "";
@@ -1163,6 +1189,7 @@ export function renderHistoryPreview({
       previewId: draft.id,
       version: draft.version,
       ...(allowUnlinkedClients ? { allowUnlinkedClients: true } : {}),
+      ...(refreshExisting ? { refreshExisting: true } : {}),
     };
     const signature = JSON.stringify(input);
     if (importReviewRequest?.signature !== signature)
@@ -1180,7 +1207,10 @@ export function renderHistoryPreview({
       });
       assertCurrent(version);
       acceptJob(result);
-      if (job.previewId !== draft.id)
+      if (
+        job.previewId !== draft.id ||
+        (job.refreshExisting === true) !== refreshExisting
+      )
         throw new Error(
           "This review does not match the report. Refresh and try again.",
         );
@@ -1190,12 +1220,18 @@ export function renderHistoryPreview({
       jobFilter = "all";
       hidePreviewForJob();
       await driveJob(version);
+      if (refreshExisting && live(version)) $("history-job-heading")?.focus();
     } catch (error) {
       if (!live(version)) return;
       if ([409, 410].includes(error.status)) {
         importReviewRequest = null;
         showError(error, () => loadPage(page), "Refresh review");
-      } else showError(error, reviewImport, "Retry full report review");
+      } else
+        showError(
+          error,
+          () => reviewImport(refreshExisting),
+          "Retry full report review",
+        );
     } finally {
       if (live(version)) setBusy(false);
     }
@@ -1348,7 +1384,7 @@ export function renderHistoryPreview({
     }
     if (finished && live(version)) await openRecent(previewId);
   }
-  async function reviewWithoutClientLinks() {
+  async function reviewSavedImport(allowUnlinked, refreshExisting) {
     if (
       busy ||
       !job ||
@@ -1369,19 +1405,30 @@ export function renderHistoryPreview({
         throw new Error(
           "Finish preparing the saved preview before reviewing the import.",
         );
+      if (refreshExisting && !canReviewFinalFresha(metadata)) {
+        showError(
+          new Error(
+            "Choose a Fresha appointment report with the Fresha column and format presets.",
+          ),
+        );
+        return;
+      }
       await jobMutation("cancel", {}, version);
       assertCurrent(version);
       draft = metadata;
       config = metadata.config;
-      allowUnlinkedClients = true;
+      allowUnlinkedClients = allowUnlinked;
       importReviewRequest = null;
       prepared = true;
     } catch (error) {
-      if (live(version)) jobError(error, reviewWithoutClientLinks);
+      if (live(version))
+        jobError(error, () =>
+          reviewSavedImport(allowUnlinked, refreshExisting),
+        );
     } finally {
       if (live(version)) setBusy(false);
     }
-    if (prepared && live(version)) await reviewImport();
+    if (prepared && live(version)) await reviewImport(refreshExisting);
   }
   async function showJobPage(next, filter = jobFilter) {
     if (
@@ -1418,7 +1465,22 @@ export function renderHistoryPreview({
   function renderJobRows() {
     const rows = jobData?.rows || [];
     const pages = Math.max(1, jobData?.totalPages ?? Math.ceil(job.total / 50));
-    return `<label class="history-job-filter"><span>Show report rows</span><select id="history-job-filter" data-history-busy><option value="all" ${jobFilter === "all" ? "selected" : ""}>All rows</option><option value="blocked" ${jobFilter === "blocked" ? "selected" : ""}>Needs attention</option></select></label>${jobFilter === "blocked" ? `<p class="hint">${number(jobData?.filteredTotal)} rows need attention. Counts above still cover the whole report.</p>` : ""}<div id="history-import-rows" class="history-import-rows">${rows.map((item) => `<article class="history-import-row" data-history-import-row="${item.row}"><div><strong>Row ${number(item.row)} · ${safe(item.client?.name || item.sourceClientLabel || "No saved client match")}</strong>${!item.client && job.allowUnlinkedClients && item.disposition !== "blocked" ? "<small>Without a client link</small>" : ""}<span class="history-result" data-result="${item.disposition === "blocked" ? "conflict" : item.disposition === "duplicate" ? "duplicate" : "ready"}">${safe(item.result?.disposition === "imported" ? "Imported" : item.result?.disposition === "duplicate" ? "Skipped duplicate" : { import: "New record", duplicate: "Duplicate — will skip", blocked: "Blocked" }[item.disposition] || item.disposition || "Review")}</span></div><p>${safe(item.date || "Date unknown")} · ${safe(historyTime(item.start, item.duration))} · ${safe(item.serviceName || "Treatment unknown")}</p><p class="hint">Original status: <strong>${safe(item.sourceStatus ?? "Unknown")}</strong> · ${safe(item.therapistName || "Therapist unknown")}</p>${item.issues?.length ? `<ul class="history-issues">${item.issues.map((issue) => `<li>${safe(issue.message)}</li>`).join("")}</ul>` : ""}${item.nativeOverlapIds?.length ? `<p class="hint">Overlaps an existing booking. Review before importing.</p>` : ""}</article>`).join("") || `<p class="history-empty">${jobFilter === "blocked" ? "No rows need attention." : "No reviewed rows on this page yet."}</p>`}</div>${rows.length || pages > 1 ? `<div class="history-pagination"><button class="btn" id="history-job-prev" data-history-busy data-unavailable="${jobPage <= 0}" ${jobPage <= 0 ? "disabled" : ""}>Previous</button><form id="history-job-jump" class="history-page-jump"><label for="history-job-page">Page</label><input id="history-job-page" type="number" min="1" max="${pages}" step="1" value="${jobPage + 1}" required aria-label="Report page number" data-history-busy><span>of ${pages}</span><button class="btn" data-history-busy>Go</button></form><button class="btn" id="history-job-next" data-history-busy data-unavailable="${jobPage + 1 >= pages}" ${jobPage + 1 >= pages ? "disabled" : ""}>Next</button></div>` : ""}`;
+    const rowLabel = (item) =>
+      ({
+        imported: "Imported",
+        updated: "Updated archived record",
+        duplicate: "Skipped duplicate",
+      })[item.result?.disposition] ||
+      (item.refreshExisting
+        ? "Will update archived record"
+        : {
+            import: "New record",
+            duplicate: "Duplicate — will skip",
+            blocked: "Blocked",
+          }[item.disposition] ||
+          item.disposition ||
+          "Review");
+    return `<label class="history-job-filter"><span>Show report rows</span><select id="history-job-filter" data-history-busy><option value="all" ${jobFilter === "all" ? "selected" : ""}>All rows</option><option value="blocked" ${jobFilter === "blocked" ? "selected" : ""}>Needs attention</option></select></label>${jobFilter === "blocked" ? `<p class="hint">${number(jobData?.filteredTotal)} rows need attention. Counts above still cover the whole report.</p>` : ""}<div id="history-import-rows" class="history-import-rows">${rows.map((item) => `<article class="history-import-row" data-history-import-row="${item.row}"><div><strong>Row ${number(item.row)} · ${safe(item.client?.name || item.sourceClientLabel || "No saved client match")}</strong>${item.clientLinkState === "linked" && item.refreshExisting ? "<small>Keeps existing client link</small>" : job.allowUnlinkedClients && item.disposition !== "blocked" && (item.clientLinkState === "unlinked" || (!item.refreshExisting && !item.client && !item.clientLinkState)) ? "<small>Without a client link</small>" : ""}<span class="history-result" data-result="${item.disposition === "blocked" ? "conflict" : item.disposition === "duplicate" ? "duplicate" : "ready"}">${safe(rowLabel(item))}</span></div><p>${safe(item.date || "Date unknown")} · ${safe(historyTime(item.start, item.duration))} · ${safe(item.serviceName || "Treatment unknown")}</p><p class="hint">Original status: <strong>${safe(item.sourceStatus ?? "Unknown")}</strong> · ${safe(item.therapistName || "Therapist unknown")}</p>${item.issues?.length ? `<ul class="history-issues">${item.issues.map((issue) => `<li>${safe(issue.message)}</li>`).join("")}</ul>` : ""}${item.nativeOverlapIds?.length ? `<p class="hint">Overlaps an existing booking. Review before importing.</p>` : ""}</article>`).join("") || `<p class="history-empty">${jobFilter === "blocked" ? "No rows need attention." : "No reviewed rows on this page yet."}</p>`}</div>${rows.length || pages > 1 ? `<div class="history-pagination"><button class="btn" id="history-job-prev" data-history-busy data-unavailable="${jobPage <= 0}" ${jobPage <= 0 ? "disabled" : ""}>Previous</button><form id="history-job-jump" class="history-page-jump"><label for="history-job-page">Page</label><input id="history-job-page" type="number" min="1" max="${pages}" step="1" value="${jobPage + 1}" required aria-label="Report page number" data-history-busy><span>of ${pages}</span><button class="btn" data-history-busy>Go</button></form><button class="btn" id="history-job-next" data-history-busy data-unavailable="${jobPage + 1 >= pages}" ${jobPage + 1 >= pages ? "disabled" : ""}>Next</button></div>` : ""}`;
   }
   function renderJob() {
     const focused = root.contains(document.activeElement)
@@ -1429,8 +1491,28 @@ export function renderHistoryPreview({
     const active = !job.requiresNewReview && (preparing || importing);
     const counts = job.counts || {};
     const progress = preparing ? job.reviewed : job.processed;
+    const ready = job.phase === "ready" && !job.requiresNewReview;
+    const canSwitchToFinal =
+      ready &&
+      !job.refreshExisting &&
+      counts.conflicts > 0 &&
+      isFresha(job.source);
+    const appliedUpdates = job.refreshExisting
+      ? ` · ${number(job.updated)} updated`
+      : "";
+    const acknowledge = job.refreshExisting
+      ? "Use this file as the final Fresha export. Update matching archived appointments, keep their existing client links, and import new records."
+      : "I have reviewed the whole report and saved client matches. Import the new records, skip exact duplicates and leave unknown values unknown.";
+    const readyDescription = job.canConfirm
+      ? job.refreshExisting
+        ? "Changes apply only to imported history. Exact duplicates are skipped and unknown source values stay unknown."
+        : "Confirm once to import all new records with their original statuses. Exact duplicates will be skipped. Live bookings, Rei revenue and bonuses are unchanged. Imported records appear separately in reports. Unknown completion, timezone, currency and requested status stay unknown."
+      : "Nothing can be imported until every blocked row is resolved. Resolve source conflicts or invalid rows before importing. For missing client matches, choose clients or review without client links.";
     const groups = [
       ["importable", "New records"],
+      ...(job.refreshExisting
+        ? [["updated", "Archived records to update"]]
+        : []),
       ["duplicates", "Duplicates to skip"],
       ["linked", "New records with client links"],
       ["unlinked", "New records without client links"],
@@ -1442,13 +1524,14 @@ export function renderHistoryPreview({
     const stopped =
       job.requiresNewReview || ["paused", "cancelled"].includes(job.phase);
     $("history-work").innerHTML =
-      `<section class="history-card history-job" id="history-import-review" data-job-phase="${safe(job.phase)}" data-job-id="${safe(job.id)}"><h2>${safe(jobLabel(job))}</h2><p class="hint">${number(job.total)} rows · the whole report</p>
-      ${active ? `<progress id="history-job-progress" class="history-progress" max="${Number(job.total) || 1}" value="${Number(progress) || 0}"></progress><p id="history-job-progress-text" class="history-progress-text" role="status">${preparing ? `${number(job.reviewed)} of ${number(job.total)} reviewed` : `${number(job.processed)} of ${number(job.total)} processed · ${number(job.created)} imported · ${number(job.duplicates)} skipped`}</p><p class="hint">${jobRunning ? "Working through the report automatically. You can pause or close this page and resume from Saved imports." : "Progress is saved. Resume to continue from the next unfinished step."}</p><div class="history-actions">${jobRunning ? `<button class="btn" id="history-job-pause">Pause</button>` : `<button class="btn primary" id="history-job-resume" data-history-busy data-history-import-retry>Resume</button>`}</div>` : ""}
+      `<section class="history-card history-job" id="history-import-review" data-job-phase="${safe(job.phase)}" data-job-id="${safe(job.id)}"><h2 id="history-job-heading" tabindex="-1">${safe(jobLabel(job))}</h2><p class="hint">${number(job.total)} rows · ${job.refreshExisting ? "Final Fresha export" : "the whole report"}</p>
+      ${active ? `<progress id="history-job-progress" class="history-progress" max="${Number(job.total) || 1}" value="${Number(progress) || 0}"></progress><p id="history-job-progress-text" class="history-progress-text" role="status">${preparing ? `${number(job.reviewed)} of ${number(job.total)} reviewed` : `${number(job.processed)} of ${number(job.total)} processed · ${number(job.created)} imported${appliedUpdates} · ${number(job.duplicates)} skipped`}</p><p class="hint">${jobRunning ? "Working through the report automatically. You can pause or close this page and resume from Saved imports." : "Progress is saved. Resume to continue from the next unfinished step."}</p><div class="history-actions">${jobRunning ? `<button class="btn" id="history-job-pause">Pause</button>` : `<button class="btn primary" id="history-job-resume" data-history-busy data-history-import-retry>Resume</button>`}</div>` : ""}
       ${job.reason ? `<p class="history-job-reason" role="status">${safe(job.reason)}</p>` : ""}
-      ${stopped ? `<p class="history-format-note">${number(job.created)} already imported; saved records remain in imported history. ${job.requiresNewReview ? "Review the report again after correcting the changed data. Already imported rows will be skipped." : "This job has stopped. Start a new review to import remaining records; already imported rows will be skipped."}</p>` : ""}
+      ${stopped ? `<p class="history-format-note">${number(job.created)} already imported${job.refreshExisting ? ` · ${number(job.updated)} already updated` : ""}; saved records remain in imported history. ${job.requiresNewReview ? "Review the report again after correcting the changed data. Already imported rows will be skipped." : "This job has stopped. Start a new review to import remaining records; already imported rows will be skipped."}</p>` : ""}
       ${!preparing ? `<div id="history-import-counts" class="history-counts">${groups.map(([key, label]) => `<div class="history-count"><strong>${number(counts[key])}</strong><span>${label}</span></div>`).join("")}</div><section id="history-import-status-counts"><h3>${job.reviewed === job.total ? "Original statuses across the whole report" : "Original statuses in reviewed rows"}</h3>${job.reviewed < job.total ? `<p class="hint">${number(job.reviewed)} of ${number(job.total)} rows reviewed. Counts cover these reviewed rows only.</p>` : ""}${statusCountsHTML(job.statusCounts)}</section>` : ""}
-      ${job.phase === "ready" && !job.requiresNewReview && !job.allowUnlinkedClients && counts.unmatched > 0 ? `<section class="history-unlinked-review"><h3>Continue without matching every client</h3>${unlinkedChoice("history-job-allow-unlinked")}<button class="btn" id="history-review-unlinked" data-history-busy data-history-import-retry data-unavailable="true" disabled>Review without client links</button><p class="hint">Uses this saved report. No need to upload the CSV again. Other conflicts still need to be resolved.</p></section>` : ""}
-      ${job.phase === "ready" && !job.requiresNewReview ? `<p class="history-format-note">${job.canConfirm ? "Confirm once to import all new records with their original statuses. Exact duplicates will be skipped. Live bookings, Rei revenue and bonuses are unchanged. Imported records appear separately in reports. Unknown completion, timezone, currency and requested status stay unknown." : "Nothing can be imported until every blocked row is resolved. Resolve source conflicts or invalid rows before importing. For missing client matches, choose clients or review without client links."}</p>${job.warnings?.length ? `<ul class="history-import-warnings">${job.warnings.map((message) => `<li>${safe(message)}</li>`).join("")}</ul>` : ""}${job.canConfirm ? `<label class="history-import-ack"><input id="history-import-ack" type="checkbox" data-history-busy><span>I have reviewed the whole report and saved client matches. Import the new records, skip exact duplicates and leave unknown values unknown.</span></label>${counts.unlinked > 0 ? `<label class="history-import-ack"><input id="history-unlinked-ack" type="checkbox" data-history-busy><span>Import ${number(counts.unlinked)} records without client links. Keep their source client names for later review; do not create or guess client profiles.</span></label>` : ""}` : ""}<div class="history-actions"><button class="btn primary" id="history-confirm-import" data-history-busy data-history-import-retry data-unavailable="true" disabled>Confirm full report import</button><button class="btn" id="history-job-back-matches" data-history-busy>Back to client matches</button></div><p class="history-readiness">Nothing is imported before confirmation. This review expires ${safe(expiry(job.expiresAt))}.</p>` : ""}
+      ${canSwitchToFinal ? `<section class="history-full-report"><div><h3>Final Fresha export</h3><p class="hint">Use this saved file to review updates to matching archived appointments. This review keeps their existing client links.</p></div><button class="btn primary" id="history-review-final-fresha" data-history-busy data-history-import-retry>Review as final Fresha export</button></section>` : ""}
+      ${ready && !job.allowUnlinkedClients && counts.unmatched > 0 ? `<section class="history-unlinked-review"><h3>Continue without matching every client</h3>${unlinkedChoice("history-job-allow-unlinked")}<button class="btn" id="history-review-unlinked" data-history-busy data-history-import-retry data-unavailable="true" disabled>Review without client links</button><p class="hint">Uses this saved report. No need to upload the CSV again. Other conflicts still need to be resolved.</p></section>` : ""}
+      ${ready ? `<p class="history-format-note">${readyDescription}</p>${job.warnings?.length ? `<ul class="history-import-warnings">${job.warnings.map((message) => `<li>${safe(message)}</li>`).join("")}</ul>` : ""}${job.canConfirm ? `<label class="history-import-ack"><input id="history-import-ack" type="checkbox" data-history-busy><span>${acknowledge}</span></label>${counts.unlinked > 0 ? `<label class="history-import-ack"><input id="history-unlinked-ack" type="checkbox" data-history-busy><span>Import ${number(counts.unlinked)} records without client links. Keep their source client names for later review; do not create or guess client profiles.</span></label>` : ""}` : ""}<div class="history-actions"><button class="btn primary" id="history-confirm-import" data-history-busy data-history-import-retry data-unavailable="true" disabled>${job.refreshExisting ? "Confirm final Fresha import" : "Confirm full report import"}</button><button class="btn" id="history-job-back-matches" data-history-busy>Back to client matches</button></div><p class="history-readiness">Nothing is imported before confirmation. This review expires ${safe(expiry(job.expiresAt))}.</p>` : ""}
       ${stopped ? `<div class="history-actions"><button class="btn" id="history-job-back-matches" data-history-busy>Back to client matches</button><button class="btn" id="history-job-new-file" data-history-busy>Choose another file</button></div>` : ""}
       ${!jobRunning ? renderJobRows() : ""}
       ${["reviewing", "ready", "importing"].includes(job.phase) ? `<details class="history-job-stop"><summary>Stop this job</summary><p class="hint">Stopping keeps records already imported. Use Pause to resume this same job later.</p><button class="btn" id="history-job-cancel" data-history-busy>Stop this job</button></details>` : ""}
@@ -1465,6 +1548,9 @@ export function renderHistoryPreview({
     if ($("history-job-new-file")) $("history-job-new-file").onclick = reset;
     if ($("history-job-back-matches"))
       $("history-job-back-matches").onclick = backToMatches;
+    if ($("history-review-final-fresha"))
+      $("history-review-final-fresha").onclick = () =>
+        reviewSavedImport(job.allowUnlinkedClients, true);
     if ($("history-job-allow-unlinked"))
       $("history-job-allow-unlinked").onchange = () => {
         const enabled = $("history-job-allow-unlinked").checked;
@@ -1472,7 +1558,8 @@ export function renderHistoryPreview({
         $("history-review-unlinked").disabled = busy || !enabled;
       };
     if ($("history-review-unlinked"))
-      $("history-review-unlinked").onclick = reviewWithoutClientLinks;
+      $("history-review-unlinked").onclick = () =>
+        reviewSavedImport(true, job.refreshExisting === true);
     const updateImportAcknowledgement = () => {
       const allowed =
         job.canConfirm &&
@@ -1520,7 +1607,7 @@ export function renderHistoryPreview({
       ).values(),
     ];
     $("history-import-result").innerHTML =
-      `<section id="history-import-receipt" class="history-card history-import-receipt" role="status"><h2>Import completed</h2><p><strong>${number(job.created)} imported</strong> · ${number(job.duplicates)} duplicates skipped.</p><p id="history-receipt-client-counts">${number(job.counts?.linked)} new records with client links · ${number(job.counts?.unlinked)} without client links.</p><p class="hint">The whole report has been processed. Imported history is saved permanently. Reopening this job does not add records twice.</p><p class="history-receipt-id">Receipt: <strong>${safe(job.id)}</strong></p><h3>Original statuses across the whole report</h3>${statusCountsHTML(job.statusCounts)}<div class="history-actions">${openSetup ? '<button class="btn primary" id="history-receipt-setup" data-history-busy>Set up team &amp; treatments</button>' : ""}${openLinks && job.counts?.unlinked > 0 ? '<button class="btn" id="history-receipt-links" data-history-busy>Link imported clients</button>' : ""}${clients.map((client) => `<button class="btn" data-history-receipt-client="${safe(client.id)}" data-history-busy>Open ${safe(client.name)}</button>`).join("")}<button class="btn" id="history-dismiss-receipt" data-history-busy>Close receipt</button></div></section>`;
+      `<section id="history-import-receipt" class="history-card history-import-receipt" role="status"><h2>Import completed</h2><p><strong>${number(job.created)} imported</strong>${job.refreshExisting ? ` · <strong>${number(job.updated)} updated</strong>` : ""} · ${number(job.duplicates)} duplicates skipped.</p><p id="history-receipt-client-counts">${number(job.counts?.linked)} new records with client links · ${number(job.counts?.unlinked)} without client links.</p><p class="hint">The whole report has been processed. Imported history is saved permanently. Reopening this job does not add records twice.</p><p class="history-receipt-id">Receipt: <strong>${safe(job.id)}</strong></p><h3>Original statuses across the whole report</h3>${statusCountsHTML(job.statusCounts)}<div class="history-actions">${openSetup ? '<button class="btn primary" id="history-receipt-setup" data-history-busy>Set up team &amp; treatments</button>' : ""}${openLinks && job.counts?.unlinked > 0 ? '<button class="btn" id="history-receipt-links" data-history-busy>Link imported clients</button>' : ""}${clients.map((client) => `<button class="btn" data-history-receipt-client="${safe(client.id)}" data-history-busy>Open ${safe(client.name)}</button>`).join("")}<button class="btn" id="history-dismiss-receipt" data-history-busy>Close receipt</button></div></section>`;
     $("history-import-result")
       .querySelectorAll("[data-history-receipt-client]")
       .forEach((button) => {

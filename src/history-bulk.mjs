@@ -33,11 +33,12 @@ const nativeClock = "(SELECT revision FROM history_native_state WHERE id=1)";
 const clocksMatch = `client_revision=${clientClock} AND archive_revision=${archiveClock} AND native_revision=${nativeClock}`;
 const previewMatch = `EXISTS(SELECT 1 FROM history_previews p WHERE p.id=history_import_jobs.preview_id AND p.version=history_import_jobs.preview_version AND p.owner_id=history_import_jobs.owner_id AND p.phase='ready' AND p.expires_at>?)`;
 const jobSelect =
-  "SELECT j.*,COALESCE(p.allow_unlinked_clients,0) AS allow_unlinked_clients FROM history_import_jobs j LEFT JOIN history_import_job_policies p ON p.job_id=j.id";
+  "SELECT j.*,COALESCE(p.allow_unlinked_clients,0) AS allow_unlinked_clients,(f.job_id IS NOT NULL) AS refresh_existing,COALESCE(f.updated_count,0) AS refresh_updated FROM history_import_jobs j LEFT JOIN history_import_job_policies p ON p.job_id=j.id LEFT JOIN history_import_job_refresh_policies f ON f.job_id=j.id";
 const guard = `EXISTS(SELECT 1 FROM history_import_jobs WHERE id=? AND mutation_token=?)`;
-const zeroCounts = () => ({
+const zeroCounts = (refreshExisting = false) => ({
   selected: 0,
   importable: 0,
+  ...(refreshExisting ? { updated: 0 } : {}),
   linked: 0,
   unlinked: 0,
   duplicates: 0,
@@ -48,7 +49,11 @@ const zeroCounts = () => ({
 });
 const savedCounts = (j) => {
   const counts = JSON.parse(j.counts_json);
-  return { ...zeroCounts(), linked: counts.importable ?? 0, ...counts };
+  return {
+    ...zeroCounts(j.refresh_existing === 1),
+    linked: counts.importable ?? 0,
+    ...counts,
+  };
 };
 function validate(body, allowed) {
   if (
@@ -88,12 +93,14 @@ async function project(db, j, lightweight = false) {
     previewVersion: j.preview_version,
     source: j.source,
     allowUnlinkedClients: j.allow_unlinked_clients === 1,
+    refreshExisting: j.refresh_existing === 1,
     phase: j.phase,
     version: j.version,
     total: j.total,
     reviewed: j.reviewed,
     processed: j.processed,
     created: j.created,
+    updated: j.refresh_updated,
     duplicates: j.duplicates,
     counts: savedCounts(j),
     ...(lightweight ? {} : { statusCounts: statuses }),
@@ -113,7 +120,9 @@ async function project(db, j, lightweight = false) {
       : j.reason,
     requiresNewReview: j.phase === "paused" || expired,
     warnings: [
-      "Original source statuses and unknown facts are retained as historical evidence. No live booking, payment or bonus is created. Unverified source references are conservatively reserved as single appointments; later different evidence or reference modes will conflict.",
+      j.refresh_existing === 1
+        ? "Updated Fresha appointments keep their original archived evidence and client links. The new evidence is saved as a revision. No live booking, payment or bonus is created."
+        : "Original source statuses and unknown facts are retained as historical evidence. No live booking, payment or bonus is created. Unverified source references are conservatively reserved as single appointments; later different evidence or reference modes will conflict.",
     ],
   };
 }
@@ -121,6 +130,15 @@ async function output(db, user, id, extra = {}, status = 200) {
   return json(
     { job: await project(db, await find(db, user, id)), ...extra },
     status,
+  );
+}
+function requestHash(j, body, op) {
+  return digest(
+    canonical({
+      op,
+      body,
+      ...(j.refresh_existing === 1 ? { refreshExisting: true } : {}),
+    }),
   );
 }
 async function replay(db, user, j, body, op) {
@@ -131,7 +149,7 @@ async function replay(db, user, j, body, op) {
     body.requestId,
   ).first();
   if (!r) return null;
-  if (r.body_hash !== digest(canonical({ op, body })))
+  if (r.body_hash !== requestHash(j, body, op))
     fail(
       409,
       "This job request ID was already used with different details. Nothing was repeated.",
@@ -143,7 +161,7 @@ function receipt(db, j, body, op, mutation) {
     db,
     `INSERT INTO history_import_job_requests(job_id,request_id,body_hash,result_version) SELECT id,?,?,version FROM history_import_jobs WHERE id=? AND mutation_token=?`,
     body.requestId,
-    digest(canonical({ op, body })),
+    requestHash(j, body, op),
     j.id,
     mutation,
   );
@@ -176,13 +194,51 @@ async function current(db, user, j, body) {
   ).first();
   return Boolean(valid);
 }
+function canRefreshPreview(preview) {
+  const source = preview.source.normalize("NFKC").trim().toLowerCase();
+  const config = JSON.parse(preview.config_json);
+  if (source !== "fresha" || config.referenceMode === "service-line")
+    return false;
+  const columns = {
+    appointmentRef: "Appt. ref.",
+    scheduledDate: "Scheduled date",
+    slot: "Appt. slot",
+    duration: "Duration (mins)",
+    status: "Status",
+  };
+  const headers = config.headers.map((header) => header.trim());
+  return (
+    Object.entries(columns).every(([field, header]) => {
+      const index = headers.indexOf(header);
+      return (
+        index >= 0 &&
+        index === headers.lastIndexOf(header) &&
+        config.mapping[field] === index
+      );
+    }) &&
+    config.format.dateTimeFormat === "fresha-en" &&
+    config.format.slotFormat === "HH:mm:ss-HH:mm:ss" &&
+    config.format.durationFormat === "hours-minutes"
+  );
+}
 async function start(db, user, body) {
-  validate(body, ["previewId", "version", "requestId", "allowUnlinkedClients"]);
+  validate(body, [
+    "previewId",
+    "version",
+    "requestId",
+    "allowUnlinkedClients",
+    "refreshExisting",
+  ]);
   if (
     body.allowUnlinkedClients !== undefined &&
     typeof body.allowUnlinkedClients !== "boolean"
   )
     fail(400, "Choose whether to allow history without client profile links.");
+  if (
+    body.refreshExisting !== undefined &&
+    typeof body.refreshExisting !== "boolean"
+  )
+    fail(400, "Choose whether to update existing Fresha appointments.");
   if (
     typeof body.previewId !== "string" ||
     !/^[a-f0-9-]{36}$/.test(body.previewId)
@@ -216,6 +272,12 @@ async function start(db, user, body) {
       409,
       "The source preview expired or changed. Reopen a current ready preview.",
     );
+  const refreshExisting = body.refreshExisting === true;
+  if (refreshExisting && !canRefreshPreview(p))
+    fail(
+      400,
+      "Use the Fresha appointment column preset to update existing history.",
+    );
   const id = randomUUID(),
     now = Date.now();
   await db.batch([
@@ -230,7 +292,7 @@ async function start(db, user, body) {
       p.version,
       p.source,
       p.total,
-      JSON.stringify(zeroCounts()),
+      JSON.stringify(zeroCounts(refreshExisting)),
       token(),
       p.expires_at,
       now,
@@ -250,6 +312,17 @@ async function start(db, user, body) {
       user.id,
       inputHash,
     ),
+    ...(refreshExisting
+      ? [
+          stmt(
+            db,
+            "INSERT INTO history_import_job_refresh_policies(job_id) SELECT id FROM history_import_jobs WHERE id=? AND owner_id=? AND input_hash=?",
+            id,
+            user.id,
+            inputHash,
+          ),
+        ]
+      : []),
   ]);
   const saved = await stmt(
     db,
@@ -275,11 +348,12 @@ async function start(db, user, body) {
     saved.id === id ? 201 : 200,
   );
 }
-function rowCounts(rows) {
-  const c = zeroCounts();
+function rowCounts(rows, refreshExisting) {
+  const c = zeroCounts(refreshExisting);
   c.selected = rows.length;
   for (const r of rows) {
-    if (r.disposition === "import") {
+    if (r.disposition === "import" && r.refreshExisting) c.updated++;
+    else if (r.disposition === "import") {
       c.importable++;
       c[r.clientLinkState === "unlinked" ? "unlinked" : "linked"]++;
     } else if (r.disposition === "duplicate") c.duplicates++;
@@ -325,13 +399,20 @@ async function prepareStep(db, user, j, body) {
     );
   let result;
   try {
-    result = await historyArchiveReview(db, user, {
-      previewId: j.preview_id,
-      version: j.preview_version,
-      rows: selected,
-      requestId: `job_${j.id}_${j.version}`,
-      ...(j.allow_unlinked_clients === 1 ? { allowUnlinkedClients: true } : {}),
-    });
+    result = await historyArchiveReview(
+      db,
+      user,
+      {
+        previewId: j.preview_id,
+        version: j.preview_version,
+        rows: selected,
+        requestId: `job_${j.id}_${j.version}`,
+        ...(j.allow_unlinked_clients === 1
+          ? { allowUnlinkedClients: true }
+          : {}),
+      },
+      { refreshExisting: j.refresh_existing === 1 },
+    );
   } catch (e) {
     if ([404, 409, 410, 422].includes(e.status))
       return pause(db, user, j, e.message + " Prepare a new complete review.");
@@ -379,6 +460,8 @@ async function prepareStep(db, user, j, body) {
           e.disposition = r.disposition = "duplicate";
           e.id = prior.archive_id;
         }
+        delete e.previousEvidenceHash;
+        delete r.refreshExisting;
       } else
         seen.set(key, {
           evidence_hash: e.evidenceHash,
@@ -388,9 +471,9 @@ async function prepareStep(db, user, j, body) {
     }
   }
   const oldCounts = savedCounts(j),
-    added = rowCounts(review.rows),
+    added = rowCounts(review.rows, j.refresh_existing === 1),
     counts = Object.fromEntries(
-      Object.keys(zeroCounts()).map((k) => [k, (oldCounts[k] ?? 0) + added[k]]),
+      Object.keys(added).map((k) => [k, oldCounts[k] + added[k]]),
     );
   const statuses = new Map(
     (
@@ -541,6 +624,7 @@ async function confirmJob(db, user, j, body) {
         counts: JSON.parse(j.counts_json),
         allowUnlinkedClients: j.allow_unlinked_clients === 1,
         acknowledgeUnlinkedClients: body.acknowledgeUnlinkedClients === true,
+        ...(j.refresh_existing === 1 ? { refreshExisting: true } : {}),
       }),
       new Date(now).toISOString(),
       j.id,
@@ -563,8 +647,13 @@ async function importStep(db, user, j, body) {
   const plan = rows.map((r) => JSON.parse(r.plan_json)),
     packed = JSON.stringify(plan),
     numbers = JSON.stringify(rows.map((r) => r.row_num));
-  const created = plan.filter((r) => r.disposition === "import").length,
-    duplicates = plan.length - created;
+  const refreshExisting = j.refresh_existing === 1,
+    changes = plan.filter((r) => r.disposition === "import"),
+    updated = changes.filter((r) => r.previousEvidenceHash).length,
+    duplicates = plan.length - changes.length,
+    created = changes.length - updated;
+  if (updated && !refreshExisting)
+    fail(409, "The saved job is missing its Fresha update permission.");
   const importId = randomUUID(),
     mutation = randomUUID(),
     now = Date.now(),
@@ -573,17 +662,32 @@ async function importStep(db, user, j, body) {
     importId,
     jobId: j.id,
     created,
+    ...(refreshExisting ? { refreshExisting, updated } : {}),
     duplicates,
     rows: plan.map((e) => ({
       row: e.row,
       id: e.id,
-      disposition: e.disposition === "import" ? "imported" : "duplicate",
+      disposition:
+        e.disposition === "duplicate"
+          ? "duplicate"
+          : e.previousEvidenceHash
+            ? "updated"
+            : "imported",
     })),
   };
+  const revisionRows = `x.job_id=? AND x.row_num IN(SELECT value FROM json_each(?)) AND x.disposition='import' AND json_extract(x.plan_json,'$.previousEvidenceHash') IS NOT NULL`;
+  const revisionGuard = updated
+    ? `AND EXISTS(SELECT 1 FROM history_import_job_refresh_policies WHERE job_id=history_import_jobs.id)
+       AND NOT EXISTS(SELECT 1 FROM history_import_job_rows x WHERE ${revisionRows}
+         AND NOT EXISTS(SELECT 1 FROM history_archive_effective a WHERE a.id=x.archive_id
+           AND a.source=json_extract(x.plan_json,'$.source') AND a.ref_hash=x.ref_hash
+           AND a.line_key=x.line_key AND a.client_id IS x.client_id
+           AND a.evidence_hash=json_extract(x.plan_json,'$.previousEvidenceHash')))`
+    : "";
   await db.batch([
     stmt(
       db,
-      `UPDATE history_import_jobs SET processed=processed+?,created=created+?,duplicates=duplicates+?,phase=CASE WHEN processed+?=total THEN 'completed' ELSE 'importing' END,version=version+1,updated_at=?,mutation_token=? WHERE id=? AND owner_id=? AND version=? AND phase='importing' AND ${clocksMatch} AND NOT EXISTS(SELECT 1 FROM history_import_job_rows x LEFT JOIN clients c ON c.id=x.client_id WHERE x.job_id=? AND x.row_num IN(SELECT value FROM json_each(?)) AND x.client_id IS NOT NULL AND (c.id IS NULL OR c.version!=x.client_version)) AND NOT EXISTS(SELECT 1 FROM history_import_job_rows x JOIN appointments a ON a.client_id=x.client_id AND a.date=json_extract(x.record_json,'$.scheduledLocalDate') AND a.start_minute<json_extract(x.record_json,'$.startMinute')+json_extract(x.record_json,'$.durationMinutes') AND json_extract(x.record_json,'$.startMinute')<a.start_minute+a.duration WHERE x.job_id=? AND x.row_num IN(SELECT value FROM json_each(?)))`,
+      `UPDATE history_import_jobs SET processed=processed+?,created=created+?,duplicates=duplicates+?,phase=CASE WHEN processed+?=total THEN 'completed' ELSE 'importing' END,version=version+1,updated_at=?,mutation_token=? WHERE id=? AND owner_id=? AND version=? AND phase='importing' AND ${clocksMatch} AND NOT EXISTS(SELECT 1 FROM history_import_job_rows x LEFT JOIN clients c ON c.id=x.client_id WHERE x.job_id=? AND x.row_num IN(SELECT value FROM json_each(?)) AND x.client_id IS NOT NULL AND (c.id IS NULL OR c.version!=x.client_version)) AND NOT EXISTS(SELECT 1 FROM history_import_job_rows x JOIN appointments a ON a.client_id=x.client_id AND a.date=json_extract(x.record_json,'$.scheduledLocalDate') AND a.start_minute<json_extract(x.record_json,'$.startMinute')+json_extract(x.record_json,'$.durationMinutes') AND json_extract(x.record_json,'$.startMinute')<a.start_minute+a.duration WHERE x.job_id=? AND x.row_num IN(SELECT value FROM json_each(?))) ${revisionGuard}`,
       plan.length,
       created,
       duplicates,
@@ -597,6 +701,7 @@ async function importStep(db, user, j, body) {
       numbers,
       j.id,
       numbers,
+      ...(updated ? [j.id, numbers] : []),
     ),
     stmt(
       db,
@@ -604,7 +709,14 @@ async function importStep(db, user, j, body) {
       importId,
       user.id,
       `job_${j.id}_${j.version}`,
-      digest(canonical({ jobId: j.id, version: j.version, rows: plan })),
+      digest(
+        canonical({
+          jobId: j.id,
+          version: j.version,
+          rows: plan,
+          ...(refreshExisting ? { refreshExisting } : {}),
+        }),
+      ),
       mutation,
       plan[0].source,
       j.preview_id,
@@ -616,14 +728,14 @@ async function importStep(db, user, j, body) {
     ),
     stmt(
       db,
-      `INSERT OR IGNORE INTO history_archive_refs(source,ref_hash,reference,mode) SELECT json_extract(value,'$.source'),json_extract(value,'$.refHash'),json_extract(value,'$.ref'),json_extract(value,'$.mode') FROM json_each(?) WHERE json_extract(value,'$.disposition')='import' AND ${guard}`,
+      `INSERT OR IGNORE INTO history_archive_refs(source,ref_hash,reference,mode) SELECT json_extract(value,'$.source'),json_extract(value,'$.refHash'),json_extract(value,'$.ref'),json_extract(value,'$.mode') FROM json_each(?) WHERE json_extract(value,'$.disposition')='import' AND json_extract(value,'$.previousEvidenceHash') IS NULL AND ${guard}`,
       packed,
       j.id,
       mutation,
     ),
     stmt(
       db,
-      `INSERT INTO history_archive(id,import_id,source,ref_hash,line_key,client_id,evidence_hash,source_status,completion_state,date,start_minute,duration,record_json,imported_at) SELECT x.archive_id,?,json_extract(x.plan_json,'$.source'),x.ref_hash,x.line_key,x.client_id,x.evidence_hash,json_extract(x.record_json,'$.sourceStatus'),json_extract(x.plan_json,'$.completionState'),json_extract(x.record_json,'$.scheduledLocalDate'),json_extract(x.record_json,'$.startMinute'),json_extract(x.record_json,'$.durationMinutes'),json_remove(x.record_json,'$.sourceDetails'),? FROM history_import_job_rows x WHERE x.job_id=? AND x.row_num IN(SELECT value FROM json_each(?)) AND x.disposition='import' AND ${guard}`,
+      `INSERT INTO history_archive(id,import_id,source,ref_hash,line_key,client_id,evidence_hash,source_status,completion_state,date,start_minute,duration,record_json,imported_at) SELECT x.archive_id,?,json_extract(x.plan_json,'$.source'),x.ref_hash,x.line_key,x.client_id,x.evidence_hash,json_extract(x.record_json,'$.sourceStatus'),json_extract(x.plan_json,'$.completionState'),json_extract(x.record_json,'$.scheduledLocalDate'),json_extract(x.record_json,'$.startMinute'),json_extract(x.record_json,'$.durationMinutes'),json_remove(x.record_json,'$.sourceDetails'),? FROM history_import_job_rows x WHERE x.job_id=? AND x.row_num IN(SELECT value FROM json_each(?)) AND x.disposition='import' AND json_extract(x.plan_json,'$.previousEvidenceHash') IS NULL AND ${guard}`,
       importId,
       importedAt,
       j.id,
@@ -631,6 +743,30 @@ async function importStep(db, user, j, body) {
       j.id,
       mutation,
     ),
+    ...(updated
+      ? [
+          stmt(
+            db,
+            `INSERT INTO history_archive_revisions(archive_id,import_id,prior_evidence_hash,evidence_hash,source_status,completion_state,date,start_minute,duration,record_json,created_at)
+             SELECT x.archive_id,?,json_extract(x.plan_json,'$.previousEvidenceHash'),x.evidence_hash,json_extract(x.record_json,'$.sourceStatus'),json_extract(x.plan_json,'$.completionState'),json_extract(x.record_json,'$.scheduledLocalDate'),json_extract(x.record_json,'$.startMinute'),json_extract(x.record_json,'$.durationMinutes'),json_remove(x.record_json,'$.sourceDetails'),?
+             FROM history_import_job_rows x WHERE ${revisionRows} AND ${guard} ORDER BY x.row_num`,
+            importId,
+            importedAt,
+            j.id,
+            numbers,
+            j.id,
+            mutation,
+          ),
+          stmt(
+            db,
+            `UPDATE history_import_job_refresh_policies SET updated_count=updated_count+? WHERE job_id=? AND ${guard}`,
+            updated,
+            j.id,
+            j.id,
+            mutation,
+          ),
+        ]
+      : []),
     historySourceDetailsStatement(
       db,
       importId,
@@ -665,6 +801,7 @@ async function importStep(db, user, j, body) {
       j.id,
       JSON.stringify({
         created,
+        ...(refreshExisting ? { refreshExisting, updated } : {}),
         duplicates,
         processed: j.processed + plan.length,
         total: j.total,
@@ -722,7 +859,7 @@ async function detail(db, j, url) {
   const rows = (
     await stmt(
       db,
-      `SELECT review_json,archive_id,disposition,processed FROM history_import_job_rows WHERE job_id=?${clause} ORDER BY row_num LIMIT 50 OFFSET ?`,
+      `SELECT review_json,archive_id,disposition,processed,json_extract(plan_json,'$.previousEvidenceHash') IS NOT NULL AS revised FROM history_import_job_rows WHERE job_id=?${clause} ORDER BY row_num LIMIT 50 OFFSET ?`,
       j.id,
       page * 50,
     ).all()
@@ -731,7 +868,12 @@ async function detail(db, j, url) {
     result: r.processed
       ? {
           id: r.archive_id,
-          disposition: r.disposition === "import" ? "imported" : "duplicate",
+          disposition:
+            r.disposition === "duplicate"
+              ? "duplicate"
+              : r.revised
+                ? "updated"
+                : "imported",
         }
       : null,
   }));

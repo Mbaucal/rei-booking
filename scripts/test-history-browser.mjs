@@ -198,18 +198,29 @@ function statusCounts(rows) {
   }
   return [...counts].map(([status, count]) => ({ status, count }));
 }
-function archiveRow(f, preview, number, allowUnlinkedClients = false) {
+function archiveRow(
+  f,
+  preview,
+  number,
+  allowUnlinkedClients = false,
+  refreshExisting = false,
+) {
   const entry = preview.plan.rows.find((r) => r.record.row === number);
   assert.ok(entry, "Review selects a real source row");
   const record = entry.record;
   const choice = preview.choices.get(number);
-  const client = f.clients.find((c) => c.id === choice?.clientId);
   const key = record.source + "/" + record.sourceAppointmentRef;
+  const existing = f.archive.find((r) => r.key === key);
+  const client = f.clients.find(
+    (c) =>
+      c.id ===
+      (choice?.clientId ?? (refreshExisting ? existing?.clientId : null)),
+  );
   const fingerprint = JSON.stringify({
     raw: record.raw,
     clientId: client?.id,
   });
-  const existing = f.archive.find((r) => r.key === key);
+  const changed = existing && existing.fingerprint !== fingerprint;
   const issues = [];
   if (!client && !allowUnlinkedClients)
     issues.push({
@@ -226,7 +237,7 @@ function archiveRow(f, preview, number, allowUnlinkedClients = false) {
       code: "client_changed",
       message: "The chosen client changed. Review again.",
     });
-  if (existing && existing.fingerprint !== fingerprint)
+  if (changed && !refreshExisting)
     issues.push({
       code: "archive_conflict",
       message:
@@ -243,7 +254,14 @@ function archiveRow(f, preview, number, allowUnlinkedClients = false) {
     duration: record.durationMinutes,
     serviceName: record.sourceServiceLabel,
     therapistName: record.sourceTherapistLabel,
-    disposition: issues.length ? "blocked" : existing ? "duplicate" : "import",
+    disposition: issues.length
+      ? "blocked"
+      : existing && !changed
+        ? "duplicate"
+        : "import",
+    ...(changed && refreshExisting && !issues.length
+      ? { refreshExisting: true }
+      : {}),
     issues,
     nativeOverlapIds: [],
     // Internal fixture-only evidence is removed from the HTTP response.
@@ -257,14 +275,10 @@ function jobMetadata(j) {
 }
 function archiveCommit(f, entry) {
   if (entry.disposition === "duplicate") return;
-  const evidence = entry.fixtureEvidence;
-  assert.ok(
-    !f.archive.some((r) => r.key === evidence.key),
-    "Fixture job cannot append the same source key twice",
-  );
-  f.archive.push({
+  const { existing, ...evidence } = entry.fixtureEvidence;
+  const archived = {
     ...evidence,
-    id: "fictional-archive-" + (f.archive.length + 1),
+    id: existing?.id ?? "fictional-archive-" + (f.archive.length + 1),
     clientId: entry.client?.id ?? null,
     sourceStatus: entry.sourceStatus,
     date: entry.date,
@@ -272,7 +286,15 @@ function archiveCommit(f, entry) {
     duration: entry.duration,
     serviceName: entry.serviceName,
     therapistName: entry.therapistName,
-  });
+  };
+  if (entry.refreshExisting) Object.assign(existing, archived);
+  else {
+    assert.ok(
+      !f.archive.some((row) => row.key === evidence.key),
+      "Fixture job cannot append the same source key twice",
+    );
+    f.archive.push(archived);
+  }
 }
 async function jobAPI(f, url, method, body, json) {
   if (f.role !== "owner") return json({ error: "Owner access required" }, 403);
@@ -285,11 +307,14 @@ async function jobAPI(f, url, method, body, json) {
         ? ["allowUnlinkedClients"]
         : []),
       "previewId",
+      ...(Object.hasOwn(body, "refreshExisting") ? ["refreshExisting"] : []),
       "requestId",
       "version",
     ]);
     if (Object.hasOwn(body, "allowUnlinkedClients"))
       assert.equal(typeof body.allowUnlinkedClients, "boolean");
+    if (Object.hasOwn(body, "refreshExisting"))
+      assert.equal(body.refreshExisting, true);
     assert.match(body.requestId, /^[a-f0-9-]{36}$/i);
     const prior = f.jobStarts.get(body.requestId);
     if (prior) {
@@ -315,6 +340,7 @@ async function jobAPI(f, url, method, body, json) {
       id: "fictional-job-" + (f.jobs.size + 1),
       previewId: preview.id,
       allowUnlinkedClients: body.allowUnlinkedClients === true,
+      refreshExisting: body.refreshExisting === true,
       version: 1,
       source: preview.config.source,
       phase: "reviewing",
@@ -322,10 +348,12 @@ async function jobAPI(f, url, method, body, json) {
       reviewed: 0,
       processed: 0,
       created: 0,
+      updated: 0,
       duplicates: 0,
       counts: {
         selected: preview.plan.rows.length,
         importable: 0,
+        updated: 0,
         linked: 0,
         unlinked: 0,
         duplicates: 0,
@@ -379,8 +407,11 @@ async function jobAPI(f, url, method, body, json) {
             row.row - 2 < j.processed
               ? {
                   id: "fixture-archive-result",
-                  disposition:
-                    row.disposition === "import" ? "imported" : "duplicate",
+                  disposition: row.refreshExisting
+                    ? "updated"
+                    : row.disposition === "import"
+                      ? "imported"
+                      : "duplicate",
                 }
               : null,
         })),
@@ -447,7 +478,13 @@ async function jobAPI(f, url, method, body, json) {
         .slice(j.reviewed, j.reviewed + 50)
         .map((r) => r.record.row);
       const rows = numbers.map((n) =>
-        archiveRow(f, j.previewSnapshot, n, j.allowUnlinkedClients),
+        archiveRow(
+          f,
+          j.previewSnapshot,
+          n,
+          j.allowUnlinkedClients,
+          j.refreshExisting,
+        ),
       );
       for (const r of rows) {
         if (r.disposition !== "import") continue;
@@ -466,7 +503,8 @@ async function jobAPI(f, url, method, body, json) {
       j.rows.push(...rows);
       j.reviewed += rows.length;
       for (const r of rows) {
-        if (r.disposition === "import") {
+        if (r.refreshExisting) j.counts.updated++;
+        else if (r.disposition === "import") {
           j.counts.importable++;
           j.counts[r.client ? "linked" : "unlinked"]++;
         } else if (r.disposition === "duplicate") j.counts.duplicates++;
@@ -489,7 +527,8 @@ async function jobAPI(f, url, method, body, json) {
       const rows = j.rows.slice(j.processed, j.processed + 50);
       for (const row of rows) {
         archiveCommit(f, row);
-        if (row.disposition === "import") j.created++;
+        if (row.refreshExisting) j.updated++;
+        else if (row.disposition === "import") j.created++;
         else j.duplicates++;
       }
       j.processed += rows.length;
@@ -2314,6 +2353,91 @@ try {
         false,
       );
       assert.equal(f.archive.length, 3);
+    },
+  );
+
+  await scenario(
+    "saved Fresha conflict review switches the same file to a final import",
+    desktop,
+    async ({ page, f }) => {
+      await openHistory(page, f);
+      await prepareArchivePreview(page);
+      await reviewArchive(page);
+      await confirmArchive(page);
+      const before = structuredClone(f.archive);
+      await page.locator("#history-job-new-file").click();
+      await readColumns(page, archiveCSV({ changedStatus: true }));
+      await buildPreview(page);
+      const finalReview = page.locator("#history-review-final-fresha");
+      await finalReview.waitFor({ state: "visible" });
+      await page.locator("#history-allow-unlinked").check();
+      await reviewArchive(page);
+      const blocked = [...f.jobs.values()].at(-1);
+      assert.ok(blocked.counts.conflicts > 0);
+
+      await page.reload();
+      await page.locator(`[data-history-job-open="${blocked.id}"]`).click();
+      const transfers = () =>
+        f.writes.filter(({ path }) =>
+          /\/previews\/(start|[^/]+\/upload)$/.test(path),
+        ).length;
+      const originalTransfers = transfers();
+      const started = page.waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname === "/api/history/jobs" &&
+          response.request().method() === "POST" &&
+          response.ok(),
+      );
+      await finalReview.focus();
+      await finalReview.press("Enter");
+      const request = (await started).request().postDataJSON();
+      assert.equal(request.previewId, blocked.previewId);
+      assert.equal(request.allowUnlinkedClients, true);
+      assert.equal(request.refreshExisting, true);
+      assert.equal(blocked.phase, "cancelled");
+      await page.waitForFunction(
+        () =>
+          document.querySelector("#history-job-heading") ===
+            document.activeElement &&
+          document.querySelector("#history-job-heading")?.textContent ===
+            "Ready for confirmation",
+      );
+      assert.match(
+        await page.locator("#history-import-counts").innerText(),
+        /1\s+Archived records to update/,
+      );
+      assert.match(
+        await page.locator("#history-import-ack + span").innerText(),
+        /update matching archived appointments.*existing client links/i,
+      );
+      assert.equal(
+        await page.locator("#history-confirm-import").isEnabled(),
+        false,
+      );
+      assert.deepEqual(
+        f.archive,
+        before,
+        "Review has no effect on saved history",
+      );
+      assert.equal(
+        transfers(),
+        originalTransfers,
+        "The saved preview is rerun without uploading again",
+      );
+
+      const receipt = await confirmArchive(page);
+      assert.equal(receipt.created, 0);
+      assert.equal(receipt.updated, 1);
+      assert.equal(receipt.duplicates, 2);
+      assert.match(
+        await page.locator("#history-import-receipt").innerText(),
+        /0 imported.*1 updated.*2 duplicates skipped/,
+      );
+      assert.deepEqual(
+        f.archive.map(({ id, clientId }) => [id, clientId]),
+        before.map(({ id, clientId }) => [id, clientId]),
+      );
+      assert.equal(f.archive.at(-1).sourceStatus, "Confirmed");
     },
   );
 
