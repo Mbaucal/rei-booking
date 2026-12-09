@@ -127,6 +127,7 @@ export function mountAppointmentPayment({
     selectedId = picker.value;
   });
   retry.addEventListener("click", () => void refresh(true));
+  form.addEventListener("formrestored", () => void refresh(true));
   void refresh();
 
   return (data) => {
