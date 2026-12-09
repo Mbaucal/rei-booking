@@ -155,6 +155,7 @@ function fixture() {
     reportWait: null,
     reportFailure: false,
     reportHistory: null,
+    voucherReport: null,
     reportCredentials: [],
     reportCredentialWrites: [],
     reportCredentialSecrets: new Map(),
@@ -771,12 +772,14 @@ const server = createServer(async (req, res) => {
           totals: { revenueCents: 0, completed: 0, totalMinutes: 0 },
         });
       if (url.pathname === "/api/reports/vouchers" && req.method === "GET")
-        return json({
-          from: date,
-          to: date,
-          totals: { count: 0, netCents: 0, refundCents: 0, voidCents: 0 },
-          days: [],
-        });
+        return json(
+          f.voucherReport ?? {
+            from: date,
+            to: date,
+            totals: { count: 0, netCents: 0, refundCents: 0, voidCents: 0 },
+            days: [],
+          },
+        );
       if (url.pathname === "/api/appointments" && req.method === "GET") {
         const from = url.searchParams.get("from"),
           to = url.searchParams.get("to");
@@ -2549,6 +2552,88 @@ try {
       assert.equal(await profile.locator("[data-client-booking]").count(), 1);
       assert.match(await profile.innerText(), /1 completed visit/);
       assert.equal(await page.locator("#client-bookings-next").count(), 0);
+      assert.deepEqual(f.writes, []);
+    },
+  );
+  await scenario(
+    "Recent sales aligns every day along the date axis",
+    desktop,
+    async ({ page, f }) => {
+      const missing = 12;
+      const days = Array.from({ length: 30 }, (_, index) => ({
+        date: new Date(Date.UTC(2026, 10, 24 + index))
+          .toISOString()
+          .slice(0, 10),
+        voucher: {
+          count: 1,
+          netCents: index === missing ? 0 : 200000 + index * 1000,
+          knownNetRows: Number(index !== missing),
+          unknownNetRows: Number(index === missing),
+        },
+        appointmentsCents: index === missing ? null : 400000 + index * 2000,
+        appointmentCount: 1,
+      }));
+      f.voucherReport = {
+        from: days[0].date,
+        to: days.at(-1).date,
+        totals: {
+          count: days.length,
+          netCents: days.reduce((sum, day) => sum + day.voucher.netCents, 0),
+          refundCents: 0,
+          voidCents: 0,
+          knownNetRows: days.length - 1,
+          unknownNetRows: 1,
+        },
+        days,
+      };
+      await page.goto(origin + "#page=dashboard");
+      const labels = page.locator(".recent-sales-x-labels time");
+      await labels.last().waitFor();
+      const aligned = await labels.evaluateAll((dates) => {
+        const points = [...document.querySelectorAll(".recent-sales-day")];
+        const center = (element) => {
+          const box = element.getBoundingClientRect();
+          return box.x + box.width / 2;
+        };
+        return {
+          dates: dates.map((date) => date.dateTime),
+          centers: dates.map((date, index) =>
+            Math.abs(center(date) - center(points[index])),
+          ),
+          count: points.length,
+        };
+      });
+      assert.equal(aligned.count, days.length);
+      assert.deepEqual(
+        aligned.dates,
+        days.map((day) => day.date),
+      );
+      assert.ok(aligned.centers.every((difference) => difference < 1));
+      const painted = await page.locator(".recent-sales-line").evaluate(
+        (canvas, { missing, total }) => {
+          const ctx = canvas.getContext("2d");
+          return [missing - 1, missing, missing + 1].map((index) => {
+            const x = Math.floor(((index + 0.5) * canvas.width) / total);
+            return ctx
+              .getImageData(x, 0, 1, canvas.height)
+              .data.some((channel) => channel !== 0);
+          });
+        },
+        { missing, total: days.length },
+      );
+      assert.deepEqual(
+        painted,
+        [true, false, true],
+        "Both lines leave a gap on the day without known amounts",
+      );
+      await page.locator(`.recent-sales-day[data-day="${missing}"]`).hover();
+      const tooltip = page.locator(".recent-sales-tooltip");
+      await tooltip.waitFor();
+      assert.equal(
+        await tooltip.locator("time").getAttribute("datetime"),
+        days[missing].date,
+      );
+      assert.match(await tooltip.innerText(), /Unavailable/);
       assert.deepEqual(f.writes, []);
     },
   );

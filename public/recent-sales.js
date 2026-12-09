@@ -22,11 +22,6 @@ const dateText = (date, format = shortDate) => {
   const day = new Date(`${date}T00:00:00Z`);
   return Number.isFinite(day.valueOf()) ? format.format(day) : "";
 };
-const roundedBound = (value) => {
-  if (value === 0) return 0;
-  const unit = 10 ** Math.floor(Math.log10(value));
-  return Math.ceil(value / unit) * unit;
-};
 const unknownNet = (voucher) =>
   voucher.unknownNetRows > 0 && voucher.knownNetRows === 0;
 const netAmount = (voucher, money) =>
@@ -36,41 +31,128 @@ const netLabel = (voucher) =>
     ? "Known net gift voucher sales"
     : "Net gift voucher sales";
 
-function drawTreatmentLine(canvas, days, position) {
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return;
-  const width = canvas.clientWidth,
-    height = canvas.clientHeight;
-  if (!width || !height) return;
-  const ratio = window.devicePixelRatio;
-  canvas.width = Math.round(width * ratio);
-  canvas.height = Math.round(height * ratio);
-  ctx.scale(ratio, ratio);
-  const points = days.map((day, index) =>
-    day.appointmentsCents == null
-      ? null
-      : [
-          ((index + 0.5) * width) / days.length,
-          height * (1 - position(day.appointmentsCents)),
-        ],
+function chartScale(values) {
+  const low = Math.min(0, ...values);
+  const high = Math.max(0, ...values);
+  const target = Math.max(1, (high - low || 10000) / 4);
+  const magnitude = 10 ** Math.floor(Math.log10(target));
+  const step = [1, 2, 2.5, 3, 4, 5, 10]
+    .map((factor) => Math.max(1, Math.round(factor * magnitude)))
+    .find((candidate) => candidate >= target);
+  const min = Math.floor(low / step) * step;
+  const max = Math.max(min + step, Math.ceil(high / step) * step);
+  const position = (value) => (max - value) / (max - min);
+  const ticks = Array.from(
+    { length: Math.round((max - min) / step) + 1 },
+    (_, index) => max - index * step,
   );
-  ctx.strokeStyle = "#986421";
-  ctx.fillStyle = ctx.strokeStyle;
+  return { position, ticks };
+}
+
+function drawSeries(ctx, points, color, incomplete) {
+  const tangents = points.map((point, index) => {
+    const before = points[index - 1];
+    const after = points[index + 1];
+    if (!before || !point || !after) return 0;
+    const left = (point.y - before.y) / (point.x - before.x);
+    const right = (after.y - point.y) / (after.x - point.x);
+    return left * right > 0 ? (2 * left * right) / (left + right) : 0;
+  });
+  ctx.strokeStyle = color;
+  ctx.fillStyle = color;
   ctx.lineWidth = 2;
+  ctx.lineCap = "round";
   ctx.lineJoin = "round";
   ctx.beginPath();
   for (const [index, point] of points.entries()) {
     if (!point) continue;
-    if (points[index - 1]) ctx.lineTo(...point);
-    else ctx.moveTo(...point);
+    const before = points[index - 1];
+    if (!before) {
+      ctx.moveTo(point.x, point.y);
+      continue;
+    }
+    // Monotone segments pass through the recorded points without overshooting
+    // a local high or low. Missing days break the path.
+    const span = (point.x - before.x) / 3;
+    ctx.bezierCurveTo(
+      before.x + span,
+      before.y + span * tangents[index - 1],
+      point.x - span,
+      point.y - span * tangents[index],
+      point.x,
+      point.y,
+    );
   }
   ctx.stroke();
-  for (const point of points) {
+  for (const [index, point] of points.entries()) {
     if (!point) continue;
     ctx.beginPath();
-    ctx.arc(point[0], point[1], 2.4, 0, 2 * Math.PI);
-    ctx.fill();
+    ctx.arc(point.x, point.y, 3.2, 0, 2 * Math.PI);
+    if (incomplete[index]) {
+      ctx.fillStyle = "#fffdf8";
+      ctx.fill();
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = color;
+      ctx.fill();
+    }
   }
+}
+
+function watchPlot(
+  canvas,
+  days,
+  vouchers,
+  treatments,
+  position,
+  hasTreatments,
+) {
+  const styles = getComputedStyle(canvas);
+  const series = [
+    {
+      values: vouchers,
+      color: styles.getPropertyValue("--sales-voucher").trim(),
+      incomplete: days.map((day) => day.voucher.unknownNetRows > 0),
+    },
+    ...(hasTreatments
+      ? [
+          {
+            values: treatments,
+            color: styles.getPropertyValue("--sales-treatment").trim(),
+            incomplete: [],
+          },
+        ]
+      : []),
+  ];
+  function paint() {
+    if (!canvas.isConnected) {
+      observer.disconnect();
+      return;
+    }
+    const { clientWidth: width, clientHeight: height } = canvas;
+    if (!width || !height) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    const ratio = window.devicePixelRatio || 1;
+    canvas.width = Math.round(width * ratio);
+    canvas.height = Math.round(height * ratio);
+    ctx.scale(ratio, ratio);
+    const inset = parseFloat(styles.getPropertyValue("--sales-inset"));
+    for (const { values, color, incomplete } of series) {
+      const points = values.map((value, index) =>
+        value === null
+          ? null
+          : {
+              x: ((index + 0.5) * width) / days.length,
+              y: inset + (height - 2 * inset) * position(value),
+            },
+      );
+      drawSeries(ctx, points, color, incomplete);
+    }
+  }
+  const observer = new ResizeObserver(paint);
+  observer.observe(canvas);
+  paint();
 }
 
 export function renderRecentSales(root, { data, esc, openReport }) {
@@ -85,21 +167,21 @@ export function renderRecentSales(root, { data, esc, openReport }) {
       day.voucher.knownNetRows ||
       day.voucher.unknownNetRows,
   );
-  const amounts = days.flatMap(({ voucher, appointmentsCents }) => [
-    voucher.netCents,
-    appointmentsCents ?? 0,
+  const vouchers = days.map(({ voucher }) =>
+    unknownNet(voucher) ? null : voucher.netCents,
+  );
+  const treatments = days.map(({ appointmentsCents }) => appointmentsCents);
+  const { position, ticks } = chartScale([
+    ...vouchers,
+    ...(hasTreatments ? treatments : []),
   ]);
-  const max =
-    roundedBound(Math.max(0, ...amounts)) ||
-    (amounts.some((value) => value < 0) ? 0 : 100);
-  const min = -roundedBound(-Math.min(0, ...amounts));
-  const position = (value) => (value - min) / (max - min);
-  const ticks = [max, Math.round((max + min) / 2), min];
   const chart = hasVoucherActivity || hasTreatments;
+  const details = (day) =>
+    `<div class="recent-sales-voucher-detail"><span>${netLabel(day.voucher)}</span><strong>${esc(netAmount(day.voucher, money))}</strong></div>${hasTreatments ? `<div class="recent-sales-treatment-detail"><span>Recorded treatment value</span><strong>${day.appointmentsCents == null ? "Unavailable" : esc(money(day.appointmentsCents))}</strong></div>` : ""}`;
   root.innerHTML = `<section class="recent-sales" aria-labelledby="recent-sales-heading">
     <header class="recent-sales-header">
       <div><h2 id="recent-sales-heading">Recent sales</h2><p class="hint">${esc(dateText(from))} – ${esc(dateText(to))}</p></div>
-      ${openReport ? '<button class="btn" type="button" id="recent-sales-report">Gift voucher sales report</button>' : ""}
+      ${openReport ? '<button class="btn recent-sales-report-link" type="button" id="recent-sales-report">Gift voucher sales report</button>' : ""}
     </header>
     <div class="recent-sales-summary">
       <div class="recent-sales-net"><span>${netLabel(totals)}</span><strong>${esc(netAmount(totals, money))}</strong>${totals.unknownNetRows ? `<small>${Number(totals.unknownNetRows).toLocaleString("en-GB")} ${totals.unknownNetRows === 1 ? "voucher has an unavailable adjustment" : "vouchers have unavailable adjustments"}</small>` : ""}</div>
@@ -108,24 +190,35 @@ export function renderRecentSales(root, { data, esc, openReport }) {
     ${
       chart
         ? `<div class="recent-sales-chart">
-      <div class="recent-sales-chart-head"><h3>Daily totals</h3><ul class="recent-sales-legend"><li><span></span>Net gift voucher sales</li>${hasTreatments ? "<li><span></span>Recorded treatment value</li>" : ""}${totals.unknownNetRows ? '<li class="recent-sales-unknown-key"><span></span>Amount unavailable</li>' : ""}</ul></div>
+      <div class="recent-sales-chart-head"><h3>Daily totals</h3><ul class="recent-sales-legend"><li class="recent-sales-voucher-key"><span></span>${netLabel(totals)}</li>${hasTreatments ? '<li class="recent-sales-treatment-key"><span></span>Recorded treatment value</li>' : ""}${totals.unknownNetRows || (hasTreatments && treatments.includes(null)) ? '<li class="recent-sales-unknown-key"><span></span>Incomplete data</li>' : ""}</ul></div>
       <div class="recent-sales-chart-body">
-        <div class="recent-sales-ticks" aria-hidden="true">${ticks.map((tick) => `<span>${esc(money(tick))}</span>`).join("")}</div>
-        <div class="recent-sales-series" style="--sales-zero:${position(0) * 100}%">
-          ${hasTreatments ? '<canvas class="recent-sales-line" width="1200" height="180" aria-hidden="true"></canvas>' : ""}
-          <div class="recent-sales-days" role="group" aria-label="Daily sales. Use the arrow keys to select a day.">${days
-            .map((day, index) => {
-              const net = day.voucher.netCents;
-              const length = Math.abs(position(net) - position(0)) * 100;
-              const start = Math.min(position(net), position(0)) * 100;
-              const amount = hasTreatments
-                ? `, recorded treatment value ${day.appointmentsCents == null ? "unavailable" : money(day.appointmentsCents)}`
-                : "";
-              return `<button class="recent-sales-day" type="button" data-day="${index}" aria-pressed="false" tabindex="-1" aria-label="${esc(`${dateText(day.date, dayDate)}, ${netLabel(day.voucher)} ${netAmount(day.voucher, money)}${amount}`)}"><span aria-hidden="true" class="recent-sales-bar"${day.voucher.unknownNetRows ? ' data-unknown="true"' : ""} style="--bar-start:${start}%;--bar-length:${length}%"></span></button>`;
-            })
-            .join("")}</div>
+        <div class="recent-sales-axis" aria-hidden="true"><div class="recent-sales-ticks">${ticks.map((tick) => `<span style="top:${position(tick) * 100}%">${esc(money(tick))}</span>`).join("")}</div></div>
+        <div class="recent-sales-scroll">
+          <div class="recent-sales-plot" style="--sales-days:${days.length}">
+            <div class="recent-sales-series">
+              <div class="recent-sales-grid" aria-hidden="true">${ticks.map((tick) => `<i ${tick === 0 ? 'class="recent-sales-zero"' : ""} style="top:${position(tick) * 100}%"></i>`).join("")}</div>
+              <canvas class="recent-sales-line" aria-hidden="true"></canvas>
+              <div class="recent-sales-days" role="group" aria-label="Daily sales. Use the arrow keys to select a day.">${days
+                .map((day, index) => {
+                  const amount = hasTreatments
+                    ? `, recorded treatment value ${day.appointmentsCents == null ? "unavailable" : money(day.appointmentsCents)}`
+                    : "";
+                  const missing =
+                    vouchers[index] === null ||
+                    (hasTreatments && treatments[index] === null);
+                  return `<button class="recent-sales-day" type="button" data-day="${index}"${missing ? ' data-missing="true"' : ""} aria-pressed="false" tabindex="-1" aria-label="${esc(`${dateText(day.date, dayDate)}, ${netLabel(day.voucher)} ${netAmount(day.voucher, money)}${amount}`)}"></button>`;
+                })
+                .join("")}</div>
+            </div>
+            <div class="recent-sales-x-labels" aria-hidden="true">${days
+              .map((day) => {
+                const [number, month] = dateText(day.date).split(" ");
+                return `<time datetime="${esc(day.date)}"><span>${esc(number)}</span><small>${esc(month ?? "")}</small></time>`;
+              })
+              .join("")}</div>
+          </div>
         </div>
-        <div class="recent-sales-x-labels" aria-hidden="true"><span>${esc(dateText(days[0].date))}</span>${days.length > 6 ? `<span>${esc(dateText(days[Math.floor((days.length - 1) / 2)].date))}</span>` : ""}${days.length > 1 ? `<span>${esc(dateText(days.at(-1).date))}</span>` : ""}</div>
+        <div class="recent-sales-tooltip" hidden aria-hidden="true"></div>
       </div>
       <div class="recent-sales-selection"><div class="recent-sales-step"><button class="btn" type="button" id="recent-sales-prev" aria-label="Previous day">‹</button><time id="recent-sales-date"></time><button class="btn" type="button" id="recent-sales-next" aria-label="Next day">›</button></div><div class="recent-sales-readout" aria-live="polite"></div></div>
     </div>`
@@ -136,31 +229,49 @@ export function renderRecentSales(root, { data, esc, openReport }) {
   const find = (selector) => root.querySelector(selector);
   if (openReport) find("#recent-sales-report").onclick = openReport;
   if (!chart) return;
-  if (hasTreatments)
-    drawTreatmentLine(find(".recent-sales-line"), days, position);
+  watchPlot(
+    find("canvas"),
+    days,
+    vouchers,
+    treatments,
+    position,
+    hasTreatments,
+  );
 
   const buttons = [...root.querySelectorAll(".recent-sales-day")];
+  const labels = [...root.querySelectorAll(".recent-sales-x-labels time")];
   const prev = find("#recent-sales-prev"),
     next = find("#recent-sales-next"),
     date = find("#recent-sales-date"),
-    readout = find(".recent-sales-readout");
+    readout = find(".recent-sales-readout"),
+    scroller = find(".recent-sales-scroll"),
+    chartBody = find(".recent-sales-chart-body"),
+    tooltip = find(".recent-sales-tooltip");
   let selected = -1;
   function select(index, focus = false) {
     if (index < 0 || index >= days.length) return;
     if (selected >= 0 && index !== selected) {
       buttons[selected].tabIndex = -1;
       buttons[selected].setAttribute("aria-pressed", "false");
+      labels[selected].classList.remove("selected");
     }
     selected = index;
     const day = days[index];
-    buttons[index].tabIndex = 0;
-    buttons[index].setAttribute("aria-pressed", "true");
-    if (focus) buttons[index].focus({ preventScroll: true });
+    const button = buttons[index];
+    button.tabIndex = 0;
+    button.setAttribute("aria-pressed", "true");
+    labels[index].classList.add("selected");
+    if (focus) button.focus({ preventScroll: true });
+    const view = scroller.getBoundingClientRect();
+    const point = button.getBoundingClientRect();
+    if (point.left < view.left) scroller.scrollLeft += point.left - view.left;
+    else if (point.right > view.right)
+      scroller.scrollLeft += point.right - view.right;
     prev.setAttribute("aria-disabled", String(index === 0));
     next.setAttribute("aria-disabled", String(index === days.length - 1));
     date.dateTime = day.date;
     date.textContent = dateText(day.date, dayDate);
-    readout.innerHTML = `<div><span>${netLabel(day.voucher)}</span><strong>${esc(netAmount(day.voucher, money))}</strong></div>${hasTreatments ? `<div><span>Recorded treatment value</span><strong>${day.appointmentsCents == null ? "Unavailable" : esc(money(day.appointmentsCents))}</strong></div>` : ""}`;
+    readout.innerHTML = details(day);
   }
   prev.onclick = () => select(selected - 1);
   next.onclick = () => select(selected + 1);
@@ -180,6 +291,30 @@ export function renderRecentSales(root, { data, esc, openReport }) {
     event.preventDefault();
     select(targets[event.key], true);
   };
+  function hideTooltip() {
+    tooltip.hidden = true;
+    document.removeEventListener("keydown", dismissTooltip);
+  }
+  function dismissTooltip(event) {
+    if (event.key === "Escape" || !tooltip.isConnected) hideTooltip();
+  }
+  controls.onpointerover = (event) => {
+    const point = event.target.closest("[data-day]");
+    if (!point || event.pointerType !== "mouse") return;
+    const day = days[Number(point.dataset.day)];
+    tooltip.innerHTML = `<time datetime="${esc(day.date)}">${esc(dateText(day.date, dayDate))}</time>${details(day)}`;
+    tooltip.hidden = false;
+    const box = chartBody.getBoundingClientRect();
+    const bounds = point.getBoundingClientRect();
+    const width = tooltip.offsetWidth;
+    const anchor = bounds.left - box.left + bounds.width / 2;
+    const left =
+      anchor + 12 + width < box.width ? anchor + 12 : anchor - width - 12;
+    tooltip.style.left = `${Math.max(0, left)}px`;
+    document.addEventListener("keydown", dismissTooltip);
+  };
+  controls.onpointerleave = hideTooltip;
+  scroller.onscroll = hideTooltip;
   const lastActivity = days.findLastIndex(
     (day) =>
       day.voucher.count ||
