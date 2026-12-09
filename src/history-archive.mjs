@@ -5,14 +5,14 @@ import { ensureClientTransferSchema } from "./client-transfer-schema.mjs";
 import { ensureHistoryPreviewSchema } from "./history-preview-schema.mjs";
 import { ensureHistoryArchiveSchema } from "./history-archive-schema.mjs";
 import {
+  historySourceDetailsStatement,
+  readHistorySourceDetails,
+} from "./history-source-details.mjs";
+import {
   historyPreviewSnapshots,
   historyPreviewContactKey,
 } from "./history-preview.mjs";
 import { planHistoryImport } from "./history-import-plan.mjs";
-import {
-  historySourceDetailsStatement,
-  readHistorySourceDetails,
-} from "./history-source-details.mjs";
 
 export const HISTORY_ARCHIVE_LIMITS = Object.freeze({
   selection: 50,
@@ -835,6 +835,17 @@ async function clientHistory(db, user, clientId, url) {
       "This client has unusually many distinct source statuses. No status counts were truncated.",
     );
   if (page > 0 && page >= totalPages) fail(400, "Choose a valid history page.");
+  const sourceDetails =
+    user.role === "owner"
+      ? await readHistorySourceDetails(
+          db,
+          data.results.map((row) => row.id),
+          data.results.reduce(
+            (total, row) => total + Buffer.byteLength(row.record_json),
+            0,
+          ),
+        )
+      : null;
   const includedStatuses = groups.results
     .filter((g) => countsAsVisit(g.status) === true)
     .map((g) => g.status);
@@ -850,17 +861,6 @@ async function clientHistory(db, user, clientId, url) {
   ).first();
   if (visits.revision !== clock.results[0].revision)
     fail(409, "Imported history changed while loading. Try again.");
-  const sourceDetails =
-    user.role === "owner"
-      ? await readHistorySourceDetails(
-          db,
-          data.results.map((row) => row.id),
-          data.results.reduce(
-            (total, row) => total + Buffer.byteLength(row.record_json),
-            0,
-          ),
-        )
-      : null;
   const rows = data.results.map((r) => {
     const record = user.role === "owner" ? JSON.parse(r.record_json) : null;
     const safe = {
