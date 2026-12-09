@@ -63,6 +63,8 @@ test("real Worker + D1: authenticated booking workflow, privacy and persistence"
       "history-normalize.mjs",
       "history-import-plan.mjs",
       "calendar-blocks.mjs",
+      "calendar-corrections.mjs",
+      "calendar-corrections-schema.mjs",
       "calendar-block-schema.mjs",
       "client-contacts.mjs",
       "client-bulk.mjs",

@@ -200,6 +200,8 @@ const server = createServer(async (req, res) => {
           mustChangePassword: false,
         });
       if (url.pathname === "/api/catalogue") return json(f.catalogue);
+      if (url.pathname === "/api/calendar-corrections" && req.method === "GET")
+        return json({ correction: null });
       if (url.pathname === "/api/reports/appointments")
         return json({
           options: { from: date, to: date },
@@ -377,6 +379,7 @@ async function scenario(name, device, run) {
   );
   const page = await context.newPage(),
     errors = [];
+  await page.clock.install({ time: new Date("2026-09-30T12:00:00Z") });
   page.on("pageerror", (e) => errors.push(e.message));
   page.setDefaultTimeout(10000);
   const open = async () => {
