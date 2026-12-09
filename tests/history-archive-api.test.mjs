@@ -220,7 +220,7 @@ test("Historical archive Worker + D1: explicit confirmation, durable deduplicati
     assert.equal(r.status, status, JSON.stringify(r.data));
     return r.data;
   }
-  async function preview(rows, extra = {}, choices = true) {
+  async function preview(rows, extra = {}, choices = true, clientId = "c1") {
     let p = await expect(
       "/history/previews/start",
       "POST",
@@ -246,15 +246,16 @@ test("Historical archive Worker + D1: explicit confirmation, durable deduplicati
       p = await expect("/history/previews/" + p.id + "/finalize", "POST", {});
     } while (p.phase !== "ready");
     if (choices) {
-      const v = (await sql("SELECT version FROM clients WHERE id='c1'").first())
-        .version;
+      const v = (
+        await sql("SELECT version FROM clients WHERE id=?", clientId).first()
+      ).version;
       for (let offset = 0; offset < rows.length; offset += 50)
         p = await expect("/history/previews/" + p.id + "/choices", "POST", {
           version: p.version,
           requestId: randomUUID(),
           choices: rows.slice(offset, offset + 50).map((_, i) => ({
             row: offset + i + 2,
-            clientId: "c1",
+            clientId,
             clientVersion: v,
           })),
         });
@@ -1035,7 +1036,10 @@ test("Historical archive Worker + D1: explicit confirmation, durable deduplicati
   await t.test(
     "small import requires explicit unlinked policy and acknowledgement without creating clients",
     async () => {
-      const p = await preview([row("small-unlinked")], {}, false);
+      const previewOptions = {
+        format: { ...format, money: { currency: "RSD", minorUnitDigits: 2 } },
+      };
+      const p = await preview([row("small-unlinked")], previewOptions, false);
       const body = {
         previewId: p.id,
         version: p.version,
@@ -1089,6 +1093,7 @@ test("Historical archive Worker + D1: explicit confirmation, durable deduplicati
         true,
       );
       const profileBefore = await expect("/clients/c1/history", "GET");
+      assert.deepEqual(profileBefore.sourceNetSales, []);
       await sql(
         "INSERT INTO history_archive_client_links(archive_id,client_id,created_by,created_at) VALUES(?,?,?,?)",
         receipt.rows[0].id,
@@ -1099,6 +1104,13 @@ test("Historical archive Worker + D1: explicit confirmation, durable deduplicati
       const profileAfter = await expect("/clients/c1/history", "GET");
       assert.equal(profileAfter.total, profileBefore.total + 1);
       assert.equal(profileAfter.visitCount, profileBefore.visitCount + 1);
+      assert.deepEqual(profileAfter.sourceNetSales, [
+        { currency: "RSD", minorUnitDigits: 2, amountMinor: 470000, rows: 1 },
+      ]);
+      assert.equal(
+        profileAfter.unavailableMoneyRows,
+        profileBefore.unavailableMoneyRows,
+      );
       const receptionProfile = await expect(
         "/clients/c1/history",
         "GET",
@@ -1120,10 +1132,157 @@ test("Historical archive Worker + D1: explicit confirmation, durable deduplicati
         receipt.rows[0].id,
       ).first();
       assert.deepEqual(afterLink, savedRow);
-      const repeatedPreview = await preview([row("small-unlinked")]);
+      const repeatedPreview = await preview(
+        [row("small-unlinked")],
+        previewOptions,
+      );
       const repeatedReview = await review(repeatedPreview);
       assert.equal(repeatedReview.counts.duplicates, 1);
       assert.equal((await confirm(repeatedReview)).created, 0);
+    },
+  );
+  await t.test(
+    "only owners see whole-profile source net sales, excluding unavailable, ambiguous and overlapping records",
+    async () => {
+      const clientId = "financial-history-client";
+      await sql(
+        "INSERT INTO clients(id,name,created_at,updated_at) VALUES(?,?,?,?)",
+        clientId,
+        "Synthetic money history client",
+        ts,
+        ts,
+      ).run();
+      const path = `/clients/${clientId}/history`;
+      const before = await expect(path, "GET");
+      assert.deepEqual(before.sourceNetSales, []);
+      assert.equal(before.unavailableMoneyRows, 0);
+
+      const moneyFormat = (currency) => ({
+        ...format,
+        money: { currency, minorUnitDigits: 2 },
+      });
+      const importRows = async (rows, extra, target = clientId) => {
+        const p = await preview(rows, extra, true, target);
+        await confirm(
+          await review(
+            p,
+            rows.map((_, i) => i + 2),
+          ),
+        );
+      };
+      await importRows(
+        [
+          ...Array.from({ length: 25 }, (_, i) =>
+            row(`net-page-${i}`, i % 2 ? "New" : "Confirmed", { 12: "100" }),
+          ),
+          row("net-on-second-page", "Started", {
+            2: "26 Jan 2026, 10:00am",
+            12: "1.23",
+          }),
+          row("net-negative", "Completed", { 12: "-2.50" }),
+          row("net-zero", "New", { 12: "0" }),
+          row("net-missing", "New", { 12: "" }),
+          row("net-cancelled", "cAnCeLlEd", { 12: "999999" }),
+          row("net-canceled", " CANCELED ", { 12: "999999" }),
+          row("net-no-show", "Ｎｏ　Ｓｈｏｗ", { 12: "999999" }),
+          row("net-no-status", "", { 12: "999999" }),
+          row("net-native-overlap", "Confirmed", {
+            2: "29 Jan 2026, 2:00pm",
+            3: "14:00:00-15:00:00",
+            12: "200.00",
+          }),
+        ],
+        { format: moneyFormat("RSD") },
+      );
+      await importRows(
+        [
+          row("net-multiple-lines", "New", { 9: "1", 12: "800" }),
+          row("net-multiple-lines", "Started", { 9: "2", 12: "800" }),
+        ],
+        { format: moneyFormat("RSD"), referenceMode: "service-line" },
+      );
+      await importRows([
+        row("net-currency-unconfirmed", "New", { 12: "31.45" }),
+      ]);
+      await importRows([row("net-eur", "Confirmed", { 12: "17.40" })], {
+        format: moneyFormat("EUR"),
+      });
+      await importRows(
+        [row("net-another-client", "New", { 1: "Synthetic Two", 12: "900" })],
+        { format: moneyFormat("EUR") },
+        "c2",
+      );
+      await expect(
+        "/appointments",
+        "POST",
+        {
+          date: "2026-01-29",
+          start: 840,
+          duration: 60,
+          therapistId: "therapist",
+          serviceId: "service",
+          roomId: "r1",
+          bed: 0,
+          status: "booked",
+          clientId,
+        },
+        201,
+      );
+
+      const expected = [
+        { currency: "EUR", minorUnitDigits: 2, amountMinor: 1740, rows: 1 },
+        { currency: "RSD", minorUnitDigits: 2, amountMinor: 249873, rows: 28 },
+      ];
+      const pages = await Promise.all([
+        expect(path, "GET"),
+        expect(path + "?page=1", "GET"),
+      ]);
+      for (const page of pages) {
+        assert.deepEqual(page.sourceNetSales, expected);
+        assert.equal(page.unavailableMoneyRows, 4);
+      }
+      const hasOlderRecord = (page) =>
+        page.rows.some(
+          (item) => item.provenance.appointmentRef === "net-on-second-page",
+        );
+      assert.equal(hasOlderRecord(pages[0]), false);
+      assert.equal(hasOlderRecord(pages[1]), true);
+      const reception = await expect(path, "GET", undefined, 200, "reception");
+      assert.equal(Object.hasOwn(reception, "sourceNetSales"), false);
+      assert.equal(Object.hasOwn(reception, "unavailableMoneyRows"), false);
+      await expect(path, "GET", undefined, 403, "therapist");
+
+      const setup = await expect(
+        "/history/salon/preview?currency=RSD&minorUnitDigits=2&timeZone=Europe%2FBelgrade",
+        "GET",
+      );
+      await expect(
+        "/history/salon/apply",
+        "POST",
+        {
+          previewId: setup.previewId,
+          token: setup.token,
+          fingerprint: setup.fingerprint,
+          requestId: randomUUID(),
+          acknowledgeReview: true,
+          settings: {
+            currency: "RSD",
+            minorUnitDigits: 2,
+            timeZone: "Europe/Belgrade",
+          },
+          choices: [...setup.therapists, ...setup.services].map(({ key }) => ({
+            key,
+            action: "skip",
+          })),
+        },
+        201,
+      );
+      const confirmedCurrency = await expect(path, "GET");
+      assert.deepEqual(confirmedCurrency.sourceNetSales, [
+        expected[0],
+        { currency: "RSD", minorUnitDigits: 2, amountMinor: 253018, rows: 29 },
+      ]);
+      assert.equal(confirmedCurrency.unavailableMoneyRows, 3);
     },
   );
 });
