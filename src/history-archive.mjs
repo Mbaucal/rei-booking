@@ -136,6 +136,13 @@ function add(entry, code, field, message, severity = "error") {
     entry.issues.push({ code, field, severity, message });
   if (severity === "error") entry.disposition = "blocked";
 }
+function conflictingContact(record, client) {
+  return ["phone", "email", "instagram"].some((field) => {
+    const source = historyPreviewContactKey(field, record[field]),
+      target = historyPreviewContactKey(field, client[field]);
+    return source && target && source !== target;
+  });
+}
 function completion(record) {
   return ["new", "confirmed", "started"].includes(fold(record.sourceStatus))
     ? "unknown"
@@ -418,12 +425,7 @@ async function review(db, user, body, { refreshExisting = false } = {}) {
         resolved.identity.method === "contact" &&
         resolved.identity.candidates.length &&
         !resolved.identity.candidates.includes(entry.clientId)) ||
-      (chosen &&
-        ["phone", "email", "instagram"].some((field) => {
-          const source = historyPreviewContactKey(field, entry.record[field]),
-            target = historyPreviewContactKey(field, chosen[field]);
-          return source && target && source !== target;
-        }))
+      (chosen && conflictingContact(entry.record, chosen))
     )
       add(
         entry,
@@ -442,7 +444,7 @@ async function review(db, user, body, { refreshExisting = false } = {}) {
     ),
     stmt(
       db,
-      `SELECT a.id,a.ref_hash,a.line_key,a.client_id,a.evidence_hash,c.name AS client_name,c.version AS client_version FROM json_each(?) k CROSS JOIN history_archive_effective a ON a.source=? AND a.ref_hash=json_extract(k.value,'$.ref') AND a.line_key=json_extract(k.value,'$.line') LEFT JOIN clients c ON c.id=a.client_id`,
+      `SELECT a.id,a.ref_hash,a.line_key,a.client_id,a.evidence_hash,c.name AS client_name,c.version AS client_version,c.phone,c.email,i.instagram FROM json_each(?) k CROSS JOIN history_archive_effective a ON a.source=? AND a.ref_hash=json_extract(k.value,'$.ref') AND a.line_key=json_extract(k.value,'$.line') LEFT JOIN clients c ON c.id=a.client_id LEFT JOIN client_instagram i ON i.client_id=c.id`,
       keys,
       source,
     ),
@@ -502,14 +504,32 @@ async function review(db, user, body, { refreshExisting = false } = {}) {
     const k = JSON.stringify([entry.refHash, entry.lineKey]),
       previous = existingKeys.get(k);
     if (previous) {
-      const identity = identities[index].identity;
       const differentClient =
-        (entry.clientId !== null && previous.client_id !== entry.clientId) ||
-        (refreshExisting &&
-          previous.client_id !== null &&
-          identity.state === "linked" &&
-          previous.client_id !== identity.clientId);
+        entry.clientId !== null && previous.client_id !== entry.clientId;
       const changed = previous.evidence_hash !== entry.evidenceHash;
+      const inheritsClient =
+        refreshExisting &&
+        previous.client_id !== null &&
+        entry.clientId === null;
+      if (inheritsClient) {
+        const { identity, issues } = identities[index];
+        const contactCandidates =
+          identity.method === "contact" ||
+          issues.some((issue) => issue.code === "shared_contact");
+        if (
+          (identity.state === "linked" &&
+            previous.client_id !== identity.clientId) ||
+          (contactCandidates &&
+            identity.candidates.some((id) => id !== previous.client_id)) ||
+          conflictingContact(entry.record, previous)
+        )
+          add(
+            entry,
+            "identity_evidence_conflict",
+            "clientId",
+            "The existing archive client link contradicts the supplied source identity or contact evidence.",
+          );
+      }
       if (
         refreshExisting &&
         changed &&
@@ -518,7 +538,8 @@ async function review(db, user, body, { refreshExisting = false } = {}) {
       ) {
         entry.id = previous.id;
         entry.previousEvidenceHash = previous.evidence_hash;
-        if (previous.client_id !== null && entry.clientId === null) {
+        entry.clientIdentityChecked = true;
+        if (inheritsClient) {
           entry.clientId = previous.client_id;
           entry.clientVersion = previous.client_version;
           entry.client = {
