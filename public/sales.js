@@ -50,6 +50,9 @@ export async function renderSales(ctx) {
   };
   const field = (name, label, value = "", type = "text", extra = "") =>
     `<label>${label}<input name="${name}" type="${type}" value="${e(value)}" ${extra}></label>`;
+  const codeField = (value = "") =>
+    `${field("code", "Voucher code (optional)", value, "text", 'minlength="3" maxlength="24" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="e.g. REI-GIFT" aria-describedby="voucher-code-hint"')}
+<p id="voucher-code-hint" class="hint">Leave blank for an automatic code. Use 3–24 characters with letters A–Z, digits or hyphens.</p>`;
   const button = (id, label, primary = false) =>
     `<button class="btn${primary ? " primary" : ""}" id="${id}" type="button">${label}</button>`;
   const errorHTML = '<p class="error sales-error" role="alert" hidden></p>';
@@ -200,7 +203,7 @@ export async function renderSales(ctx) {
 <div class="sale-layout"><section class="sale-panel"><h3>Choose a gift</h3><p class="hint">Treatment prices come from your current menu.</p>${field("catalogueSearch", "Find a massage", "", "search", 'id="catalogue-search"')}
 <div class="voucher-catalogue" id="voucher-catalogue">${catalogue.map((s) => `<button class="voucher-option" type="button" data-service="${e(s.id)}"><span class="eyebrow">Massage voucher</span><strong>${e(s.name)}</strong><span>${s.duration} min · ${money(s.priceCents)}</span></button>`).join("")}<button type="button" class="voucher-option custom" id="custom-voucher"><span class="eyebrow">Any amount</span><strong>Custom gift value</strong><span>Choose an amount in RSD</span></button></div>${catalogue.length ? "" : '<p class="hint">Add priced treatments in Treatments to sell massage vouchers.</p>'}</section>
 <section class="sale-panel cart-panel"><h3>Your cart <span class="badge">${cart.length}</span></h3>
-<div class="cart-items">${cart.length ? cart.map((v, i) => `<article><div><strong>${e(v.serviceName)}</strong><small>${v.duration ? `${v.duration} min · ` : ""}${money(v.priceCents)}</small><small>For ${e(v.recipientName || "Gift recipient")}</small></div><div>${button("edit-cart-" + i, "Edit")}${button("remove-cart-" + i, "Remove")}</div></article>`).join("") : '<p class="hint">Select a massage or a custom amount to begin.</p>'}</div>
+<div class="cart-items">${cart.length ? cart.map((v, i) => `<article><div><strong>${e(v.serviceName)}</strong><small>${v.duration ? `${v.duration} min · ` : ""}${money(v.priceCents)}</small><small>For ${e(v.recipientName || "Gift recipient")}</small>${v.code ? `<small>Code ${e(v.code)}</small>` : ""}</div><div>${button("edit-cart-" + i, "Edit")}${button("remove-cart-" + i, "Remove")}</div></article>`).join("") : '<p class="hint">Select a massage or a custom amount to begin.</p>'}</div>
 <label>Buyer<select id="buyer-mode"><option value="walkin"${choice(buyerMode, "walkin")}>Walk-in / no client linked</option><option value="existing"${choice(buyerMode, "existing")}>Existing client</option><option value="new"${choice(buyerMode, "new")}>Add new client</option></select></label>
 <div id="buyer-fields">${buyerMode === "existing" ? `${field("buyerSearch", "Search name, phone, email or Instagram", "", "search", 'id="buyer-search"')}<div id="buyer-results"></div><p class="hint" id="buyer-selected">${buyer ? `Selected: ${e(buyer.name)}` : "Choose a client from the results."}</p>` : buyerMode === "new" ? `<div class="sales-form">${field("buyerName", "Buyer name", newBuyer.name, "text", 'id="buyer-name" maxlength="100"')}${field("buyerPhone", "Phone", newBuyer.phone, "tel", 'id="buyer-phone" maxlength="30"')}${field("buyerEmail", "Buyer email (optional)", newBuyer.email, "email", 'id="buyer-email" maxlength="254"')}${field("buyerInstagram", "Instagram (optional)", newBuyer.instagram, "text", 'id="buyer-instagram" maxlength="250" placeholder="@username or profile URL"')}<label>Client note<textarea name="buyerNote" id="buyer-note" maxlength="2000">${e(newBuyer.note)}</textarea></label></div><div id="buyer-matches" class="client-matches" hidden></div>` : ""}</div>
 <p class="hint">The buyer is recorded on the sale. Choose a delivery email separately after issuing the voucher.</p>
@@ -341,6 +344,7 @@ ${v.kind === "amount" ? field("amount", "Gift value (RSD)", v.priceCents ? v.pri
 <div class="form-grid">${field("recipientName", "For (optional)", v.recipientName, "text", 'maxlength="100"')}${field("senderName", "Gift from (optional)", v.senderName, "text", 'maxlength="100"')}</div>
 <label>Personal message<textarea name="message" maxlength="1000" rows="3">${e(v.message)}</textarea></label>
 <div class="form-grid"><label>Validity<select name="validity" id="voucher-validity" required><option value="">Choose validity</option><option value="none"${choice(expiry, "none")}>No expiry date</option><option value="date"${choice(expiry, "date")}>Choose an expiry date</option></select></label>${field("expiresOn", "Valid through", v.expiresOn || "", "date", `id="voucher-expiry" min="${today()}" ${expiry === "date" ? "required" : "disabled"}`)}</div>
+${codeField(v.code)}
 <h3>Design</h3>${designFields(v.design)}${errorHTML}</form>`,
     );
     $("voucher-validity").onchange = (event) => {
@@ -359,6 +363,7 @@ ${v.kind === "amount" ? field("amount", "Gift value (RSD)", v.priceCents ? v.pri
         recipientName: data.get("recipientName"),
         senderName: data.get("senderName"),
         message: data.get("message"),
+        code: data.get("code").trim(),
         expiresOn:
           data.get("validity") === "none" ? null : data.get("expiresOn"),
         design: readDesign(data),
@@ -371,6 +376,7 @@ ${v.kind === "amount" ? field("amount", "Gift value (RSD)", v.priceCents ? v.pri
           body: v,
         });
         if (!stillDrawer(n)) return;
+        v.code = v.code.toUpperCase();
         drawer(
           "Review gift voucher",
           "Preview before adding to cart",
@@ -489,14 +495,16 @@ ${v.kind === "amount" ? field("amount", "Gift value (RSD)", v.priceCents ? v.pri
     const actions =
       adjustments +
       (v.replacesId ? button("open-original", "View original voucher") : "");
-    drawer(
+    const shareable = ["issued", "partially_redeemed"].includes(v.status);
+    const details = drawer(
       v.serviceName,
       v.code,
       `<div class="voucher-detail">
 <div class="voucher-detail-overview">
 <p class="hint">${labelStatus(v.status)} · ${e(stamp(v.issuedAt))}</p>
 <iframe class="voucher-preview" id="voucher-preview" title="Issued voucher preview" sandbox></iframe>
-<div class="sales-actions"><a class="btn" target="_blank" rel="noopener" href="/api/sales/vouchers/${e(id)}/print">Print / Save as PDF</a>${button("open-voucher-sale", "View sale")}${["issued", "partially_redeemed"].includes(v.status) ? button("use-this-voucher", "Use voucher", true) : ""}</div>
+<div class="sales-actions"><a class="btn" target="_blank" rel="noopener" href="/api/sales/vouchers/${e(id)}/print">Print / Save as PDF</a>${button("open-voucher-sale", "View sale")}${shareable ? button("copy-gift-link", "Copy gift link") + button("use-this-voucher", "Use voucher", true) : ""}</div>
+${shareable ? '<p id="gift-link-status" class="hint" role="status" hidden></p><label id="gift-link-field" class="field" hidden>Gift link<input id="gift-link-value" type="url" readonly></label>' : ""}
 <p>Remaining: ${v.closure ? "Unavailable" : v.kind === "treatment" ? (v.remainingCents > 0 ? "1 matching treatment" : "Used") : money(v.remainingCents)}</p>
 </div>
 <div id="voucher-use-history" class="voucher-detail-section">${redemptionHistoryHTML(ctx, data.redemptions)}</div>
@@ -515,6 +523,9 @@ ${field("subject", "Subject", "A gift for you from Rei Thailand Massage", "text"
 </section>${errorHTML}</div>`,
     );
     previewFrame(data.preview.html);
+    if (shareable)
+      $("copy-gift-link").onclick = (event) =>
+        copyGiftLink(id, details, event.currentTarget);
     if ($("correct-voucher"))
       $("correct-voucher").onclick = () => correctVoucher(v);
     if ($("void-voucher"))
@@ -560,6 +571,64 @@ ${field("subject", "Subject", "A gift for you from Rei Thailand Massage", "text"
         if (submit.isConnected) submit.disabled = false;
       }
     };
+  }
+  async function copyGiftLink(id, details, submit) {
+    submit.disabled = true;
+    const status = $("gift-link-status");
+    const field = $("gift-link-field");
+    const value = $("gift-link-value");
+    status.hidden = true;
+    field.hidden = true;
+    value.value = "";
+    $("drawer-content").querySelector(".sales-error").hidden = true;
+    try {
+      const link = api(`/sales/vouchers/${encodeURIComponent(id)}/gift-link`, {
+        method: "POST",
+      }).then(({ url }) => {
+        if (!stillDrawer(details)) throw new Error("Voucher details closed.");
+        return url;
+      });
+      let copied = false;
+      if (navigator.clipboard?.write && typeof ClipboardItem === "function") {
+        // Use the original click activation while the server prepares the link.
+        const clipboardText = link.then(
+          (url) => new Blob([url], { type: "text/plain" }),
+        );
+        try {
+          await navigator.clipboard.write([
+            new ClipboardItem({ "text/plain": clipboardText }),
+          ]);
+          copied = true;
+        } catch {
+          await clipboardText.catch(() => {});
+        }
+      }
+      const url = await link;
+      if (!stillDrawer(details)) return;
+      if (!copied && navigator.clipboard?.writeText) {
+        try {
+          await navigator.clipboard.writeText(url);
+          copied = true;
+        } catch {
+          // A selectable link remains available when clipboard access is denied.
+        }
+      }
+      if (!stillDrawer(details)) return;
+      if (!copied) {
+        field.hidden = false;
+        value.value = url;
+        value.focus();
+        value.select();
+      }
+      status.textContent = copied
+        ? "Gift link copied."
+        : "Copy the gift link below.";
+      status.hidden = false;
+    } catch (error) {
+      if (stillDrawer(details)) err(error);
+    } finally {
+      if (submit.isConnected) submit.disabled = false;
+    }
   }
   function changeSubmit(v, form, buildPayload, successText) {
     const submit = $("drawer-footer").querySelector('[type="submit"]');
@@ -653,6 +722,7 @@ ${refund ? `<label>Refund paid by<select name="paymentMethod"><option value="cas
 ${field("recipientName", "Recipient name", d.recipientName, "text", 'maxlength="100"')}${field("senderName", "From", d.senderName, "text", 'maxlength="100"')}
 <label>Gift message<textarea name="message" maxlength="1000" rows="3">${e(d.message)}</textarea></label>
 ${field("expiresOn", "Valid through (leave blank for no expiry)", d.expiresOn || "", "date")}
+${codeField(values?.code)}
 ${designFields(d.design)}<label>Reason for correction<textarea name="reason" required minlength="3" maxlength="500" rows="3">${e(reason)}</textarea></label>${errorHTML}</form>`,
     );
     $("drawer-footer").innerHTML =
@@ -665,6 +735,7 @@ ${designFields(d.design)}<label>Reason for correction<textarea name="reason" req
         recipientName: data.get("recipientName"),
         senderName: data.get("senderName"),
         message: data.get("message"),
+        code: data.get("code").trim(),
         expiresOn: data.get("expiresOn") || null,
         design: readDesign(data),
       };
