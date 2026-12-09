@@ -206,6 +206,13 @@ const server = createServer(async (req, res) => {
           comparison: null,
           totals: { revenueCents: 0, completed: 0, totalMinutes: 0 },
         });
+      if (url.pathname === "/api/reports/vouchers" && req.method === "GET")
+        return json({
+          from: date,
+          to: date,
+          totals: { count: 0, netCents: 0, refundCents: 0, voidCents: 0 },
+          days: [],
+        });
       if (url.pathname === "/api/appointments" && req.method === "GET") {
         const from = url.searchParams.get("from"),
           to = url.searchParams.get("to") || from;

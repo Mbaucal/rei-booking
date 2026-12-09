@@ -1,0 +1,208 @@
+import { fail, requireRole } from "./security.mjs";
+import { belgradeToday, reportOptions, shiftDate } from "./reports.mjs";
+import { ensureSalesSchema } from "./sales-schema.mjs";
+import { ensureRedemptionSchema } from "./redemption-schema.mjs";
+import { ensureVoucherChangeSchema } from "./voucher-change-schema.mjs";
+import { ensureHistoricalVoucherSalesSchema } from "./voucher-sales-import.mjs";
+import { loadHistoricalReportRows } from "./history-reports.mjs";
+
+const blank = () => ({
+  count: 0,
+  originalCents: 0,
+  refundCents: 0,
+  voidCents: 0,
+  netCents: 0,
+  knownNetRows: 0,
+  unknownNetRows: 0,
+});
+const stmt = (db, sql, ...args) => db.prepare(sql).bind(...args);
+const headers = { "Cache-Control": "no-store" };
+const sourceNames = { native: "Rei", history: "Fresha" };
+
+function sum(target, value) {
+  for (const key of Object.keys(target)) {
+    target[key] += value[key];
+    if (!Number.isSafeInteger(target[key]))
+      fail(422, "The selected voucher amounts exceed the report limit.");
+  }
+}
+
+async function voucherRows(db, { from, to, source }) {
+  await ensureHistoricalVoucherSalesSchema(db);
+  if (source !== "history") {
+    await ensureSalesSchema(db);
+    await ensureRedemptionSchema(db);
+    await ensureVoucherChangeSchema(db);
+  }
+  const empty = stmt(db, "SELECT 1 WHERE 0");
+  const nativeFrom = shiftDate(from, -1);
+  const nativeTo = shiftDate(to, 2);
+  const [native, history] = await db.batch([
+    source === "history"
+      ? empty
+      : stmt(
+          db,
+          `SELECT s.created_at AS soldAt,v.price_cents AS price,v.net_sale_cents AS net,
+                  v.closure_kind AS closure,v.closure_amount_cents AS adjustment
+           FROM sales s JOIN voucher_register v ON v.sale_id=s.id
+           WHERE s.created_at>=? AND s.created_at<=? AND v.closure_kind IS NOT 'replaced'
+           LIMIT 10001`,
+          nativeFrom.startsWith("-") ? "" : nativeFrom,
+          nativeTo.startsWith("+") ? "9999-12-31T23:59:59.999Z" : nativeTo,
+        ),
+    source === "native"
+      ? empty
+      : stmt(
+          db,
+          `SELECT sold_on AS date,
+             SUM(CASE WHEN COALESCE(voided_cents,0)<original_cents THEN 1 ELSE 0 END) AS count,
+             SUM(original_cents) AS originalCents,SUM(COALESCE(refunded_cents,0)) AS refundCents,
+             SUM(COALESCE(voided_cents,0)) AS voidCents,
+             SUM(CASE WHEN refunded_cents IS NULL OR voided_cents IS NULL THEN 0
+               ELSE original_cents-refunded_cents-voided_cents END) AS netCents,
+             SUM(refunded_cents IS NOT NULL AND voided_cents IS NOT NULL) AS knownNetRows,
+             SUM(refunded_cents IS NULL OR voided_cents IS NULL) AS unknownNetRows
+           FROM historical_voucher_sales WHERE sold_on BETWEEN ? AND ? GROUP BY sold_on`,
+          from,
+          to,
+        ),
+  ]);
+  if (native.results.length > 10000)
+    fail(422, "Choose a shorter period (maximum 10,000 Rei vouchers).");
+  const days = { native: new Map(), history: new Map() };
+  for (const row of native.results) {
+    const date = belgradeToday(new Date(row.soldAt));
+    if (date < from || date > to) continue;
+    if (!days.native.has(date)) days.native.set(date, blank());
+    sum(days.native.get(date), {
+      count: row.closure === "void" ? 0 : 1,
+      originalCents: row.price,
+      refundCents: row.closure === "refund" ? row.adjustment : 0,
+      voidCents: row.closure === "void" ? row.adjustment : 0,
+      netCents: row.net,
+      knownNetRows: 1,
+      unknownNetRows: 0,
+    });
+  }
+  for (const { date, ...row } of history.results) days.history.set(date, row);
+  return days;
+}
+
+async function treatmentDays(db, { from, to, source }) {
+  const native =
+    source === "history"
+      ? { results: [] }
+      : await stmt(
+          db,
+          `SELECT date,COUNT(*) AS count,SUM(net_cents) AS value
+           FROM appointments WHERE date BETWEEN ? AND ? AND status='done' GROUP BY date`,
+          from,
+          to,
+        ).all();
+  const days = new Map(
+    native.results.map(({ date, count, value }) => [
+      date,
+      { nativeCount: count, visits: new Set(), value, known: true },
+    ]),
+  );
+  if (source === "native") return days;
+  const { rows } = await loadHistoricalReportRows(db, { from, to });
+  for (const row of rows) {
+    if (!row.counts_as_visit || row.native_overlap) continue;
+    if (!days.has(row.date))
+      days.set(row.date, {
+        nativeCount: 0,
+        visits: new Set(),
+        value: 0,
+        known: true,
+      });
+    const day = days.get(row.date);
+    day.visits.add(row.visit_key);
+    const value =
+      row.currency === "RSD" && Number.isSafeInteger(row.source_net_sales_minor)
+        ? row.source_net_sales_minor * 10 ** (2 - row.minor_unit_digits)
+        : null;
+    if (Number.isSafeInteger(value) && Number.isSafeInteger(day.value + value))
+      day.value += value;
+    else day.known = false;
+  }
+  return days;
+}
+
+function reportCSV(daysBySource) {
+  const output = [
+    "Date,Source,Vouchers sold,Original sales (RSD),Refunded (RSD),Voided (RSD),Net sales (RSD),Rows with unknown net",
+  ];
+  const money = (value) => (value / 100).toFixed(2);
+  const dates = [
+    ...new Set([...daysBySource.native.keys(), ...daysBySource.history.keys()]),
+  ].sort();
+  for (const date of dates)
+    for (const source of ["native", "history"]) {
+      const row = daysBySource[source].get(date);
+      if (!row) continue;
+      output.push(
+        [
+          date,
+          sourceNames[source],
+          row.count,
+          money(row.originalCents),
+          money(row.refundCents),
+          money(row.voidCents),
+          row.unknownNetRows ? "" : money(row.netCents),
+          row.unknownNetRows,
+        ].join(","),
+      );
+    }
+  return "\uFEFF" + output.join("\r\n") + "\r\n";
+}
+
+export async function voucherSalesReport(request, db, user) {
+  requireRole(user, "owner");
+  const { pathname, searchParams } = new URL(request.url);
+  const options = reportOptions(searchParams, undefined, 1096);
+  const { from, to, source } = options;
+  const daysBySource = await voucherRows(db, options);
+  if (pathname.endsWith(".csv"))
+    return new Response(reportCSV(daysBySource), {
+      headers: {
+        ...headers,
+        "Content-Type": "text/csv; charset=utf-8",
+        "Content-Disposition": `attachment; filename="rei-voucher-sales-${from}-${to}.csv"`,
+      },
+    });
+  const showTreatments = searchParams.get("appointments") === "1";
+  const treatments = showTreatments
+    ? await treatmentDays(db, options)
+    : new Map();
+  const totals = blank(),
+    bySource = { native: blank(), history: blank() },
+    days = [];
+  for (let date = from; ; date = shiftDate(date, 1)) {
+    const voucher = blank();
+    for (const key of ["native", "history"]) {
+      const row = daysBySource[key].get(date);
+      if (!row) continue;
+      sum(voucher, row);
+      sum(bySource[key], row);
+    }
+    sum(totals, voucher);
+    const treatment = treatments.get(date);
+    days.push({
+      date,
+      voucher,
+      appointmentsCents:
+        showTreatments && treatment?.known !== false
+          ? (treatment?.value ?? 0)
+          : null,
+      appointmentCount: treatment
+        ? treatment.nativeCount + treatment.visits.size
+        : 0,
+    });
+    if (date === to) break;
+  }
+  return Response.json(
+    { from, to, source, totals, bySource, days },
+    { headers },
+  );
+}

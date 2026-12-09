@@ -57,6 +57,8 @@ test("Voucher Worker + D1: balances, linked treatments, concurrent use and corre
         "history-archive-schema.mjs",
         "history-source-details.mjs",
         "history-revision-schema.mjs",
+        "voucher-sales-import.mjs",
+        "voucher-sales-report.mjs",
         "history-preview-schema.mjs",
         "history-normalize.mjs",
         "history-import-plan.mjs",

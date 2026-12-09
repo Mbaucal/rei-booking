@@ -1,0 +1,81 @@
+.voucher-sales-view .report-metrics {
+  grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
+}
+
+.voucher-sales-view .report-metric strong {
+  margin-bottom: 0;
+}
+
+.voucher-sales-view .report-metric small {
+  display: block;
+  margin-top: 4px;
+  font-weight: 400;
+}
+
+.voucher-sales-view section + section {
+  margin-top: 22px;
+}
+
+.voucher-sales-table {
+  max-height: 28rem;
+  margin: 12px 0;
+}
+
+.voucher-sales-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+
+.voucher-sales-table tbody th {
+  background: var(--panel);
+  font-weight: 500;
+}
+
+.voucher-sales-table td {
+  font-variant-numeric: tabular-nums;
+}
+
+.voucher-import > summary {
+  cursor: pointer;
+  font-weight: 650;
+}
+
+.voucher-import input[type="file"] {
+  width: 100%;
+  min-width: 0;
+}
+
+.voucher-import-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  list-style: none;
+  margin: 12px 0;
+  padding: 0;
+}
+
+.voucher-import-counts strong {
+  margin-left: 2px;
+}
+
+.voucher-import-issues {
+  max-height: 12rem;
+  overflow: auto;
+  padding-left: 1.3rem;
+}
+
+.voucher-import-ack {
+  margin: 14px 0;
+}
+
+@media (max-width: 700px) {
+  .voucher-sales-view #voucher-report-filter,
+  .voucher-import .report-controls {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .voucher-import #voucher-import-file-form > label:first-child {
+    grid-column: 1 / -1;
+  }
+}

@@ -45,6 +45,7 @@ import { renderMonthly } from "./monthly.js";
 import { avatar, mountPhotoEditor } from "./photos.js";
 import { openVoucherRedemption } from "./voucher-redemption.js";
 import { renderReports } from "./reports.js";
+import { renderVoucherSales } from "./voucher-sales.js";
 import { renderReportAccess } from "./report-access.js";
 import { renderSales } from "./sales.js";
 import { mountTagEditor, mountTagSummary } from "./tag-editor.js";
@@ -625,6 +626,7 @@ async function setPage(page, initialFilters = null, navigation = {}) {
     calendar: "Calendar",
     dashboard: "Dashboard",
     reports: "Reports",
+    "voucher-reports": "Gift voucher sales",
     monthly: "Reports",
     "report-access": "Google Sheets / API",
     sales: "Sales",
@@ -643,7 +645,7 @@ async function setPage(page, initialFilters = null, navigation = {}) {
       b.classList.toggle(
         "active",
         b.dataset.page ===
-          (["monthly", "report-access"].includes(page)
+          (["monthly", "report-access", "voucher-reports"].includes(page)
             ? "reports"
             : [
                   "client-transfer",
@@ -705,11 +707,26 @@ async function setPage(page, initialFilters = null, navigation = {}) {
           download: downloadReport,
           initialFilters,
           openReports: (filters) => setPage("reports", filters),
+          openVoucherReports: (filters) => setPage("voucher-reports", filters),
           openMonthly: (filters) => setPage("monthly", filters),
           openReportAccess: () => setPage("report-access"),
         },
         page === "dashboard",
       );
+    } else if (page === "voucher-reports") {
+      const version = state.version;
+      await renderVoucherSales({
+        root: $("page-content"),
+        api,
+        esc,
+        money,
+        stamp,
+        isCurrent: () => state.version === version && owner(),
+        download: (query) =>
+          downloadReport(query, "/api/reports/vouchers.csv?"),
+        initialFilters,
+        openReports: () => setPage("reports"),
+      });
     } else if (page === "sales") {
       const version = state.version;
       await renderSales({

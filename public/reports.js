@@ -1,3 +1,5 @@
+import { renderRecentSales } from "./recent-sales.js";
+
 const groups = {
   therapist: "Therapist",
   month: "Month",
@@ -62,12 +64,49 @@ export async function renderReports(ctx, dashboard = false, snapshot = null) {
         dayBasis: "active",
       }
     : { ...viewState };
+  const voucherNavigation =
+    !snapshot && typeof ctx.openVoucherReports === "function";
   let report = null,
     sequence = 0,
     loadedQuery = "";
-  root.innerHTML = `<form id="report-filter"><div class="report-controls">${choose("preset", "Period", { last7: "Last 7 days", last30: "Last 30 days", last_month: "Last month", ...(!dashboard ? { custom: "Custom dates" } : {}) }, form.preset)}${choose("source", "Data source", { all: "All data", native: "Rei bookings", history: "Imported history" }, form.source || "all")}${!dashboard ? `<label data-custom-date><span>From</span><input type="date" name="from" value="${esc(form.from || "")}"></label><label data-custom-date><span>To</span><input type="date" name="to" value="${esc(form.to || "")}"></label>${choose("therapist", "Therapist", Object.fromEntries([["", "All therapists"], ...catalogue.therapists.map((t) => [t.id, t.name])]), form.therapist)}${choose("service", "Treatment", Object.fromEntries([["", "All treatments"], ...catalogue.services.map((s) => [s.id, `${s.name} · ${s.duration} min`])]), form.service)}${choose("status", "Status", { all: "All statuses", booked: "Booked", confirmed: "Confirmed", done: "Completed", cancelled: "Cancelled", no_show: "No-show" }, form.status)}${choose("requested", "Client request", { all: "All appointments", yes: "Requested", no: "Not requested" }, form.requested)}${choose("group", "Group by", groups, form.group)}${choose("dayBasis", "Average hours per day", { active: "Days with included treatments", calendar: "All calendar days in period" }, form.dayBasis)}` : ""}<button class="btn primary" type="submit">${dashboard ? "Refresh" : "Run report"}</button></div></form><p class="hint report-period" id="report-period"></p><div id="report-history-dates" class="toolbar" hidden></div><p class="error" id="report-error" role="alert" hidden></p><div id="report-metrics" class="report-metrics"></div>${dashboard ? '<div class="toolbar"><button class="btn" id="open-reports">Open detailed reports</button></div>' : `<div class="toolbar report-view">${choose("view", "View", { summary: "Summary", details: "Appointment list" }, form.view)}<label class="check"><input id="report-bonuses" type="checkbox" ${form.bonuses ? "checked" : ""}>Include bonus columns</label><button class="btn" id="report-export" disabled>Export CSV</button></div><div id="report-table"></div><p class="hint report-note" id="report-note"></p>`}`;
+  root.innerHTML = `<form id="report-filter"><div class="report-controls">${choose("preset", "Period", { last7: "Last 7 days", last30: "Last 30 days", last_month: "Last month", ...(!dashboard ? { custom: "Custom dates" } : {}) }, form.preset)}${choose("source", "Data source", { all: "All data", native: "Rei bookings", history: "Imported history" }, form.source || "all")}${!dashboard ? `<label data-custom-date><span>From</span><input type="date" name="from" value="${esc(form.from || "")}"></label><label data-custom-date><span>To</span><input type="date" name="to" value="${esc(form.to || "")}"></label>${choose("therapist", "Therapist", Object.fromEntries([["", "All therapists"], ...catalogue.therapists.map((t) => [t.id, t.name])]), form.therapist)}${choose("service", "Treatment", Object.fromEntries([["", "All treatments"], ...catalogue.services.map((s) => [s.id, `${s.name} · ${s.duration} min`])]), form.service)}${choose("status", "Status", { all: "All statuses", booked: "Booked", confirmed: "Confirmed", done: "Completed", cancelled: "Cancelled", no_show: "No-show" }, form.status)}${choose("requested", "Client request", { all: "All appointments", yes: "Requested", no: "Not requested" }, form.requested)}${choose("group", "Group by", groups, form.group)}${choose("dayBasis", "Average hours per day", { active: "Days with included treatments", calendar: "All calendar days in period" }, form.dayBasis)}` : ""}<button class="btn primary" type="submit">${dashboard ? "Refresh" : "Run report"}</button></div></form><p class="hint report-period" id="report-period"></p><div id="report-history-dates" class="toolbar" hidden></div><p class="error" id="report-error" role="alert" hidden></p><div id="report-metrics" class="report-metrics"></div>${dashboard && voucherNavigation ? '<div id="report-recent-sales"></div>' : ""}${dashboard ? '<div class="toolbar"><button class="btn" id="open-reports">Open detailed reports</button></div>' : `<div class="toolbar report-view">${choose("view", "View", { summary: "Summary", details: "Appointment list" }, form.view)}<label class="check"><input id="report-bonuses" type="checkbox" ${form.bonuses ? "checked" : ""}>Include bonus columns</label><button class="btn" id="report-export" disabled>Export CSV</button>${voucherNavigation ? '<button class="btn" type="button" id="report-vouchers">Gift voucher sales report</button>' : ""}</div><div id="report-table"></div><p class="hint report-note" id="report-note"></p>`}`;
   const $ = (id) => root.querySelector("#" + id);
   const filter = $("report-filter");
+  const vouchers = $("report-recent-sales");
+  function voucherOptions({ preset, source, from, to }) {
+    return {
+      preset,
+      source,
+      ...(preset === "custom" ? { from, to } : {}),
+    };
+  }
+  function openVoucherReport(options) {
+    if (isCurrent()) ctx.openVoucherReports(options);
+  }
+  async function loadRecentSales(values, seq) {
+    if (!vouchers) return;
+    const options = voucherOptions(values);
+    const openReport = () => openVoucherReport(options);
+    vouchers.innerHTML =
+      '<section class="recent-sales"><h2>Recent sales</h2><p class="hint" role="status">Loading voucher sales…</p></section>';
+    try {
+      const query = new URLSearchParams({ ...options, appointments: "1" });
+      const data = await api("/reports/vouchers?" + query);
+      if (!isCurrent() || seq !== sequence) return;
+      renderRecentSales(vouchers, {
+        data,
+        esc,
+        openReport: () =>
+          openVoucherReport({ ...options, from: data.from, to: data.to }),
+      });
+    } catch {
+      if (!isCurrent() || seq !== sequence) return;
+      vouchers.innerHTML =
+        '<section class="recent-sales"><h2>Recent sales</h2><p class="hint" role="alert">Voucher sales could not be loaded.</p><div class="toolbar"><button class="btn" type="button" id="report-sales-retry">Try again</button><button class="btn" type="button" id="report-sales-open">Gift voucher sales report</button></div></section>';
+      $("report-sales-retry").onclick = () => loadRecentSales(values, seq);
+      $("report-sales-open").onclick = openReport;
+    }
+  }
   function datesVisibility() {
     root.querySelectorAll("[data-custom-date]").forEach((el) => {
       el.hidden = filter.elements.preset.value !== "custom";
@@ -426,6 +465,7 @@ export async function renderReports(ctx, dashboard = false, snapshot = null) {
       dashboardSource = values.source;
     } else Object.assign(viewState, values);
     const query = new URLSearchParams(values).toString();
+    void loadRecentSales(values, seq);
     try {
       const next = snapshot || (await api("/reports/appointments?" + query));
       if (!isCurrent() || seq !== sequence) return;
@@ -469,6 +509,14 @@ export async function renderReports(ctx, dashboard = false, snapshot = null) {
   datesVisibility();
   if (dashboard) $("open-reports").onclick = () => openDashboardDetails();
   else {
+    if ($("report-vouchers"))
+      $("report-vouchers").onclick = () => {
+        const options =
+          report?.options || Object.fromEntries(new FormData(filter));
+        if (options.preset === "custom" && !filter.reportValidity()) return;
+        const { preset, source, from, to } = options;
+        openVoucherReport({ preset, source, from, to });
+      };
     root.querySelector('[name="view"]').onchange = (e) => {
       viewState.view = e.target.value;
       renderData();

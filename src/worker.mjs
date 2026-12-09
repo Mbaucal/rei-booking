@@ -74,6 +74,8 @@ import {
   ensureImportedTreatmentColours,
 } from "./treatment-colours.mjs";
 import { salesRoutes } from "./sales.mjs";
+import { voucherSalesImportRoutes } from "./voucher-sales-import.mjs";
+import { voucherSalesReport } from "./voucher-sales-report.mjs";
 import { appointmentTagStatements, tagRoutes } from "./tags.mjs";
 import { ensureTagSchema } from "./tag-schema.mjs";
 import { emailWebhook } from "./voucher-email.mjs";
@@ -606,6 +608,13 @@ async function routes(request, env) {
   if (photoMatch)
     return photoRoute(request, db, user, photoMatch[1], photoMatch[2]);
   if (path.startsWith("/api/sales/")) return salesRoutes(request, env, user);
+  if (path.startsWith("/api/reports/voucher-import/"))
+    return voucherSalesImportRoutes(request, db, user);
+  if (
+    ["/api/reports/vouchers", "/api/reports/vouchers.csv"].includes(path) &&
+    method === "GET"
+  )
+    return voucherSalesReport(request, db, user);
   if (path === "/api/catalogue" && method === "GET") {
     if (user.role === "owner")
       await ensureImportedTreatmentColours(db, user.id);
