@@ -125,6 +125,15 @@ export function projectAppointment(row, role) {
     });
   if ((role === "owner" || role === "reception") && row.has_tags !== undefined)
     out.hasTags = Boolean(row.has_tags);
+  if (role !== "therapist" && row.payment_method === "cash")
+    out.payment = { method: "cash" };
+  if (role !== "therapist" && row.payment_method === "package")
+    out.payment = {
+      method: "package",
+      packageId: row.payment_package_id,
+      code: row.payment_package_code,
+      applied: row.payment_package_units === 1,
+  };
   if (role === "owner")
     Object.assign(out, {
       grossCents: row.gross_cents,

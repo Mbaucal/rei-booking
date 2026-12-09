@@ -37,6 +37,8 @@ test("real Worker + D1: authenticated booking workflow, privacy and persistence"
   const options = convertV4MiniflareOptions({
     modules: [
       "worker.mjs",
+      "massage-packages.mjs",
+      "massage-package-schema.mjs",
       "account-access.mjs",
       "account-access-schema.mjs",
       "report-access.mjs",

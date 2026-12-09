@@ -1886,6 +1886,254 @@ async function secretAbsent(page, secret) {
 }
 
 try {
+  await scenario(
+    "booking packages follow the selected client and standard treatment and ignore stale lookups",
+    phone,
+    async ({ page, f, open }) => {
+      f.role = "reception";
+      f.clients.push({ id: "c2", name: "Second fictional client" });
+      const requests = [],
+        firstLookup = deferred();
+      const firstClientRequest = (address) => {
+        const url = new URL(address);
+        return (
+          url.pathname === "/api/packages/eligible" &&
+          url.searchParams.get("clientId") === "c1"
+        );
+      };
+      await page.route(/\/api\/packages\/eligible\?/, async (route) => {
+        const criteria = Object.fromEntries(
+          new URL(route.request().url()).searchParams,
+        );
+        requests.push(criteria);
+        if (criteria.clientId === "c1") await firstLookup.promise;
+        if (criteria.clientId === "c2" && requests.length === 2) {
+          await route.fulfill({
+            status: 503,
+            json: { error: "Fictional package outage" },
+          });
+          return;
+        }
+        const id = `${criteria.clientId}-${criteria.serviceId}`;
+        await route.fulfill({
+          json: {
+            packages: [{ id, code: id.toUpperCase(), remaining: 3, total: 10 }],
+          },
+        });
+      });
+      await open();
+      await add(page);
+      const method = page.locator("#booking-payment-method"),
+        picker = page.locator("#booking-package"),
+        status = page.locator("#booking-package-status");
+      assert.equal(await method.inputValue(), "");
+      assert.equal(requests.length, 0);
+      await method.selectOption("package");
+      await status.filter({ hasText: "Select an existing client" }).waitFor();
+      assert.equal(requests.length, 0);
+
+      try {
+        await Promise.all([
+          page.waitForRequest((request) => firstClientRequest(request.url())),
+          page.locator("#booking-client").selectOption("c1"),
+        ]);
+        await status.filter({ hasText: "Loading eligible packages" }).waitFor();
+        await page.locator("#booking-client").selectOption("c2");
+        await page
+          .locator("#booking-package-error")
+          .filter({ hasText: "Packages could not be loaded" })
+          .waitFor();
+        assert.equal(await picker.isDisabled(), true);
+        await page.locator("#booking-package-retry").click();
+        await picker
+          .locator('option[value="c2-s60"]')
+          .waitFor({ state: "attached" });
+        assert.equal(
+          await page.locator("#booking-package-error").isVisible(),
+          false,
+        );
+        await noPageOverflow(page, "Package payment fields");
+        const stale = page.waitForResponse((response) =>
+          firstClientRequest(response.url()),
+        );
+        firstLookup.release();
+        await stale;
+        await renderedFrames(page);
+        assert.equal(await picker.locator('option[value="c1-s60"]').count(), 0);
+        assert.equal(await picker.inputValue(), "");
+      } finally {
+        firstLookup.release();
+      }
+      await picker.selectOption("c2-s60");
+      await page.locator('#appointment-form [name="duration"]').fill("75");
+      await status.filter({ hasText: "standard treatment duration" }).waitFor();
+      assert.equal(await picker.isDisabled(), true);
+      assert.equal(requests.length, 3);
+      await page.locator("#booking-service").selectOption("s90");
+      await picker
+        .locator('option[value="c2-s90"]')
+        .waitFor({ state: "attached" });
+      assert.deepEqual(requests.at(-1), {
+        clientId: "c2",
+        serviceId: "s90",
+        duration: "90",
+      });
+      assert.equal(await method.inputValue(), "package");
+      assert.equal(await picker.inputValue(), "");
+      await page.locator("#form-save").click();
+      await page
+        .locator("#form-error")
+        .filter({ hasText: "Choose an eligible package" })
+        .waitFor();
+      assert.equal(f.writes.length, 0);
+      await picker.selectOption("c2-s90");
+      const attempts = [];
+      await page.route(/\/api\/appointments$/, async (route) => {
+        if (route.request().method() !== "POST" || attempts.length === 2) {
+          await route.fallback();
+          return;
+        }
+        attempts.push(route.request().postDataJSON().payment);
+        await route.fulfill({
+          status: 503,
+          json: { error: "Fictional uncertain save" },
+        });
+      });
+      for (let retry = 0; retry < 2; retry++) {
+        const missed = page.waitForResponse(
+          (response) =>
+            response.request().method() === "POST" &&
+            response.url().endsWith("/api/appointments") &&
+            response.status() === 503,
+        );
+        await page.locator("#form-save").click();
+        await missed;
+      }
+      assert.match(attempts[0].requestId, /^[a-f0-9-]{36}$/i);
+      assert.deepEqual(attempts[1], attempts[0]);
+      await page
+        .locator('#appointment-form [name="note"]')
+        .fill("Changed booking note");
+      await page.locator("#form-save").click();
+      await page.locator("#drawer").waitFor({ state: "hidden" });
+      assert.equal(f.writes.length, 1);
+      const {
+        method: paymentMethod,
+        packageId,
+        requestId,
+      } = f.writes[0].body.payment;
+      assert.equal(paymentMethod, "package");
+      assert.equal(packageId, "c2-s90");
+      assert.match(requestId, /^[a-f0-9-]{36}$/i);
+      assert.notEqual(requestId, attempts[0].requestId);
+      assert.equal(f.writes[0].body.duration, 90);
+    },
+  );
+  await scenario(
+    "choosing Cash for a walk-in saves once without requesting package eligibility",
+    desktop,
+    async ({ page, f, open }) => {
+      await open();
+      await add(page);
+      await page.locator("#booking-payment-method").selectOption("cash");
+      const hold = deferred();
+      f.writeWait = hold;
+      try {
+        const started = page.waitForRequest(
+          (request) =>
+            request.method() === "POST" &&
+            request.url().endsWith("/api/appointments"),
+        );
+        await page.locator("#form-save").click();
+        await started;
+        assert.equal(await page.locator("#form-save").isDisabled(), true);
+        await page.locator("#appointment-form").dispatchEvent("submit");
+        hold.release();
+        await page.locator("#drawer").waitFor({ state: "hidden" });
+        assert.equal(f.writes.length, 1);
+        assert.equal(f.writes[0].body.clientId, null);
+        assert.deepEqual(f.writes[0].body.payment, { method: "cash" });
+        assert.equal(
+          f.requests.filter(({ path }) => path === "/api/packages/eligible")
+            .length,
+          0,
+        );
+      } finally {
+        hold.release();
+      }
+    },
+  );
+  await scenario(
+    "a depleted saved package remains selected without resubmitting it on edit or drag",
+    desktop,
+    async ({ page, f, open }) => {
+      const current = {
+        method: "package",
+        packageId: "depleted",
+        code: "QA-DEPLETED",
+        applied: true,
+      };
+      f.appointments = [
+        { ...booking("package-booking", "tA", "r1", 0), payment: current },
+      ];
+      await page.route(/\/api\/packages\/eligible\?/, (route) =>
+        route.fulfill({ json: { packages: [] } }),
+      );
+      await open();
+      await selectMode(page, "rooms");
+      const appointment = page.locator('[data-appointment="package-booking"]');
+      await appointment.click();
+      await page.locator("#appointment-summary-edit").click();
+      await page
+        .locator("#booking-package-status")
+        .filter({ hasText: "No other eligible packages" })
+        .waitFor();
+      assert.equal(
+        await page.locator("#booking-payment-method").inputValue(),
+        "package",
+      );
+      assert.equal(
+        await page.locator("#booking-package").inputValue(),
+        "depleted",
+      );
+      assert.match(
+        await page
+          .locator('#booking-package option[value="depleted"]')
+          .textContent(),
+        /QA-DEPLETED/,
+      );
+      await page.locator('#appointment-form [name="start"]').fill("10:05");
+      await page.locator("#form-save").click();
+      await appointment
+        .locator(".event-time")
+        .filter({ hasText: "10:05–11:05" })
+        .waitFor();
+      assert.equal(f.writes.length, 1);
+      assert.equal("payment" in f.writes[0].body, false);
+
+      const point = await bodyPoint(appointment);
+      const moved = page.waitForResponse(
+        (response) =>
+          response.request().method() === "PUT" &&
+          response.url().endsWith("/api/appointments/package-booking"),
+      );
+      await page.mouse.move(point.x, point.y);
+      await page.mouse.down();
+      await page.mouse.move(point.x, point.y + 10, { steps: 3 });
+      await page.mouse.up();
+      assert.equal((await moved).status(), 200);
+      await page
+        .locator("#calendar-reschedule-bar")
+        .waitFor({ state: "hidden" });
+      await appointment
+        .locator(".event-time")
+        .filter({ hasText: "10:10–11:10" })
+        .waitFor();
+      assert.equal(f.writes.length, 2);
+      assert.equal("payment" in f.writes[1].body, false);
+      assert.deepEqual(f.appointments[0].payment, current);
+    },
+  );
   for (const device of [desktop, phone]) {
     await scenario(
       "report access issues a one-time key and rotates or revokes it without exposing old secrets",

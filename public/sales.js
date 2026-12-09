@@ -1,4 +1,5 @@
 import { mountClientMatches } from "./client-matches.js";
+import { renderMassagePackages } from "./massage-packages.js";
 import {
   openVoucherRedemption,
   redemptionHistoryHTML,
@@ -138,9 +139,19 @@ export async function renderSales(ctx) {
   async function list() {
     const n = ++view;
     closeDrawer();
-    root.innerHTML = `<div class="sales-heading"><div><p class="eyebrow">Sales</p><h2>Gift vouchers</h2><p class="hint">Find an issued gift, view its sale or send it to the recipient.</p></div><div class="sales-actions">${button("redeem-voucher", "Use voucher")}${button("voucher-design", "Voucher design")}${button("new-sale", "New sale", true)}</div></div>
+    root.innerHTML = `<div class="sales-heading"><div><p class="eyebrow">Sales</p><h2>Gift vouchers</h2><p class="hint">Find an issued gift, view its sale or send it to the recipient.</p></div><div class="sales-actions">${button("sales-massage-packages", "Massage packages")}${button("redeem-voucher", "Use voucher")}${button("voucher-design", "Voucher design")}${button("new-sale", "New sale", true)}</div></div>
 <form id="voucher-filters" class="sales-filters">${field("q", "Search code, buyer or recipient", filters.q, "search", 'maxlength="100"')}${field("from", "Sold from", filters.from, "date")}${field("to", "Sold through", filters.to, "date")}<label>Show<select name="view"><option value="net"${choice(filters.view, "net")}>Net sales</option><option value="all"${choice(filters.view, "all")}>All records</option></select></label><button class="btn primary" type="submit">Search</button>${button("voucher-export", "Export CSV")}</form>
 <p class="hint">Dates select the original sale period. Totals include all later adjustments to those sales. Net sales hides vouchers with zero net value.</p>${errorHTML}<p class="hint" id="voucher-count" role="status">Loading vouchers…</p><div class="table-wrap" id="voucher-register"></div><div class="sales-actions" id="voucher-pages"></div>`;
+    $("sales-massage-packages").onclick = () => {
+      const packageView = ++view;
+      drawerVersion++;
+      closeDrawer();
+      renderMassagePackages({
+        ...ctx,
+        isCurrent: () => isCurrent() && packageView === view,
+        openVouchers: () => list().catch(err),
+      });
+    };
     $("redeem-voucher").onclick = () => useVoucher();
     $("new-sale").onclick = () => startSale().catch(err);
     $("voucher-design").onclick = () => editDesign().catch(err);
