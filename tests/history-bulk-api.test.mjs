@@ -917,6 +917,146 @@ test("Whole-report history jobs: complete review, durable progress and exactly-o
     },
   );
   await t.test(
+    "Fresha refresh rejects imported contacts that contradict an inherited client link",
+    async () => {
+      const sourceHeaders = [
+        "Appt. ref.",
+        "Client",
+        "Status",
+        "Scheduled date",
+        "Duration (mins)",
+        "Appt. slot",
+        "Service",
+        "Phone",
+      ];
+      const preset = freshaHistoryPreset(sourceHeaders);
+      const config = { headers: sourceHeaders, ...preset };
+      const ref = "fresha-inherited-client-phone";
+      const sourceRow = (status, phone = "") => [
+        ref,
+        "Synthetic One",
+        status,
+        "26 Nov 2026, 10:00am",
+        "1h 0min",
+        "10:00:00-11:00:00",
+        "Fictional massage",
+        phone,
+      ];
+      const unlinked = { allowUnlinkedClients: true };
+      const acknowledgement = { acknowledgeUnlinkedClients: true };
+      const seed = await readyJob(
+        await preview([sourceRow("New")], config, false),
+        unlinked,
+      );
+      assert.equal(
+        (await finish(await accept(seed, acknowledgement))).created,
+        1,
+      );
+      const base = () =>
+        sql(
+          "SELECT * FROM history_archive WHERE source='fresha' AND ref_hash=?",
+          digest(ref),
+        ).first();
+      const original = await base();
+      assert.equal(original.client_id, null);
+      await sql(
+        "INSERT INTO history_archive_client_links(archive_id,client_id,created_by,created_at) VALUES(?,'c1','owner',?)",
+        original.id,
+        new Date().toISOString(),
+      ).run();
+      const link = () =>
+        sql(
+          "SELECT * FROM history_archive_client_links WHERE archive_id=?",
+          original.id,
+        ).first();
+      const effective = () =>
+        sql(
+          "SELECT * FROM history_archive_effective WHERE id=?",
+          original.id,
+        ).first();
+      const savedLink = await link();
+      const savedEffective = await effective();
+      assert.equal(savedEffective.client_id, "c1");
+      const freshConfig = {
+        ...config,
+        mapping: { ...preset.mapping, phone: sourceHeaders.indexOf("Phone") },
+      };
+      const refresh = { ...unlinked, refreshExisting: true };
+      for (const phone of ["0622222222", "0649999999"]) {
+        const fresh = await preview(
+          [sourceRow("No Show", phone)],
+          freshConfig,
+          false,
+        );
+        const review = await readyJob(fresh, refresh);
+        assert.equal(
+          review.canConfirm,
+          false,
+          "Conflicting source contacts cannot be refreshed",
+        );
+        assert.equal(review.counts.conflicts, 1);
+        assert.equal(review.counts.updated, 0);
+        const { rows } = await expect(
+          `/history/jobs/${review.id}?filter=blocked`,
+          "GET",
+        );
+        assert.ok(
+          rows[0].issues.some(
+            (issue) => issue.code === "identity_evidence_conflict",
+          ),
+        );
+        await expect(
+          `/history/jobs/${review.id}/confirm`,
+          "POST",
+          {
+            version: review.version,
+            requestId: randomUUID(),
+            confirmationToken: review.confirmationToken,
+            acknowledgeReview: true,
+            ...acknowledgement,
+          },
+          409,
+        );
+        await cancelJob(review);
+      }
+      const revisions = await sql(
+        "SELECT COUNT(*) AS n FROM history_archive_revisions WHERE archive_id=?",
+        original.id,
+      ).first();
+      assert.equal(revisions.n, 0);
+      assert.deepEqual(await base(), original);
+      assert.deepEqual(await effective(), savedEffective);
+      assert.deepEqual(await link(), savedLink);
+
+      const ownContact = await preview(
+        [sourceRow("No Show", "+381 61 111 1111")],
+        freshConfig,
+        false,
+      );
+      const verified = await readyJob(ownContact, refresh);
+      assert.equal(verified.canConfirm, true);
+      assert.equal(verified.counts.updated, 1);
+      const confirmed = await accept(verified);
+      await sql(
+        "UPDATE history_import_job_rows SET plan_json=json_remove(plan_json,'$.clientIdentityChecked') WHERE job_id=?",
+        confirmed.id,
+      ).run();
+      const paused = await advance(confirmed);
+      assert.equal(paused.phase, "paused");
+      assert.match(paused.reason, /predates the client identity check/);
+      assert.equal(paused.updated, 0);
+      assert.deepEqual(await effective(), savedEffective);
+
+      const reviewedAgain = await readyJob(ownContact, refresh);
+      assert.equal((await finish(await accept(reviewedAgain))).updated, 1);
+      const updated = await effective();
+      assert.equal(updated.client_id, "c1");
+      assert.equal(updated.source_status, "No Show");
+      assert.deepEqual(await base(), original);
+      assert.deepEqual(await link(), savedLink);
+    },
+  );
+  await t.test(
     "unlinked bulk import is opt-in, reviewed once, durable and duplicate-safe across chunks",
     async () => {
       const data = Array.from({ length: 63 }, (_, i) => row(`unlinked-${i}`));

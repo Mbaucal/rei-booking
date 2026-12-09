@@ -638,7 +638,8 @@ async function importStep(db, user, j, body) {
   const rows = (
     await stmt(
       db,
-      "SELECT row_num,plan_json FROM history_import_job_rows WHERE job_id=? AND processed=0 ORDER BY row_num LIMIT 50",
+      `SELECT row_num,plan_json,COALESCE(json_extract(record_json,'$.sourceClientId'),json_extract(record_json,'$.phone'),json_extract(record_json,'$.email'),json_extract(record_json,'$.instagram')) IS NOT NULL AS has_identity_evidence
+       FROM history_import_job_rows WHERE job_id=? AND processed=0 ORDER BY row_num LIMIT 50`,
       j.id,
     ).all()
   ).results;
@@ -654,6 +655,24 @@ async function importStep(db, user, j, body) {
     created = changes.length - updated;
   if (updated && !refreshExisting)
     fail(409, "The saved job is missing its Fresha update permission.");
+  if (
+    updated &&
+    rows.some((row, index) => {
+      const entry = plan[index];
+      return (
+        row.has_identity_evidence &&
+        entry.previousEvidenceHash &&
+        entry.clientId &&
+        !entry.clientIdentityChecked
+      );
+    })
+  )
+    return pause(
+      db,
+      user,
+      j,
+      "This saved Fresha review predates the client identity check. Prepare a new complete review before applying these updates.",
+    );
   const importId = randomUUID(),
     mutation = randomUUID(),
     now = Date.now(),
