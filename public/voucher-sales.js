@@ -368,6 +368,7 @@ export async function renderVoucherSales({
       <p>${count(rows.length)} voucher sales reviewed.</p>
       <ul class="voucher-import-counts"><li>New <strong>${count(counts.new)}</strong></li><li>Duplicates <strong>${count(counts.duplicates)}</strong></li><li>Conflicts <strong>${count(counts.conflicts)}</strong></li>${totals.unknownNetRows ? `<li>Unknown net <strong>${count(totals.unknownNetRows)}</strong></li>` : ""}</ul>
       <p class="hint">Reviewed amount paid ${amount(totals.originalCents)} · Recorded refunds ${amount(totals.refundCents)} · Recorded voids ${amount(totals.voidCents)}</p>
+      ${totals.unknownNetRows ? '<p class="hint">For an exact net total, include the refund and void amounts before confirming. Confirmed rows are kept as the original import evidence.</p>' : ""}
       ${issues.length ? `<ul class="voucher-import-issues">${issues.map((issue) => `<li>Data row ${safe(issue.row)} · ${safe(issue.message)}</li>`).join("")}</ul>` : ""}
       ${rows.length > 10 ? '<p class="hint">First 10 rows from the reviewed file.</p>' : ""}
       ${table("Mapped voucher sales", ["Sale reference", "Sale date", "Amount paid", "Refunds", "Voids"], previewRows)}

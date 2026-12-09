@@ -60,7 +60,7 @@ async function voucherRows(db, { from, to, source }) {
              SUM(COALESCE(voided_cents,0)) AS voidCents,
              SUM(CASE WHEN refunded_cents IS NULL OR voided_cents IS NULL THEN 0
                ELSE original_cents-refunded_cents-voided_cents END) AS netCents,
-             SUM(refunded_cents IS NOT NULL AND voided_cents IS NOT NULL) AS knownNetRows,
+             SUM(original_cents>0 AND refunded_cents IS NOT NULL AND voided_cents IS NOT NULL) AS knownNetRows,
              SUM(refunded_cents IS NULL OR voided_cents IS NULL) AS unknownNetRows
            FROM historical_voucher_sales WHERE sold_on BETWEEN ? AND ? GROUP BY sold_on`,
           from,

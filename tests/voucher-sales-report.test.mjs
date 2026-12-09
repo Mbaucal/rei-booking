@@ -281,7 +281,7 @@ test("Voucher sales import and reporting Worker + D1", async (t) => {
       assert.deepEqual(
         (await report({ from: freeDay, to: freeDay, source: "history" }))
           .totals,
-        amounts(0, 0, 0, 0, 0, 1),
+        zero,
       );
     },
   );
