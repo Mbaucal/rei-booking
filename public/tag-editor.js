@@ -417,6 +417,13 @@ export function mountTagEditor({
 
   setClient({ id: clientId });
   if (booking) {
+    root.closest("form")?.addEventListener("formrestored", () => {
+      // Retry interrupted reads without clearing either group's staged tags.
+      for (const scope of names) {
+        if (groups[scope].state === "loading") void load(scope);
+      }
+      if (picker && !picker.hidden) scheduleSuggestions(false);
+    });
     groups.appointment.target = appointmentId;
     if (appointmentId) void load("appointment");
     else {
