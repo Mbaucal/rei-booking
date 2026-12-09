@@ -31,7 +31,7 @@ export function historySourceDetailsStatement(
     .prepare(
       `INSERT INTO history_archive_source_details(archive_id,file_digest,import_id,source_row,details_json,created_at)
   SELECT a.id,json_extract(x.record_json,'$.fileDigest'),?,x.row_num,json_extract(x.record_json,'$.sourceDetails'),?
-  FROM (${reviewedRows}) x JOIN history_archive a ON a.id=x.archive_id AND a.source=x.source
+  FROM (${reviewedRows}) x JOIN history_archive_effective a ON a.id=x.archive_id AND a.source=x.source
     AND a.ref_hash=x.ref_hash AND a.line_key=x.line_key AND a.evidence_hash=x.evidence_hash
   WHERE json_type(x.record_json,'$.sourceDetails')='object'
   ORDER BY x.row_num
