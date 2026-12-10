@@ -16,6 +16,10 @@ export function calendarEventLabelAttributes(parts, client, showClientNames) {
   return `aria-label="${showClientNames ? withClient : withoutClient}" data-appointment-label="${withClient}" data-appointment-label-without-client="${withoutClient}"`;
 }
 
+export function requestedTherapistHeart() {
+  return '<span class="request-heart" title="Requested therapist" aria-hidden="true"><svg viewBox="0 0 24 24" fill="currentColor" focusable="false"><path d="M12 21.3 3.6 13a5.6 5.6 0 0 1 7.9-7.9l.5.5.5-.5a5.6 5.6 0 0 1 7.9 7.9L12 21.3Z"/></svg></span>';
+}
+
 export function calendarEventContent(a, { client, markers = "", meta = "" }) {
   return `<div class="event-content">
     <span class="event-time"><span class="event-start">${calendarTime(a.start)}</span><span class="event-time-separator">–</span><span class="event-end">${calendarTime(a.start + a.duration)}</span></span>

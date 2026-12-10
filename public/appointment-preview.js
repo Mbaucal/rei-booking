@@ -6,6 +6,8 @@ import {
   canViewClientCalendarContext,
   clientCalendarContextHTML,
 } from "./client-calendar-context.js";
+import { requestedTherapistHeart } from "./calendar-event.js";
+import { renderTagSummary } from "./tag-editor.js";
 
 const escape = (value) =>
   String(value ?? "").replace(
@@ -41,9 +43,15 @@ const dateLabel = (date) => {
       }).format(parsed);
 };
 
-export function appointmentTagIndicator({ accessible = false } = {}) {
-  return `<span class="appointment-tag-indicator" ${accessible ? 'role="img" aria-label="Has tags"' : 'aria-hidden="true"'}><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true" focusable="false"><path d="M2 3v4.4l5.8 5.8a1.2 1.2 0 0 0 1.7 0l3.7-3.7a1.2 1.2 0 0 0 0-1.7L7.4 2H3a1 1 0 0 0-1 1Z"/><circle cx="5.1" cy="5.1" r=".8" fill="currentColor" stroke="none"/></svg></span>`;
+export function appointmentTagIndicator({
+  accessible = false,
+  trigger = false,
+} = {}) {
+  return `<span class="appointment-tag-indicator" ${accessible ? 'role="img" aria-label="Has tags"' : 'aria-hidden="true"'}${trigger ? " data-appointment-tags" : ""}><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true" focusable="false"><path d="M2 3v4.4l5.8 5.8a1.2 1.2 0 0 0 1.7 0l3.7-3.7a1.2 1.2 0 0 0 0-1.7L7.4 2H3a1 1 0 0 0-1 1Z"/><circle cx="5.1" cy="5.1" r=".8" fill="currentColor" stroke="none"/></svg></span>`;
 }
+
+const tagsRegion =
+  '<div class="appointment-preview-tags tag-groups tag-summary" aria-live="polite"><p class="hint">Loading tags…</p></div>';
 
 // Whitelist again at rendering time, including when a caller accidentally passes
 // an owner-shaped object to a therapist or reception view. No client fetches.
@@ -55,6 +63,7 @@ export function appointmentDetailsHTML(
     variant = "summary",
     clientContext = null,
     showClientName = true,
+    showTags = false,
   },
 ) {
   if (isImportedAppointment(appointment))
@@ -91,10 +100,11 @@ export function appointmentDetailsHTML(
   return `<article class="appointment-summary${preview ? " is-preview" : ""}" style="--service:${color}">
     <header class="appointment-summary-heading"><p class="appointment-summary-date">${escape(dateLabel(a.date))}</p><div><h2>${escape(clock(a.start))}<span>–</span>${escape(clock(a.start + a.duration))}</h2><span class="appointment-status status-${Object.hasOwn(statuses, a.status) ? a.status : "unknown"}">${escape(status)}</span></div></header>
     ${operator && showClientName ? `<section class="appointment-summary-client"><span class="appointment-client-symbol" aria-hidden="true">${a.clientId ? escape(clientName.trim().slice(0, 1).toUpperCase()) : "◇"}</span><div><span class="appointment-detail-label">Client</span><h3>${escape(clientName)}${preview && a.hasTags === true ? appointmentTagIndicator({ accessible: true }) : ""}</h3></div></section>` : ""}
+    ${preview && operator && showTags && a.hasTags === true ? tagsRegion : ""}
     ${operator && a.clientId ? `<div${preview ? "" : ' id="summary-client-context"'} class="appointment-client-context" aria-live="polite"${context ? "" : " hidden"}>${context || ""}</div>` : ""}
     <section class="appointment-summary-treatment"><span class="appointment-detail-label">Treatment</span><h3>${escape(a.serviceName)}</h3><div class="appointment-treatment-meta"><span>${escape(a.duration)} minutes</span>${price ? `<span class="appointment-treatment-price">${escape(money(a.netCents))}${fullPrice ? `<small>Full price ${escape(money(a.grossCents))}</small>` : ""}</span>` : ""}</div></section>
     <dl class="appointment-summary-resources">${field("Therapist", therapist)}${field("Room", room + ` · Table ${a.bed + 1}`)}</dl>
-    ${requested ? `<p class="appointment-request ${fulfilled ? "is-fulfilled" : "is-reassigned"}"><span aria-hidden="true">♥</span><span><strong>${escape(requestedName)} requested</strong>${!fulfilled ? `<small>Assigned to ${escape(therapist)}</small>` : ""}</span></p>` : '<p class="appointment-no-request">No specific therapist request</p>'}
+    ${requested ? `<p class="appointment-request ${fulfilled ? "is-fulfilled" : "is-reassigned"}">${requestedTherapistHeart()}<span><strong>${escape(requestedName)} requested</strong>${!fulfilled ? `<small>Assigned to ${escape(therapist)}</small>` : ""}</span></p>` : '<p class="appointment-no-request">No specific therapist request</p>'}
     ${!preview && operator && a.note ? `<section class="appointment-summary-note"><span class="appointment-detail-label">Appointment note</span><p>${escape(a.note)}</p></section>` : ""}
     ${!preview && operator && a.createdAt && !Number.isNaN(Date.parse(a.createdAt)) ? `<p class="appointment-created">Booked on ${escape(new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: "Europe/Belgrade" }).format(new Date(a.createdAt)))}</p>` : ""}
     ${!preview && operator ? `<div class="appointment-summary-actions"><button class="btn primary" type="button" id="appointment-summary-edit">Edit appointment</button>${["booked", "confirmed"].includes(a.status) ? '<button class="btn" type="button" id="appointment-summary-reschedule">Reschedule</button>' : ""}${a.clientId ? '<button class="btn appointment-profile-action" type="button" id="appointment-summary-client">Open client profile</button>' : ""}</div>` : ""}
@@ -126,6 +136,7 @@ export function mountAppointmentPreview({
   role,
   catalogue,
   loadClientContext,
+  loadTags,
   showClientNames = () => true,
   isCurrent,
   isBusy = () => false,
@@ -144,20 +155,34 @@ export function mountAppointmentPreview({
   let anchor = null,
     showTimer,
     hideTimer,
-    contextVersion = 0,
+    previewVersion = 0,
+    pinnedTags = false,
     suppressed = null,
     inputModality = "keyboard";
   const hoverCapability = win.matchMedia?.("(any-hover: hover)");
   const scrollPositionsAtShow = new Map();
   const clientContexts = new Map();
+  const appointmentTags = new Map();
   const available = () => isCurrent() && !isBusy();
+  const stillShowing = (element, version) =>
+    version === previewVersion &&
+    anchor === element &&
+    element.isConnected &&
+    !card.hidden &&
+    available();
+  const canLoadTags = (appointment) =>
+    loadTags &&
+    (role === "owner" || role === "reception") &&
+    appointment.hasTags === true &&
+    !isImportedAppointment(appointment);
   function dismiss() {
     clearTimeout(showTimer);
     clearTimeout(hideTimer);
     if (anchor?.getAttribute("aria-describedby") === card.id)
       anchor.removeAttribute("aria-describedby");
     anchor = null;
-    contextVersion++;
+    previewVersion++;
+    pinnedTags = false;
     scrollPositionsAtShow.clear();
     card.hidden = true;
     card.innerHTML = "";
@@ -172,15 +197,33 @@ export function mountAppointmentPreview({
     card.style.maxWidth = `${Math.max(1, viewport.width - 20)}px`;
     card.style.maxHeight = `${Math.max(1, viewport.height - 20)}px`;
     card.hidden = false;
-    const position = appointmentPreviewPosition(
-      anchor.getBoundingClientRect(),
-      card.getBoundingClientRect(),
-      viewport,
-    );
+    const target = pinnedTags
+      ? anchor.querySelector("[data-appointment-tags]") || anchor
+      : anchor;
+    const rect = target.getBoundingClientRect();
+    const size = card.getBoundingClientRect();
+    const position = appointmentPreviewPosition(rect, size, viewport);
+    if (
+      pinnedTags &&
+      rect.right + size.width + 20 > viewport.left + viewport.width &&
+      rect.left - size.width - 20 < viewport.left
+    ) {
+      // On phones, keep the badge reachable for a second tap.
+      const gap = 10;
+      const above = rect.top - viewport.top - gap * 2;
+      const below = viewport.top + viewport.height - rect.bottom - gap * 2;
+      if (Math.max(above, below) > 0) {
+        const placeBelow = above < size.height && below >= above;
+        card.style.maxHeight = `${placeBelow ? below : above}px`;
+        position.top = placeBelow
+          ? rect.bottom + gap
+          : rect.top - gap - card.getBoundingClientRect().height;
+      }
+    }
     card.style.left = `${position.left}px`;
     card.style.top = `${position.top}px`;
   }
-  async function showClientContext(appointment, eventElement) {
+  async function showClientContext(appointment, eventElement, version) {
     if (
       !loadClientContext ||
       !canViewClientCalendarContext(role) ||
@@ -188,8 +231,7 @@ export function mountAppointmentPreview({
       isImportedAppointment(appointment)
     )
       return;
-    const id = appointment.clientId,
-      version = ++contextVersion;
+    const id = appointment.clientId;
     let request = clientContexts.get(id);
     if (!request) {
       request = Promise.resolve().then(() => loadClientContext(id));
@@ -197,14 +239,7 @@ export function mountAppointmentPreview({
     }
     try {
       const data = await request;
-      if (
-        version !== contextVersion ||
-        anchor !== eventElement ||
-        card.hidden ||
-        !available() ||
-        !anchor.isConnected
-      )
-        return;
+      if (!stillShowing(eventElement, version)) return;
       const region = card.querySelector(".appointment-client-context");
       region.innerHTML = clientCalendarContextHTML(data, role);
       region.hidden = !region.firstElementChild;
@@ -213,7 +248,29 @@ export function mountAppointmentPreview({
       if (clientContexts.get(id) === request) clientContexts.delete(id);
     }
   }
-  function show(eventElement) {
+  async function showAppointmentTags(appointment, eventElement, version) {
+    const id = appointment.id;
+    let request = appointmentTags.get(id);
+    if (!request) {
+      request = Promise.resolve().then(() => loadTags(appointment));
+      appointmentTags.set(id, request);
+    }
+    try {
+      const data = await request;
+      if (!stillShowing(eventElement, version)) return;
+      const region = card.querySelector(".appointment-preview-tags");
+      renderTagSummary(region, data);
+      if (!region.firstElementChild) region.textContent = "No tags";
+      positionCard();
+    } catch {
+      if (appointmentTags.get(id) === request) appointmentTags.delete(id);
+      if (!stillShowing(eventElement, version)) return;
+      card.querySelector(".appointment-preview-tags").textContent =
+        "Tags could not be loaded.";
+      positionCard();
+    }
+  }
+  function show(eventElement, tagsOnly = false) {
     clearTimeout(showTimer);
     clearTimeout(hideTimer);
     if (
@@ -225,15 +282,24 @@ export function mountAppointmentPreview({
     const appointment = appointments.find(
       (a) => a.id === eventElement.dataset.appointment,
     );
-    if (!appointment) return;
+    if (!appointment || (tagsOnly && !canLoadTags(appointment))) return;
     if (anchor !== eventElement) dismiss();
     anchor = eventElement;
-    card.innerHTML = appointmentDetailsHTML(appointment, {
-      role,
-      catalogue,
-      variant: "preview",
-      showClientName: showClientNames(),
-    });
+    pinnedTags = tagsOnly;
+    const version = ++previewVersion;
+    const withTags = Boolean(canLoadTags(appointment));
+    card.className = tagsOnly
+      ? "appointment-hover is-tags-only"
+      : "appointment-hover";
+    card.innerHTML = tagsOnly
+      ? tagsRegion
+      : appointmentDetailsHTML(appointment, {
+          role,
+          catalogue,
+          variant: "preview",
+          showClientName: showClientNames(),
+          showTags: withTags,
+        });
     positionCard();
     for (let node = root; node; node = node.parentElement)
       scrollPositionsAtShow.set(node, {
@@ -241,9 +307,11 @@ export function mountAppointmentPreview({
         left: node.scrollLeft,
       });
     anchor.setAttribute("aria-describedby", card.id);
-    void showClientContext(appointment, eventElement);
+    if (!tagsOnly) void showClientContext(appointment, eventElement, version);
+    if (withTags) void showAppointmentTags(appointment, eventElement, version);
   }
   function leave() {
+    if (pinnedTags) return;
     clearTimeout(showTimer);
     clearTimeout(hideTimer);
     hideTimer = setTimeout(dismiss, 180);
@@ -251,6 +319,7 @@ export function mountAppointmentPreview({
   const eventAt = (target) => target?.closest?.("[data-appointment]");
   listen(root, "pointerover", (event) => {
     if (
+      pinnedTags ||
       event.pointerType === "touch" ||
       event.buttons ||
       hoverCapability?.matches === false
@@ -286,6 +355,7 @@ export function mountAppointmentPreview({
     // A tap can focus a card before its click. Showing a clamped tooltip here
     // would cover the finger and may steal that click from the appointment.
     if (
+      pinnedTags ||
       inputModality === "touch" ||
       (hoverCapability?.matches === false && inputModality !== "keyboard")
     )
@@ -306,7 +376,13 @@ export function mountAppointmentPreview({
     "pointerdown",
     (event) => {
       inputModality = event.pointerType === "touch" ? "touch" : "pointer";
-      if (card.contains(event.target)) return;
+      if (
+        card.contains(event.target) ||
+        (pinnedTags &&
+          eventAt(event.target) === anchor &&
+          event.target.closest("[data-appointment-tags]"))
+      )
+        return;
       suppressed = eventAt(event.target);
       dismiss();
     },
@@ -361,6 +437,15 @@ export function mountAppointmentPreview({
   }
   return {
     dismiss,
+    toggleTags(eventElement) {
+      if (pinnedTags && anchor === eventElement) {
+        suppressed = eventElement;
+        dismiss();
+        return;
+      }
+      suppressed = null;
+      show(eventElement, true);
+    },
     dispose() {
       dismiss();
       lifecycle.abort();

@@ -763,6 +763,7 @@ export function mountCalendarReschedule({
     // A new deliberate gesture may act immediately; only the synthetic click
     // from the completed move remains suppressed.
     if (!draft) suppressUntil = 0;
+    if (!draft && event.target.closest("[data-appointment-tags]")) return;
     const card = activeCard(event.target);
     if (!card) return;
     if (draft && !matches(card, draft.kind, draft.original.id)) {

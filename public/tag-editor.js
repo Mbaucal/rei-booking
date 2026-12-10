@@ -35,6 +35,26 @@ function chips(list, labels, remove) {
   }
 }
 
+export function loadAppointmentTags(api, appointmentId, clientId) {
+  const params = new URLSearchParams({ appointmentId });
+  if (clientId) params.set("clientId", clientId);
+  return api("/tags?" + params);
+}
+
+export function renderTagSummary(root, data, prefix) {
+  const groups = scopes.map((scope) => [scope, tagsFor(data, scope)]);
+  root.replaceChildren();
+  for (const [scope, labels] of groups) {
+    if (!labels.length) continue;
+    const group = root.ownerDocument.createElement("div");
+    group.className = "tag-group";
+    if (prefix) group.id = `${prefix}-${scope}-tags`;
+    group.innerHTML = `<h4>${titles[scope]} tags</h4><ul class="tag-list tag-list-${scope}"></ul>`;
+    chips(group.querySelector("ul"), labels);
+    root.append(group);
+  }
+}
+
 export function mountTagSummary({
   root,
   api,
@@ -48,23 +68,11 @@ export function mountTagSummary({
     request === version && root.isConnected && isCurrent();
   async function load() {
     const request = ++version;
-    const params = new URLSearchParams({ appointmentId });
-    if (clientId) params.set("clientId", clientId);
     root.innerHTML = '<p class="hint" role="status">Loading tags…</p>';
     try {
-      const data = await api("/tags?" + params);
+      const data = await loadAppointmentTags(api, appointmentId, clientId);
       if (!current(request)) return;
-      const groups = scopes.map((scope) => [scope, tagsFor(data, scope)]);
-      root.replaceChildren();
-      for (const [scope, labels] of groups) {
-        if (!labels.length) continue;
-        const group = root.ownerDocument.createElement("div");
-        group.className = "tag-group";
-        group.id = `summary-${scope}-tags`;
-        group.innerHTML = `<h4>${titles[scope]} tags</h4><ul class="tag-list tag-list-${scope}"></ul>`;
-        chips(group.querySelector("ul"), labels);
-        root.append(group);
-      }
+      renderTagSummary(root, data, "summary");
     } catch {
       if (!current(request)) return;
       root.innerHTML =

@@ -142,6 +142,7 @@ function fixture() {
       },
     ],
     appointments: [],
+    appointmentTags: new Map(),
     calendarHistory: [],
     blocks: [],
     blockWrites: [],
@@ -591,8 +592,13 @@ const server = createServer(async (req, res) => {
         return json({ clients: response?.clients || f.clients });
       }
       if (url.pathname === "/api/clients/matches") return json({ matches: [] });
-      if (url.pathname === "/api/tags" && req.method === "GET")
-        return json({ clientTags: [], appointmentTags: [] });
+      if (url.pathname === "/api/tags" && req.method === "GET") {
+        const id = url.searchParams.get("appointmentId");
+        await f.delayed.get("tags:" + id)?.promise;
+        return json(
+          f.appointmentTags.get(id) ?? { clientTags: [], appointmentTags: [] },
+        );
+      }
       if (
         req.method === "GET" &&
         /^\/api\/clients\/[^/]+\/calendar-context$/.test(url.pathname)
@@ -4595,6 +4601,198 @@ try {
       },
     );
   }
+  await scenario(
+    "Calendar tag preview loads scoped names on hover and keyboard without reopening after dismissal",
+    desktop,
+    async ({ page, f, open }) => {
+      f.appointments = [
+        {
+          ...booking("tag-quick", "tA", "r1", 0, 675, 90),
+          hasTags: true,
+          requestedTherapistId: "tA",
+        },
+        { ...booking("tag-late", "tB", "r1", 1, 675), hasTags: true },
+        {
+          ...booking("tag-free", "tC", "r2", 0, 675),
+          serviceName: "Fictional untagged treatment",
+        },
+      ];
+      const late = deferred();
+      f.delayed.set("tags:tag-late", late);
+      const clientLabel = "Fictional client preference";
+      const visitLabel = "Fictional visit <img src=x> tag";
+      const lateLabel = "Fictional delayed tag";
+      f.appointmentTags.set("tag-quick", {
+        clientTags: [clientLabel],
+        appointmentTags: [visitLabel],
+      });
+      f.appointmentTags.set("tag-late", {
+        clientTags: [],
+        appointmentTags: [lateLabel],
+      });
+      const tagRequests = () =>
+        f.requests
+          .filter(({ path }) => path === "/api/tags")
+          .map(({ query }) => Object.fromEntries(new URLSearchParams(query)));
+      await open();
+      await selectMode(page, "therapists");
+      const event = page.locator('[data-appointment="tag-quick"]');
+      const badge = event.locator("[data-appointment-tags]");
+      const hover = page.locator("#appointment-hover");
+      const tags = hover.locator(".appointment-preview-tags");
+      const drawer = page.locator("#drawer");
+      await badge.waitFor();
+      assert.deepEqual(tagRequests(), []);
+      await badge.hover();
+      await tags
+        .locator(".tag-list-client")
+        .getByText(clientLabel, { exact: true })
+        .waitFor();
+      assert.equal(
+        await tags.locator(".tag-list-appointment").innerText(),
+        visitLabel,
+      );
+      assert.equal(await tags.locator("img").count(), 0);
+      assert.equal(await drawer.isVisible(), false);
+      assert.deepEqual(tagRequests(), [
+        { appointmentId: "tag-quick", clientId: "c1" },
+      ]);
+
+      await page.locator("#calendar-date").hover();
+      await hover.waitFor({ state: "hidden" });
+      await page.locator('[data-kind="therapist"][data-resource="tA"]').focus();
+      await page.keyboard.press("Tab");
+      assert.equal(
+        await event.evaluate((element) => element === document.activeElement),
+        true,
+      );
+      await tags.getByText(clientLabel, { exact: true }).waitFor();
+      assert.equal(
+        await event.getAttribute("aria-describedby"),
+        "appointment-hover",
+      );
+      assert.equal(
+        tagRequests().length,
+        1,
+        "Keyboard reopening reuses the loaded names",
+      );
+      await page.keyboard.press("Escape");
+      await hover.waitFor({ state: "hidden" });
+      assert.equal(
+        await event.evaluate((element) => element === document.activeElement),
+        true,
+      );
+
+      const requested = page.waitForRequest((request) => {
+        const url = new URL(request.url());
+        return (
+          url.pathname === "/api/tags" &&
+          url.searchParams.get("appointmentId") === "tag-late"
+        );
+      });
+      await page
+        .locator('[data-appointment="tag-late"] [data-appointment-tags]')
+        .hover();
+      const pending = await requested;
+      await page.locator("#calendar-date").hover();
+      await hover.waitFor({ state: "hidden" });
+      await page.locator('[data-appointment="tag-free"]').hover();
+      await hover
+        .getByText("Fictional untagged treatment", { exact: true })
+        .waitFor();
+      const finished = page.waitForResponse(
+        (response) => response.request() === pending,
+      );
+      late.release();
+      await finished;
+      await renderedFrames(page);
+      assert.equal(
+        await hover.locator(".appointment-preview-tags:visible").count(),
+        0,
+      );
+      assert.equal(
+        await hover.getByText(lateLabel, { exact: true }).count(),
+        0,
+      );
+      assert.deepEqual(
+        tagRequests().map(({ appointmentId }) => appointmentId),
+        ["tag-quick", "tag-late"],
+      );
+      assert.equal(await drawer.isVisible(), false);
+      assert.deepEqual(f.writes, []);
+    },
+  );
+  await scenario(
+    "Calendar tag preview badge pins on phone and keeps normal appointment taps",
+    phone,
+    async ({ page, f, open }) => {
+      f.role = "reception";
+      f.appointments = [
+        {
+          ...booking("tag-touch", "tA", "r1", 0, 675, 90),
+          hasTags: true,
+          requestedTherapistId: "tA",
+        },
+      ];
+      const clientLabel = "Fictional phone client tag";
+      const visitLabel = "Fictional phone appointment tag";
+      f.appointmentTags.set("tag-touch", {
+        clientTags: [clientLabel],
+        appointmentTags: [visitLabel],
+      });
+      const tagReads = () =>
+        f.requests.filter(({ path }) => path === "/api/tags");
+      await open();
+      await selectMode(page, "therapists");
+      const event = page.locator('[data-appointment="tag-touch"]');
+      const badge = event.locator("[data-appointment-tags]");
+      const hover = page.locator("#appointment-hover");
+      const tags = hover.locator(".appointment-preview-tags");
+      const drawer = page.locator("#drawer");
+      await badge.waitFor();
+      assert.equal(tagReads().length, 0);
+      await badge.tap();
+      await tags
+        .locator(".tag-list-client")
+        .getByText(clientLabel, { exact: true })
+        .waitFor();
+      assert.equal(
+        await tags.locator(".tag-list-appointment").innerText(),
+        visitLabel,
+      );
+      assert.equal(
+        await hover.evaluate((node) => node.classList.contains("is-tags-only")),
+        true,
+      );
+      assert.equal(await drawer.isVisible(), false);
+      assert.equal(
+        await page.locator("#calendar-reschedule-bar").isVisible(),
+        false,
+      );
+      await withinViewport(page, hover, "Pinned tag preview");
+      await badge.tap();
+      await hover.waitFor({ state: "hidden" });
+      await badge.tap();
+      await hover.waitFor({ state: "visible" });
+      await page
+        .locator("#calendar-headers")
+        .getByText("Time", { exact: true })
+        .tap();
+      await hover.waitFor({ state: "hidden" });
+      assert.equal(tagReads().length, 1);
+      await badge.tap();
+      await hover.waitFor({ state: "visible" });
+      const point = await bodyPoint(event);
+      await page.touchscreen.tap(point.x, point.y);
+      await drawer.locator(".appointment-summary").waitFor();
+      await hover.waitFor({ state: "hidden" });
+      assert.equal(
+        await page.locator("#calendar-reschedule-bar").isVisible(),
+        false,
+      );
+      assert.deepEqual(f.writes, []);
+    },
+  );
   for (const role of ["reception", "therapist"]) {
     await scenario(
       `${role} hover and summary enforce field privacy`,
@@ -4649,6 +4847,7 @@ try {
           assert.ok(
             !f.requests.some(({ path }) => path.endsWith("/calendar-context")),
           );
+          assert.ok(!f.requests.some(({ path }) => path === "/api/tags"));
           assert.doesNotMatch(
             await summary.textContent(),
             /Fictional Long-Name|PRIVATE QA/,
@@ -4677,6 +4876,7 @@ try {
     desktop,
     async ({ page, f, open }) => {
       const target = denseSchedule(f);
+      target.hasTags = true;
       await open();
       await denseView(page);
       const point = await bodyPoint(
@@ -4741,7 +4941,7 @@ try {
     "touch swipe scrolls; long press selects a cancellable draft with fixed feedback",
     phone,
     async ({ page, f, open }) => {
-      denseSchedule(f);
+      denseSchedule(f).hasTags = true;
       await open();
       await denseView(page);
       const event = page.locator('[data-appointment="dense-target"]');
