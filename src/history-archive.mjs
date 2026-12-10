@@ -421,7 +421,10 @@ async function review(db, user, body, { refreshExisting = false } = {}) {
       (chosen &&
         ["phone", "email", "instagram"].some((field) => {
           const source = historyPreviewContactKey(field, entry.record[field]),
-            target = historyPreviewContactKey(field, chosen[field]);
+            target =
+              field === "phone"
+                ? chosen.phone_key
+                : historyPreviewContactKey(field, chosen[field]);
           return source && target && source !== target;
         }))
     )
