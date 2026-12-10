@@ -2096,6 +2096,167 @@ try {
   }
   for (const device of [desktop, phone]) {
     await scenario(
+      "package rename preserves its ID and prepares a private purchase confirmation",
+      device,
+      async ({ page, f, open }) => {
+        const buyer = f.clients[0];
+        buyer.email = "package.buyer@example.test";
+        const lastVisitDate = "2026-10-23";
+        const sharedBuyer = "Private QA Shared Recipient";
+        const originalName = "Fictional original massage package";
+        const newName = "Terapija za leđa & vrat";
+        let saved = {
+          id: "p-confirmation",
+          code: "PKG-QA-CONF-64001",
+          name: originalName,
+          buyerClientId: buyer.id,
+          buyerName: buyer.name,
+          total: 10,
+          remaining: 9,
+          serviceIds: ["s60"],
+          services: [{ id: "s60", duration: 60 }],
+          sale: { amountCents: 3900000, paymentMethod: "cash", date },
+          shared: [{ clientId: "c2", name: sharedBuyer, limit: 2, used: 1 }],
+          uses: [
+            {
+              id: "restricted-visit",
+              clientId: "c2",
+              clientName: sharedBuyer,
+              date: lastVisitDate,
+              source: "manual",
+              status: "recorded",
+              consumesUse: true,
+            },
+          ],
+          version: 7,
+        };
+        const updates = [],
+          unexpectedRequests = [];
+        await page.addInitScript(() => {
+          Object.defineProperty(navigator, "clipboard", {
+            configurable: true,
+            value: {
+              writeText: async (value) => {
+                window.qaPackageConfirmationClipboard = value;
+              },
+            },
+          });
+        });
+        await page.route("**/*", (route) => {
+          const request = route.request(),
+            url = new URL(request.url());
+          if (
+            url.origin !== origin ||
+            (url.pathname.startsWith("/api/") && request.method() !== "GET")
+          ) {
+            unexpectedRequests.push(`${request.method()} ${url.pathname}`);
+            return route.abort();
+          }
+          return route.fallback();
+        });
+        await mockEmptyGiftVoucherRegister(page);
+        await page.route(/\/api\/packages(?:\/[^/?]+)?$/, (route) => {
+          const request = route.request();
+          const id = new URL(request.url()).pathname.split("/")[3];
+          if (!id) {
+            const { uses, ...summary } = saved;
+            assert.equal(request.method(), "GET");
+            return route.fulfill({ json: { packages: [summary] } });
+          }
+          assert.equal(id, saved.id);
+          if (request.method() === "PUT") {
+            assert.equal(request.headers()["x-csrf-token"], "fixture-csrf");
+            const body = request.postDataJSON();
+            assert.deepEqual(body, { version: 7, name: newName });
+            updates.push(body);
+            saved = { ...saved, name: body.name, version: saved.version + 1 };
+          } else assert.equal(request.method(), "GET");
+          return route.fulfill({ json: { package: saved } });
+        });
+        const buyerReads = () =>
+          f.requests.filter(({ path }) => path === "/api/clients/" + buyer.id);
+        await open();
+        await navigate(page, "sales");
+        await page.locator("#sales-massage-packages").click();
+        const row = page.locator('[data-package-id="p-confirmation"]');
+        await row.click();
+        const drawer = page.locator("#drawer");
+        const name = drawer.locator("#package-manage-name");
+        await name.waitFor();
+        assert.equal(await name.inputValue(), originalName);
+        await name.fill(newName);
+        await page.locator("#package-save").click();
+        await drawer.waitFor({ state: "hidden" });
+        await row.getByText(newName, { exact: true }).waitFor();
+        assert.match(await row.innerText(), /PKG-QA-CONF-64001[\s\S]*9 of 10/);
+        assert.equal(updates.length, 1);
+        await row.click();
+        await drawer.getByText(newName, { exact: true }).waitFor();
+        await drawer.locator(`time[datetime="${lastVisitDate}"]`).waitFor();
+        assert.equal(await name.inputValue(), newName);
+        assert.equal(buyerReads().length, 0);
+
+        const panel = drawer.locator("[data-package-confirmation]");
+        const disclosure = panel.locator("summary", {
+          hasText: "Purchase confirmation",
+        });
+        const message = panel.locator("#package-confirmation-message");
+        assert.equal(await message.isVisible(), false);
+        await disclosure.click();
+        await page.waitForFunction(
+          (value) =>
+            document.querySelector("#package-confirmation-email")?.value ===
+            value,
+          buyer.email,
+        );
+        assert.equal(buyerReads().length, 1);
+        assert.equal(await message.evaluate((node) => node.readOnly), true);
+        const prepared = await message.inputValue();
+        assert.ok(prepared.includes(newName));
+        assert.ok(prepared.includes(saved.code));
+        assert.match(prepared, /\b10 masaža\b/u);
+        assert.match(prepared, /Kupljeno 1\. oktobar 2026\./);
+        assert.match(prepared, /Plaćeno 39\.000\s+RSD/);
+        assert.doesNotMatch(
+          prepared,
+          /Private QA Shared Recipient|23\. oktobar 2026|2026-10-23|9 of 10|restricted-visit/,
+        );
+        await message.scrollIntoViewIfNeeded();
+        await capture(page, `${device.name}-massage-package-confirmation`);
+
+        const recipient = panel.locator("#package-confirmation-email");
+        const draftLink = panel.locator("#package-confirmation-mail");
+        async function checkDraft(destination) {
+          const draft = new URL(await draftLink.getAttribute("href"));
+          assert.equal(draft.protocol, "mailto:");
+          assert.equal(decodeURIComponent(draft.pathname), destination);
+          assert.equal(
+            draft.searchParams.get("subject"),
+            `Potvrda kupovine paketa · ${newName}`,
+          );
+          assert.equal(
+            draft.searchParams.get("body")?.replace(/\r\n/g, "\n"),
+            prepared,
+          );
+        }
+        await checkDraft(buyer.email);
+        await recipient.fill("not-an-email");
+        assert.equal(await draftLink.getAttribute("href"), null);
+        const alternate = "package.receipts+review@example.test";
+        await recipient.fill(alternate);
+        await checkDraft(alternate);
+        await panel.locator("#package-confirmation-copy").click();
+        await page.waitForFunction(
+          (value) => window.qaPackageConfirmationClipboard === value,
+          prepared,
+        );
+        assert.equal(updates.length, 1);
+        assert.deepEqual(unexpectedRequests, []);
+      },
+    );
+  }
+  for (const device of [desktop, phone]) {
+    await scenario(
       "package sales keep the calendar use and record a dated manual use in the same checklist",
       device,
       async ({ page, f, open }) => {

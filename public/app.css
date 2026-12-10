@@ -1547,9 +1547,48 @@ tr:last-child td {
   font-size: 19px;
   overflow-wrap: anywhere;
 }
+.package-overview > label {
+  margin-top: 9px;
+}
 #package-sale-info {
   color: var(--muted);
   font-size: 13px;
+}
+.package-confirmation {
+  margin: 0 0 16px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.package-confirmation > summary {
+  min-height: 44px;
+  padding: 12px 14px;
+  cursor: pointer;
+  color: var(--green-dark);
+  font-weight: 600;
+}
+.package-confirmation-content {
+  display: grid;
+  gap: 10px;
+  padding: 0 14px 14px;
+}
+.package-confirmation-content input,
+.package-confirmation-content textarea {
+  width: 100%;
+  min-width: 0;
+}
+.package-confirmation-content textarea {
+  line-height: 1.25;
+  resize: vertical;
+}
+.package-confirmation-content a[aria-disabled="true"] {
+  cursor: default;
+  opacity: 0.6;
+}
+#package-confirmation-status {
+  margin: 0;
+}
+#package-confirmation-status:empty {
+  display: none;
 }
 .package-checklist {
   display: grid;

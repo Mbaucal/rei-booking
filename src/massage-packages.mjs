@@ -257,27 +257,57 @@ async function issuePackage(db, user, input) {
   }
   return Response.json({ package: await readPackage(db, id) }, { status: 201 });
 }
-async function editSharedClients(db, user, id, input) {
+async function editPackage(db, user, id, input) {
+  if (!Object.hasOwn(input, "name") && !Object.hasOwn(input, "shared"))
+    fail(400, "Enter a package name or select clients to share it with.");
   const previous = await readPackage(db, id, false),
-    shared = sharedClients(input.shared, previous.buyerClientId),
-    version = integer(input.version, 1, 100000000, "package version"),
-    mutationId = randomUUID(),
-    now = new Date().toISOString();
+    shared = Object.hasOwn(input, "shared")
+      ? sharedClients(input.shared, previous.buyerClientId)
+      : null,
+    name = Object.hasOwn(input, "name")
+      ? text(input.name, 100, "package name")
+      : previous.name,
+    version = integer(input.version, 1, 100000000, "package version");
   if (version !== previous.version)
     fail(409, "This package changed. Refresh and review it.");
-  const previousShared = previous.shared.map(({ clientId, limit }) => ({
-    clientId,
-    limit,
-  }));
-  let results;
-  try {
-    results = await db.batch([
+  const renamed = name !== previous.name;
+  if (!renamed && shared === null)
+    return Response.json({ package: await readPackage(db, id) });
+
+  const mutationId = randomUUID(),
+    now = new Date().toISOString(),
+    queries = [
       db
         .prepare(
           `UPDATE massage_packages SET version=version+1,mutation_id=?,updated_by=?,updated_at=?
        WHERE id=? AND version=? RETURNING id`,
         )
         .bind(mutationId, user.id, now, id, version),
+    ];
+  if (renamed) {
+    queries.push(
+      db
+        .prepare(
+          `INSERT INTO massage_package_names(package_id,name)
+       SELECT id,? FROM massage_packages WHERE id=? AND mutation_id=?
+       ON CONFLICT(package_id) DO UPDATE SET name=excluded.name`,
+        )
+        .bind(name, id, mutationId),
+      db
+        .prepare(
+          `INSERT INTO audit_log(actor_id,action,entity,entity_id,before_json,after_json,created_at)
+       SELECT ?,'rename_package','massage_package',id,json_object('name',?),json_object('name',?),?
+       FROM massage_packages WHERE id=? AND mutation_id=?`,
+        )
+        .bind(user.id, previous.name, name, now, id, mutationId),
+    );
+  }
+  if (shared !== null) {
+    const previousShared = previous.shared.map(({ clientId, limit }) => ({
+      clientId,
+      limit,
+    }));
+    queries.push(
       db
         .prepare(
           `DELETE FROM massage_package_shared WHERE package_id=? AND EXISTS (
@@ -300,7 +330,11 @@ async function editSharedClients(db, user, id, input) {
           id,
           mutationId,
         ),
-    ]);
+    );
+  }
+  let results;
+  try {
+    results = await db.batch(queries);
   } catch (error) {
     catalogueWriteError(error);
   }
@@ -431,7 +465,7 @@ export async function massagePackageRoutes(request, db, user) {
   }
   if (match && request.method === "PUT") {
     await ensureMassagePackageSchema(db);
-    return editSharedClients(db, user, match[1], await readJSON(request));
+    return editPackage(db, user, match[1], await readJSON(request));
   }
   if (usage && request.method === "POST" && !usage[2]) {
     await ensureMassagePackageSchema(db);

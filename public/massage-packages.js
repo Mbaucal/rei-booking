@@ -1,3 +1,5 @@
+import { mountPackageConfirmation } from "./package-confirmation.js";
+
 const TOTAL = 10;
 const DEFAULT_NAME = "10-massage package";
 const packageName = (item) => item.name || DEFAULT_NAME;
@@ -215,9 +217,8 @@ export function renderMassagePackages({
         ]),
       ),
       detail = null,
-      sharingVersion = null,
-      sharingBasis = null,
-      sharingConflict = false,
+      editBase = null,
+      editConflicts = {},
       operation = false,
       visitOpen = false;
     const endpoint = existing
@@ -227,7 +228,7 @@ export function renderMassagePackages({
     showDrawer(
       existing ? packageName(existing) : "Issue massage package",
       existing ? `Package ID · ${existing.code}` : `${TOTAL} massages`,
-      `${existing ? `<section class="package-overview" aria-label="Package information"><span class="hint">Package owner</span><strong>${esc(existing.buyerName)}</strong><p class="hint">${servicesFor(existing).map(esc).join(", ")}</p><p id="package-sale-info"></p></section>${checklistHTML()}` : ""}
+      `${existing ? `<section class="package-overview" aria-label="Package information"><span class="hint">Package owner</span><strong>${esc(existing.buyerName)}</strong><p class="hint">${servicesFor(existing).map(esc).join(", ")}</p><p id="package-sale-info"></p><label>Package name<input id="package-manage-name" name="name" form="package-form" maxlength="100" value="${esc(packageName(existing))}" required disabled></label><div id="package-sharing-conflict" hidden><p class="hint" role="status">Package details changed in another view. Load the current values for the conflicting fields before saving.</p><button class="btn" id="package-sharing-reload" type="button">Load current package details</button></div></section><section data-package-confirmation></section>${checklistHTML()}` : ""}
 <form class="sales-form" id="package-form">
 <fieldset class="sales-form" id="package-form-fields">
 ${
@@ -248,14 +249,24 @@ ${
 }
 <fieldset><legend>Share with other clients</legend><p class="hint">Each limit is the most that client can use from the same package balance.</p>${searchHTML("share", "Search another client by name")}
 <div id="package-shared-list" class="cart-items"></div></fieldset>
-</fieldset>${existing ? '<div id="package-sharing-conflict" hidden><p class="hint">Sharing changed in another view. Load current sharing before saving these edits.</p><button class="btn" id="package-sharing-reload" type="button">Load current sharing</button></div>' : '<p class="hint" id="package-issue-status" role="status" hidden></p>'}<p id="package-form-error" class="error" role="alert" hidden></p></form>`,
+</fieldset>${existing ? "" : '<p class="hint" id="package-issue-status" role="status" hidden></p>'}<p id="package-form-error" class="error" role="alert" hidden></p></form>`,
     );
     const form = $("package-form"),
       fields = $("package-form-fields"),
-      error = $("package-form-error");
+      error = $("package-form-error"),
+      nameInput = $("package-manage-name");
     const current = () => isCurrent() && form.isConnected && $("drawer").open;
+    const confirmation = existing
+      ? mountPackageConfirmation({
+          root: $("drawer-content").querySelector(
+            "[data-package-confirmation]",
+          ),
+          api,
+          isCurrent: current,
+        })
+      : null;
     $("drawer-footer").innerHTML =
-      `<button class="btn" id="package-cancel" type="button">${existing ? "Close" : "Cancel"}</button><button class="btn primary" form="package-form" id="package-save" type="submit"${existing || !active.length ? " disabled" : ""}>${existing ? "Save sharing" : "Issue package"}</button>`;
+      `<button class="btn" id="package-cancel" type="button">${existing ? "Close" : "Cancel"}</button><button class="btn primary" form="package-form" id="package-save" type="submit"${existing || !active.length ? " disabled" : ""}>${existing ? "Save changes" : "Issue package"}</button>`;
     const save = $("package-save");
     function focusPackage(id) {
       const row = root.querySelector(`[data-package-id="${CSS.escape(id)}"]`);
@@ -306,7 +317,13 @@ ${
       const busy = Boolean(operation);
       const pending = pendingVisits.get(item.id);
       fields.disabled = !detail || operation === "sharing";
-      save.disabled = !detail || busy || sharingConflict || Boolean(pending);
+      nameInput.disabled = fields.disabled;
+      save.disabled =
+        !detail ||
+        busy ||
+        editConflicts.name ||
+        editConflicts.grants ||
+        Boolean(pending);
       $("package-sharing-reload").disabled = busy;
       $("package-usage-refresh").disabled = busy;
       $("package-balance").textContent =
@@ -394,24 +411,40 @@ ${
       $("package-use-cancel").disabled = busy || Boolean(pending);
     }
 
-    function applyDetails(item) {
+    function applyDetails(item, useCurrent = false) {
       detail = item;
-      const saved = grantsFingerprint(item.shared);
-      const draftChanged =
-        sharingBasis !== null &&
-        sharingBasis !== grantsFingerprint(shared.values());
-      sharingConflict = draftChanged && saved !== sharingBasis;
-      $("package-sharing-conflict").hidden = !sharingConflict;
-      if (!draftChanged) {
+      const name = packageName(item);
+      const grants = grantsFingerprint(item.shared);
+      const draftName = nameInput.value;
+      const draftGrants = grantsFingerprint(shared.values());
+      const nameDirty =
+        editBase !== null &&
+        draftName !== editBase.name &&
+        !(useCurrent && editConflicts.name);
+      const grantsDirty =
+        editBase !== null &&
+        draftGrants !== editBase.grants &&
+        !(useCurrent && editConflicts.grants);
+      const nameConflict =
+        nameDirty && name !== editBase.name && name !== draftName.trim();
+      const grantsConflict =
+        grantsDirty && grants !== editBase.grants && grants !== draftGrants;
+      editConflicts = { name: nameConflict, grants: grantsConflict };
+      $("package-sharing-conflict").hidden = !nameConflict && !grantsConflict;
+      if (!nameDirty) nameInput.value = name;
+      if (!grantsDirty) {
         shared = new Map(
           item.shared.map((entry) => [entry.clientId, { ...entry }]),
         );
         drawShared();
       }
-      if (!sharingConflict) {
-        sharingVersion = item.version;
-        sharingBasis = saved;
-      }
+      editBase = {
+        version: item.version,
+        name: nameConflict ? editBase.name : name,
+        grants: grantsConflict ? editBase.grants : grants,
+      };
+      $("drawer-title").textContent = name;
+      confirmation.update(item);
     }
 
     async function loadDetails() {
@@ -584,11 +617,10 @@ ${
       $("package-usage-refresh").onclick = () => void loadDetails();
       $("package-sharing-reload").onclick = () => {
         if (!current() || operation || !detail) return;
-        sharingBasis = null;
-        applyDetails(detail);
+        applyDetails(detail, true);
         error.hidden = true;
         drawChecklist();
-        $("package-share-search").focus();
+        nameInput.focus();
       };
       $("package-use-cancel").onclick = () => {
         if (operation || pendingVisits.has(existing.id)) return;
@@ -729,13 +761,28 @@ ${
       event.preventDefault();
       if (!current() || save.disabled) return;
       error.hidden = true;
-      const body = {
-        shared: grantsFor(shared.values()),
-        version: sharingVersion,
-      };
+      const name = nameInput.value.trim();
+      if (!name) {
+        nameInput.setCustomValidity("Enter a package name.");
+        nameInput.reportValidity();
+        nameInput.setCustomValidity("");
+        nameInput.focus();
+        return;
+      }
+      const grants = grantsFor(shared.values());
+      const body = { version: editBase.version };
+      if (name !== editBase.name) body.name = name;
+      if (grantsFingerprint(grants) !== editBase.grants) body.shared = grants;
+      if (!Object.hasOwn(body, "name") && !Object.hasOwn(body, "shared")) {
+        closeDrawer();
+        focusPackage(existing.id);
+        toast("No package changes to save.");
+        return;
+      }
       operation = "sharing";
       drawChecklist();
       save.textContent = "Saving…";
+      let stale = false;
       try {
         const { package: saved } = await api(endpoint, { method: "PUT", body });
         if (!isCurrent()) return;
@@ -744,15 +791,19 @@ ${
         rememberPackage(saved);
         if (close) {
           focusPackage(saved.id);
-          toast("Package sharing saved.");
+          toast("Package changes saved.");
         }
       } catch (failure) {
-        if (current()) showError(failure.message);
+        if (current()) {
+          stale = failure.status === 409;
+          showError(failure.message);
+        }
       } finally {
         if (current()) {
           operation = false;
-          save.textContent = "Save sharing";
+          save.textContent = "Save changes";
           drawChecklist();
+          if (stale) void loadDetails();
         }
       }
     };

@@ -622,6 +622,141 @@ test("Massage packages Worker + D1", async (t) => {
   );
 
   await t.test(
+    "rename and sharing are independent, audited and subject to one version check",
+    async () => {
+      const purchase = issueInput({
+        name: "Fictional original package",
+        shared: [{ clientId: shared, limit: 1 }],
+        amountCents: 1_500_000,
+        paymentMethod: "cash",
+      });
+      const initial = (await create("/packages", purchase)).package;
+      const path = detailPath(initial.id);
+      const visit = await booking(
+        { clientId: shared, payment: packagePayment(initial.id) },
+        "reception",
+      );
+      const before = await details(initial.id);
+      assert.equal(before.remaining, 9);
+      assert.equal(before.shared[0].used, 1);
+      const name = "Fictional revised package";
+      const change = { version: before.version, name: `  ${name}  ` };
+      expect(await put(path, change, "reception"), 403);
+      expect(await put(path, change, "therapist"), 403);
+      expect(await put(path, { version: before.version }), 400);
+      for (const invalid of ["", "  ", null, "x".repeat(101)])
+        expect(await put(path, { ...change, name: invalid }), 400);
+
+      const renamed = expect(await put(path, change), 200).package;
+      assert.deepEqual(renamed, {
+        ...before,
+        name,
+        version: before.version + 1,
+      });
+      assert.equal((await details(initial.id)).name, name);
+      assert.equal((await packageState(initial.id)).name, name);
+      const eligibleOption = expect(
+        await request(eligiblePath(buyer), { role: "reception" }),
+        200,
+      ).packages.find(({ id }) => id === initial.id);
+      assert.equal(eligibleOption.name, name);
+      assert.equal(eligibleOption.code, initial.code);
+      const appointment = (await calendar(visit.date, "reception")).find(
+        ({ id }) => id === visit.id,
+      );
+      assert.equal(appointment.payment.name, name);
+      assert.equal(appointment.payment.code, initial.code);
+      const audit = async () =>
+        (
+          await sql(
+            `SELECT action,before_json,after_json FROM audit_log WHERE entity='massage_package' AND entity_id=?
+           AND action IN ('rename_package','update_package_sharing') ORDER BY id`,
+            initial.id,
+          ).all()
+        ).results;
+      assert.deepEqual(await audit(), [
+        {
+          action: "rename_package",
+          before_json: JSON.stringify({ name: purchase.name }),
+          after_json: JSON.stringify({ name }),
+        },
+      ]);
+      assert.deepEqual(
+        expect(await put(path, { version: renamed.version, name }), 200)
+          .package,
+        renamed,
+      );
+      expect(await put(path, change), 409);
+      assert.equal((await audit()).length, 1);
+
+      const concurrentName = "Fictional competing title";
+      const concurrentSharing = [{ clientId: shared, limit: 3 }];
+      const [renameResult, shareResult] = await Promise.all([
+        put(path, { version: renamed.version, name: concurrentName }),
+        put(path, { version: renamed.version, shared: concurrentSharing }),
+      ]);
+      assert.deepEqual(
+        [renameResult.status, shareResult.status].sort(),
+        [200, 409],
+      );
+      const current = await details(initial.id);
+      assert.equal(current.version, renamed.version + 1);
+      assert.equal(
+        current.name,
+        renameResult.status === 200 ? concurrentName : name,
+      );
+      assert.equal(current.shared[0].limit, shareResult.status === 200 ? 3 : 1);
+      assert.equal(current.shared[0].used, 1);
+      assert.equal((await audit()).length, 2);
+
+      const finalName = "Fictional final package";
+      expect(
+        await put(path, {
+          version: current.version,
+          name: finalName,
+          shared: [{ clientId: randomUUID(), limit: 2 }],
+        }),
+        400,
+      );
+      assert.deepEqual(await details(initial.id), current);
+      assert.equal((await audit()).length, 2);
+      const combined = expect(
+        await put(path, {
+          version: current.version,
+          name: finalName,
+          shared: [{ clientId: shared, limit: 4 }],
+        }),
+        200,
+      ).package;
+      assert.equal(combined.name, finalName);
+      assert.equal(combined.shared[0].limit, 4);
+      assert.equal(combined.shared[0].used, 1);
+      assert.equal(combined.version, current.version + 1);
+      for (const key of ["id", "code", "remaining", "sale", "uses"])
+        assert.deepEqual(combined[key], before[key]);
+      assert.equal((await audit()).length, 4);
+      assert.deepEqual(
+        expect(await post("/packages", purchase), 200).package,
+        combined,
+      );
+      expect(await post("/packages", { ...purchase, name: finalName }), 409);
+
+      const legacy = await issue();
+      assert.equal(legacy.name, "10-massage package");
+      assert.equal(
+        expect(
+          await put(detailPath(legacy.id), {
+            version: legacy.version,
+            name,
+          }),
+          200,
+        ).package.name,
+        name,
+      );
+    },
+  );
+
+  await t.test(
     "saving, normal edits and cash transitions preserve exact package units",
     async () => {
       const pkg = await issue();
