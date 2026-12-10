@@ -4,6 +4,11 @@ import { ensureClientContacts } from "./client-contacts.mjs";
 import { ensureClientTransferSchema } from "./client-transfer-schema.mjs";
 import { ensureHistoryPreviewSchema } from "./history-preview-schema.mjs";
 import { ensureHistoryArchiveSchema } from "./history-archive-schema.mjs";
+import { ensureHistoryAppointmentCorrectionSchema } from "./history-appointment-correction-schema.mjs";
+import {
+  clientHistoryCandidates,
+  historicalCompletionState,
+} from "./history-reports.mjs";
 import {
   historySourceDetailsStatement,
   readHistorySourceDetails,
@@ -833,6 +838,7 @@ async function confirm(db, user, body) {
 
 async function clientHistory(db, user, clientId, url) {
   requireRole(user, "owner", "reception");
+  await ensureHistoryAppointmentCorrectionSchema(db);
   const pageText = url.searchParams.get("page") ?? "0";
   if (!/^\d{1,7}$/.test(pageText)) fail(400, "Choose a valid history page.");
   const page = Number(pageText);
@@ -841,7 +847,8 @@ async function clientHistory(db, user, clientId, url) {
   if (user.role === "owner") {
     const size = await stmt(
       db,
-      "SELECT COALESCE(SUM(n),0) AS bytes FROM (SELECT length(CAST(record_json AS BLOB)) AS n FROM history_archive_effective WHERE client_id=? ORDER BY date DESC,start_minute DESC,id LIMIT 25 OFFSET ?)",
+      `${clientHistoryCandidates}
+       SELECT COALESCE(SUM(n),0) AS bytes FROM (SELECT length(CAST(record_json AS BLOB)) AS n FROM client_history ORDER BY date DESC,start_minute DESC,id LIMIT 25 OFFSET ?)`,
       clientId,
       page * 25,
     ).first();
@@ -854,17 +861,28 @@ async function clientHistory(db, user, clientId, url) {
   const [count, groups, data, clock] = await db.batch([
     stmt(
       db,
-      "SELECT COUNT(*) AS total FROM history_archive_effective WHERE client_id=?",
+      `${clientHistoryCandidates} SELECT COUNT(*) AS total FROM client_history`,
       clientId,
     ),
     stmt(
       db,
-      "SELECT source_status AS status,COUNT(*) AS count FROM history_archive_effective WHERE client_id=? GROUP BY source_status ORDER BY source_status LIMIT 201",
+      `${clientHistoryCandidates} SELECT status_label AS status,COUNT(*) AS count FROM client_history GROUP BY status_label ORDER BY status_label LIMIT 201`,
       clientId,
     ),
     stmt(
       db,
-      `SELECT ${user.role === "owner" ? "*" : "id,date,start_minute,duration,source_status,completion_state,imported_at,json_extract(record_json,'$.sourceServiceLabel') AS service_name,json_extract(record_json,'$.sourceTherapistLabel') AS therapist_name,json_extract(record_json,'$.sourceRoomLabel') AS room_name,json_extract(record_json,'$.requestState') AS request_state"} FROM history_archive_effective WHERE client_id=? ORDER BY date DESC,start_minute DESC,id LIMIT 25 OFFSET ?`,
+      `${clientHistoryCandidates}
+      SELECT h.id,h.date,h.start_minute,h.duration,h.source_status,h.status_label,h.correction_status,h.completion_state,h.imported_at,
+        COALESCE(s.name,json_extract(h.record_json,'$.sourceServiceLabel')) AS service_name,
+        COALESCE(t.name,json_extract(h.record_json,'$.sourceTherapistLabel')) AS therapist_name,
+        CASE WHEN h.correction_room_overridden THEN r.name ELSE json_extract(h.record_json,'$.sourceRoomLabel') END AS room_name,
+        COALESCE(h.correction_request_state,json_extract(h.record_json,'$.requestState')) AS request_state
+        ${user.role === "owner" ? ",h.record_json,h.source,h.revision_import_id,h.import_id" : ""}
+      FROM client_history h
+      LEFT JOIN services s ON s.id=h.correction_service_id
+      LEFT JOIN therapists t ON t.id=h.correction_therapist_id
+      LEFT JOIN rooms r ON r.id=h.correction_room_id
+      ORDER BY h.date DESC,h.start_minute DESC,h.id LIMIT 25 OFFSET ?`,
       clientId,
       page * 25,
     ),
@@ -875,7 +893,7 @@ async function clientHistory(db, user, clientId, url) {
   if (groups.results.length > 200)
     fail(
       422,
-      "This client has unusually many distinct source statuses. No status counts were truncated.",
+      "This client has unusually many distinct appointment statuses. No status counts were truncated.",
     );
   if (page > 0 && page >= totalPages) fail(400, "Choose a valid history page.");
   const sourceDetails =
@@ -894,9 +912,10 @@ async function clientHistory(db, user, clientId, url) {
     .map((g) => g.status);
   const visits = await stmt(
     db,
-    `SELECT COUNT(*) AS total, ${archiveClock} AS revision FROM (
-      SELECT source,ref_hash FROM history_archive_effective
-      WHERE client_id=? AND source_status IN (SELECT value FROM json_each(?))
+    `${clientHistoryCandidates}
+    SELECT COUNT(*) AS total, ${archiveClock} AS revision FROM (
+      SELECT source,ref_hash FROM client_history
+      WHERE status_label IN (SELECT value FROM json_each(?))
       GROUP BY source,ref_hash
     )`,
     clientId,
@@ -911,13 +930,17 @@ async function clientHistory(db, user, clientId, url) {
       date: r.date,
       start: r.start_minute,
       duration: r.duration,
-      serviceName: record?.sourceServiceLabel ?? r.service_name ?? null,
-      therapistName: record?.sourceTherapistLabel ?? r.therapist_name ?? null,
-      roomName: record?.sourceRoomLabel ?? r.room_name ?? null,
+      serviceName: r.service_name,
+      therapistName: r.therapist_name,
+      roomName: r.room_name,
       sourceStatus: r.source_status,
-      completionState: r.completion_state,
-      countsAsVisit: countsAsVisit(r.source_status),
-      requestState: record?.requestState ?? r.request_state,
+      ...(r.correction_status ? { statusLabel: r.status_label } : {}),
+      completionState: historicalCompletionState(
+        r.completion_state,
+        r.correction_status,
+      ),
+      countsAsVisit: countsAsVisit(r.status_label),
+      requestState: r.request_state,
       importedAt: r.imported_at,
     };
     return user.role === "owner"

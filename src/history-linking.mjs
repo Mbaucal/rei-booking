@@ -4,6 +4,7 @@ import { ensureClientContacts } from "./client-contacts.mjs";
 import { ensureClientTransferSchema } from "./client-transfer-schema.mjs";
 import { ensureHistoryPreviewSchema } from "./history-preview-schema.mjs";
 import { ensureHistoryArchiveSchema } from "./history-archive-schema.mjs";
+import { ensureHistoryAppointmentCorrectionSchema } from "./history-appointment-correction-schema.mjs";
 import { historyPreviewContactKey } from "./history-preview.mjs";
 import { readHistorySourceDetails } from "./history-source-details.mjs";
 
@@ -38,6 +39,8 @@ const nativeClock = "(SELECT revision FROM history_native_state WHERE id=1)";
 const clockSelect = `SELECT ${archiveClock} AS archiveRevision,${clientClock} AS clientRevision,${nativeClock} AS nativeRevision`;
 const labelExpr =
   "COALESCE(json_extract(record_json,'$.sourceClientLabel'),'')";
+const linkableAppointments =
+  "FROM history_appointments_effective WHERE client_id IS NULL AND correction_client_overridden=0";
 const publicGroup = ({ key, source, label, count, from, to }) => ({
   key,
   source,
@@ -66,7 +69,7 @@ async function unresolvedGroups(db) {
   // from turning an otherwise bounded aggregate into an unbounded response.
   const size = await stmt(
     db,
-    `SELECT COUNT(*) AS n,COALESCE(SUM(length(CAST(source AS BLOB))+length(CAST(label AS BLOB))),0) AS bytes FROM (SELECT source,${labelExpr} AS label FROM history_archive_effective WHERE client_id IS NULL GROUP BY source,label)`,
+    `SELECT COUNT(*) AS n,COALESCE(SUM(length(CAST(source AS BLOB))+length(CAST(label AS BLOB))),0) AS bytes FROM (SELECT source,${labelExpr} AS label ${linkableAppointments} GROUP BY source,label)`,
   ).first();
   if (
     size.n > HISTORY_LINK_LIMITS.groups ||
@@ -79,7 +82,7 @@ async function unresolvedGroups(db) {
   const raw = (
     await stmt(
       db,
-      `SELECT source,${labelExpr} AS label,COUNT(*) AS n,MIN(date) AS first_date,MAX(date) AS last_date FROM history_archive_effective WHERE client_id IS NULL GROUP BY source,label LIMIT ?`,
+      `SELECT source,${labelExpr} AS label,COUNT(*) AS n,MIN(date) AS first_date,MAX(date) AS last_date ${linkableAppointments} GROUP BY source,label LIMIT ?`,
       HISTORY_LINK_LIMITS.groups + 1,
     ).all()
   ).results;
@@ -186,7 +189,11 @@ async function reviewGroup(db, user, url) {
   const rows = (
     await stmt(
       db,
-      `SELECT id,evidence_hash AS evidenceHash,${labelExpr} AS clientLabel,date,start_minute AS startMinute,duration,source_status AS status,json_extract(record_json,'$.sourceServiceLabel') AS serviceName,json_extract(record_json,'$.sourceTherapistLabel') AS therapistName,json_extract(record_json,'$.sourceClientId') AS sourceClientId,json_extract(record_json,'$.phone') AS phone,json_extract(record_json,'$.email') AS email,json_extract(record_json,'$.instagram') AS instagram,json_extract(record_json,'$.raw.cancelledAt') AS cancelledDate FROM history_archive_effective WHERE client_id IS NULL AND source=? AND ${labelExpr} IN(SELECT value FROM json_each(?)) ORDER BY date DESC,start_minute DESC,id LIMIT ? OFFSET ?`,
+      `SELECT id,evidence_hash AS evidenceHash,${labelExpr} AS clientLabel,date,start_minute AS startMinute,duration,status_label AS status,
+        COALESCE((SELECT name FROM services WHERE id=correction_service_id),json_extract(record_json,'$.sourceServiceLabel')) AS serviceName,
+        COALESCE((SELECT name FROM therapists WHERE id=correction_therapist_id),json_extract(record_json,'$.sourceTherapistLabel')) AS therapistName,
+        json_extract(record_json,'$.sourceClientId') AS sourceClientId,json_extract(record_json,'$.phone') AS phone,json_extract(record_json,'$.email') AS email,json_extract(record_json,'$.instagram') AS instagram,json_extract(record_json,'$.raw.cancelledAt') AS cancelledDate
+        ${linkableAppointments} AND source=? AND ${labelExpr} IN(SELECT value FROM json_each(?)) ORDER BY date DESC,start_minute DESC,id LIMIT ? OFFSET ?`,
       group.source,
       JSON.stringify(group.labels),
       HISTORY_LINK_LIMITS.pageSize,
@@ -459,7 +466,7 @@ async function applyLinks(db, user, value) {
   const rows = (
     await stmt(
       db,
-      "SELECT id,source,evidence_hash AS evidenceHash,json_extract(record_json,'$.sourceClientId') AS sourceClientId,json_extract(record_json,'$.phone') AS phone,json_extract(record_json,'$.email') AS email,json_extract(record_json,'$.instagram') AS instagram FROM history_archive_effective WHERE client_id IS NULL AND id IN(SELECT value FROM json_each(?))",
+      `SELECT id,source,evidence_hash AS evidenceHash,json_extract(record_json,'$.sourceClientId') AS sourceClientId,json_extract(record_json,'$.phone') AS phone,json_extract(record_json,'$.email') AS email,json_extract(record_json,'$.instagram') AS instagram ${linkableAppointments} AND id IN(SELECT value FROM json_each(?))`,
       selection,
     ).all()
   ).results;
@@ -474,7 +481,7 @@ async function applyLinks(db, user, value) {
   await verifyIdentity(db, rows, client);
   const overlap = await stmt(
     db,
-    "SELECT a.id FROM history_archive_effective h JOIN appointments a ON a.client_id=? AND a.date=h.date AND a.start_minute<h.start_minute+h.duration AND h.start_minute<a.start_minute+a.duration WHERE h.id IN(SELECT value FROM json_each(?)) LIMIT 1",
+    "SELECT a.id FROM history_appointments_effective h JOIN appointments a ON a.client_id=? AND a.date=h.date AND a.start_minute<h.start_minute+h.duration AND h.start_minute<a.start_minute+a.duration WHERE h.id IN(SELECT value FROM json_each(?)) LIMIT 1",
     client.id,
     selection,
   ).first();
@@ -497,7 +504,7 @@ async function applyLinks(db, user, value) {
   await db.batch([
     stmt(
       db,
-      `INSERT OR IGNORE INTO history_client_link_receipts(owner_id,request_id,body_hash,mutation_token,result_json,created_at) SELECT ?,?,?,?,?,? WHERE ${archiveClock}=? AND ${clientClock}=? AND ${nativeClock}=? AND EXISTS(SELECT 1 FROM clients WHERE id=? AND version=?) AND EXISTS(SELECT 1 FROM history_client_link_reviews WHERE id=? AND owner_id=? AND token_hash=? AND fingerprint=? AND expires_at>?) AND (SELECT COUNT(*) FROM history_archive_effective WHERE client_id IS NULL AND id IN(SELECT value FROM json_each(?)))=?`,
+      `INSERT OR IGNORE INTO history_client_link_receipts(owner_id,request_id,body_hash,mutation_token,result_json,created_at) SELECT ?,?,?,?,?,? WHERE ${archiveClock}=? AND ${clientClock}=? AND ${nativeClock}=? AND EXISTS(SELECT 1 FROM clients WHERE id=? AND version=?) AND EXISTS(SELECT 1 FROM history_client_link_reviews WHERE id=? AND owner_id=? AND token_hash=? AND fingerprint=? AND expires_at>?) AND (SELECT COUNT(*) ${linkableAppointments} AND id IN(SELECT value FROM json_each(?)))=?`,
       user.id,
       body.requestId,
       bodyHash,
@@ -571,6 +578,7 @@ export async function historyLinkingRoutes(request, db, user) {
   await ensureClientTransferSchema(db);
   await ensureHistoryPreviewSchema(db);
   await ensureHistoryArchiveSchema(db);
+  await ensureHistoryAppointmentCorrectionSchema(db);
   if (request.method === "GET" && path === P + "/groups")
     return listGroups(db, url);
   if (request.method === "GET" && path === P + "/review")

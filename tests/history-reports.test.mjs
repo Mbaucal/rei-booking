@@ -75,7 +75,8 @@ const history = (id, extra = {}) => ({
 function fixture() {
   const sqlite = new DatabaseSync(":memory:");
   sqlite.exec(
-    `CREATE TABLE audit_log(id INTEGER PRIMARY KEY); CREATE TABLE users(id TEXT PRIMARY KEY); CREATE TABLE clients(id TEXT PRIMARY KEY); CREATE TABLE therapists(id TEXT PRIMARY KEY,name TEXT); CREATE TABLE services(id TEXT PRIMARY KEY,name TEXT); CREATE TABLE appointments(id TEXT,client_id TEXT,date TEXT,start_minute INTEGER,duration INTEGER);`,
+    `CREATE TABLE audit_log(id INTEGER PRIMARY KEY); CREATE TABLE users(id TEXT PRIMARY KEY); CREATE TABLE clients(id TEXT PRIMARY KEY); CREATE TABLE therapists(id TEXT PRIMARY KEY,name TEXT); CREATE TABLE services(id TEXT PRIMARY KEY,name TEXT); CREATE TABLE appointments(id TEXT,client_id TEXT,date TEXT,start_minute INTEGER,duration INTEGER);
+    CREATE TABLE rooms(id TEXT PRIMARY KEY,name TEXT NOT NULL,capacity INTEGER NOT NULL CHECK(capacity BETWEEN 1 AND 2));`,
   );
   // Populate the real legacy archive, then let the production loader perform
   // its identity migration. Reduced archive columns hide integration failures.

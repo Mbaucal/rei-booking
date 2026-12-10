@@ -20,6 +20,9 @@ const operator = (role) => ["owner", "reception"].includes(role);
 const color = (value) =>
   /^#[\da-f]{6}$/i.test(value || "") ? value : "#708f89";
 const released = (a) => ["cancelled", "no_show"].includes(a.status);
+const statusLabel = (a) =>
+  (Object.hasOwn(a, "statusLabel") ? a.statusLabel : a.sourceStatus) ||
+  "Status not recorded";
 export const isImportedAppointment = (a) => a?.imported === true;
 
 // These resources are for the calendar only. Historical identities never enter
@@ -56,7 +59,7 @@ export function calendarHistoryEventHTML(
   const left = layout.left ?? 0,
     width = layout.width ?? 100,
     client = operator(role) ? a.clientName || "Client not recorded" : "",
-    status = a.sourceStatus || "Status not recorded",
+    status = statusLabel(a),
     time = `${calendarTime(a.start)}–${calendarTime(a.start + a.duration)}`,
     label = calendarEventLabelAttributes(
       [
@@ -73,17 +76,18 @@ export function calendarHistoryEventHTML(
       a.requestState === "yes"
         ? '<span class="request-heart" title="Requested therapist" aria-hidden="true">♥</span>'
         : "",
-    meta = `${released(a) ? `<span class="event-history-status">${esc(status)}</span>` : ""}<span class="event-origin" title="Imported history · read-only">Imported</span>`;
-  return `<div class="calendar-event is-imported ${released(a) ? "is-released" : ""} ${width < 100 ? "is-overlapping" : ""} ${a.duration <= 30 ? "short" : ""} ${a.duration <= 15 ? "very-short" : ""}" role="button" tabindex="0" data-appointment="${esc(a.id)}" data-imported="true" style="top:${calendarTop(a.start)}px;height:${calendarHeight(a.duration, 3)}px;left:calc(${left}% + 3px);width:calc(${width}% - 6px);--service:${color(a.color)}" ${label}>${calendarEventContent(a, { client, markers, meta })}</div>`;
+    meta = `${released(a) ? `<span class="event-history-status">${esc(status)}</span>` : ""}<span class="event-origin" title="Imported history">Imported</span>`;
+  return `<div class="calendar-event is-imported ${released(a) ? "is-released" : ""} ${width < 100 ? "is-overlapping" : ""} ${a.duration <= 30 ? "short" : ""} ${a.duration <= 15 ? "very-short" : ""}" role="button" tabindex="0" data-appointment="${esc(a.id)}" data-imported="true" style="top:${calendarTop(a.start)}px;height:${Math.max(4, calendarHeight(a.duration, 3))}px;left:calc(${left}% + 3px);width:calc(${width}% - 6px);--service:${color(a.color)}" ${label}>${calendarEventContent(a, { client, markers, meta })}</div>`;
 }
 
 export function calendarHistoryDetailsHTML(
   a,
-  { role, variant = "summary", showClientName = true },
+  { role, variant = "summary", showClientName = true, canEdit = false },
 ) {
   const preview = variant === "preview",
+    editable = !preview && operator(role) && canEdit && a.readOnly !== true,
     clientName = a.clientName || "Client not recorded",
-    status = a.sourceStatus || "Status not recorded",
+    status = statusLabel(a),
     date = new Date(a.date + "T12:00:00Z"),
     dateLabel = Number.isNaN(date.getTime())
       ? "Imported appointment"
@@ -96,11 +100,30 @@ export function calendarHistoryDetailsHTML(
         }).format(date),
     field = (label, value) =>
       `<div><dt>${esc(label)}</dt><dd>${esc(value)}</dd></div>`,
+    room =
+      (a.roomName || "Not recorded") +
+      (a.roomId && Number.isInteger(a.bed) ? ` · Table ${a.bed + 1}` : ""),
+    statusClass = [
+      "booked",
+      "confirmed",
+      "done",
+      "cancelled",
+      "no_show",
+    ].includes(a.status)
+      ? a.status
+      : "unknown",
     request =
       a.requestState === "yes"
         ? '<p class="appointment-request is-fulfilled"><span aria-hidden="true">♥</span><span>Requested therapist</span></p>'
         : `<p class="appointment-no-request">${a.requestState === "no" ? "No specific therapist request" : "Request not recorded"}</p>`;
-  // Render a deliberately small projection, even if the caller accidentally
-  // passes private owner data to a therapist view. No notes or financial data.
-  return `<article class="appointment-summary is-imported-summary${preview ? " is-preview" : ""}" style="--service:${color(a.color)}"><header class="appointment-summary-heading"><p class="appointment-summary-date">${esc(dateLabel)}</p><div><h2>${calendarTime(a.start)}<span>–</span>${calendarTime(a.start + a.duration)}</h2><span class="appointment-status ${released(a) ? "status-" + a.status : "status-unknown"}">${esc(status)}</span></div></header><p class="history-calendar-label">Imported history · read-only</p>${operator(role) && showClientName ? `<section class="appointment-summary-client"><span class="appointment-client-symbol" aria-hidden="true">${esc(clientName.trim().slice(0, 1).toUpperCase())}</span><div><span class="appointment-detail-label">Client</span><h3>${esc(clientName)}</h3></div></section>` : ""}<section class="appointment-summary-treatment"><span class="appointment-detail-label">Treatment</span><h3>${esc(a.serviceName || "Treatment not recorded")}</h3><div class="appointment-treatment-meta"><span>${esc(a.duration)} minutes</span></div></section><dl class="appointment-summary-resources">${field("Therapist (source)", a.therapistName || "Not recorded")}${field("Room (source)", a.roomName || "Not recorded")}</dl>${request}${!preview && operator(role) && a.clientId ? '<div class="appointment-summary-actions"><button class="btn appointment-profile-action" type="button" id="appointment-summary-client">Open client profile</button></div>' : ""}</article>`;
+  // Client details and actions require an operator even on an over-broad payload.
+  return `<article class="appointment-summary is-imported-summary${preview ? " is-preview" : ""}" style="--service:${color(a.color)}">
+    <header class="appointment-summary-heading"><p class="appointment-summary-date">${esc(dateLabel)}</p><div><h2>${calendarTime(a.start)}<span>–</span>${calendarTime(a.start + a.duration)}</h2><span class="appointment-status status-${statusClass}">${esc(status)}</span></div></header>
+    <p class="history-calendar-label">Imported history${!preview && !editable ? " · read-only" : ""}</p>
+    ${operator(role) && showClientName ? `<section class="appointment-summary-client"><span class="appointment-client-symbol" aria-hidden="true">${esc(clientName.trim().slice(0, 1).toUpperCase())}</span><div><span class="appointment-detail-label">Client</span><h3>${esc(clientName)}</h3></div></section>` : ""}
+    <section class="appointment-summary-treatment"><span class="appointment-detail-label">Treatment</span><h3>${esc(a.serviceName || "Treatment not recorded")}</h3><div class="appointment-treatment-meta"><span>${esc(a.duration)} minutes</span></div></section>
+    <dl class="appointment-summary-resources">${field("Therapist", a.therapistName || "Not recorded")}${field(a.roomId ? "Room" : "Room (source)", room)}</dl>
+    ${request}
+    ${!preview && operator(role) && (editable || a.clientId) ? `<div class="appointment-summary-actions">${editable ? '<button class="btn primary" type="button" id="appointment-summary-edit-imported">Edit imported appointment</button>' : ""}${a.clientId ? '<button class="btn appointment-profile-action" type="button" id="appointment-summary-client">Open client profile</button>' : ""}</div>` : ""}
+  </article>`;
 }

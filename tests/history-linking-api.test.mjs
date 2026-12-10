@@ -552,6 +552,58 @@ test("Unlinked archive Worker + D1: reviewed client identity, atomic links and d
   );
 
   await t.test(
+    "manual client assignments and walk-ins leave the later linking queue",
+    async () => {
+      const label = "Manually reviewed appointments";
+      const assigned = await archive(label),
+        walkIn = await archive(label),
+        unresolved = await archive(label),
+        before = await review(label);
+
+      async function correct(id, changes) {
+        const route = `/history/appointments/${id}`;
+        const { version } = await expect(route);
+        return expect(route, "PATCH", { version, changes });
+      }
+      await correct(assigned, { clientId: "one" });
+      await correct(walkIn, { clientId: null });
+      await correct(unresolved, {
+        date: "2026-02-10",
+        start: 660,
+        status: "done",
+        serviceId: "service",
+        therapistId: "team",
+      });
+      await apply(confirmation(before, [assigned]), 409);
+      await sql(
+        "INSERT INTO appointments(id,client_id,therapist_id,service_id,service_name,date,start_minute,duration,room_id,bed,status,gross_cents,net_cents,created_at,updated_at,updated_by,mutation_id) VALUES('corrected-overlap','three','team','service','Synthetic treatment','2026-02-10',660,60,'r1',0,'done',500000,500000,?,?,'owner','fixture')",
+        ts,
+        ts,
+      ).run();
+
+      const after = await review(label);
+      assert.equal(after.total, 1);
+      assert.deepEqual(
+        after.rows.map(({ id, date, startMinute }) => [id, date, startMinute]),
+        [[unresolved, "2026-02-10", 660]],
+      );
+      assert.equal(after.rows[0].status, "Completed");
+      assert.equal(after.rows[0].serviceName, "Synthetic treatment");
+      assert.equal(after.rows[0].therapistName, "Synthetic therapist");
+      await apply(confirmation(after, [walkIn]), 400);
+      await apply(confirmation(after, [unresolved], "three"), 409);
+      assert.equal((await apply(confirmation(after, [unresolved]))).linked, 1);
+      const { results } = await sql(
+        "SELECT id,client_id AS clientId FROM history_archive WHERE id IN (?,?)",
+        assigned,
+        walkIn,
+      ).all();
+      assert.equal(results.length, 2);
+      assert.ok(results.every((row) => row.clientId === null));
+    },
+  );
+
+  await t.test(
     "unresolved groups, profile links and identical receipts survive Worker restart and review expiry",
     async () => {
       await sql("UPDATE history_client_link_reviews SET expires_at=0").run();

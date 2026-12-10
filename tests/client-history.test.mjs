@@ -64,7 +64,6 @@ function freeze(value) {
 test("imported profile history preserves original statuses and separate global status counts", () => {
   const html = renderClientHistoryPage(data(), esc);
   assert.match(html, /Imported appointment history/);
-  assert.match(html, /Bookings in Rei are shown separately/);
   assert.match(html, /<strong>1<\/strong> Cancelled/);
   assert.match(html, /<strong>1<\/strong> No Show/);
   assert.match(html, /client-history-source-status">Started/);
@@ -78,6 +77,17 @@ test("imported profile history preserves original statuses and separate global s
   assert.match(html, /client-history-source-status">Cancelled/);
   assert.match(html, /client-history-source-status">No Show/);
   assert.doesNotMatch(html, /<dt>Completion<\/dt><dd>Completed<\/dd>/);
+});
+
+test("imported profile displays corrected status and preserves the original in details", () => {
+  const html = renderClientHistoryPage(
+    data({
+      rows: [record({ sourceStatus: "Started", statusLabel: "No Show" })],
+    }),
+    esc,
+  );
+  assert.match(html, /client-history-source-status">No Show/);
+  assert.match(html, /<dt>Original status<\/dt><dd>Started<\/dd>/);
 });
 
 test("operational view hides owner source evidence even if supplied by an over-broad fixture", () => {
