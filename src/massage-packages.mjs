@@ -1,19 +1,33 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { integer, text } from "./domain.mjs";
+import { integer, isoDate, text } from "./domain.mjs";
 import { ensureMassagePackageSchema } from "./massage-package-schema.mjs";
+import { belgradeToday } from "./reports.mjs";
 import { digest, HttpError, fail, readJSON, requireRole } from "./security.mjs";
 
 export { ensureMassagePackageSchema };
 const packageSize = 10;
-const packageSelect = `SELECT p.*,c.name AS buyer_name,
+const packageSelect = `SELECT p.*,c.name AS buyer_name,sale.amount_cents,sale.payment_method,sale.sold_on,
  (SELECT json_group_array(json_object('id',service_id,'duration',duration)) FROM (
   SELECT service_id,duration FROM massage_package_services WHERE package_id=p.id ORDER BY service_id
  )) AS services,
- (SELECT json_group_array(json_object('clientId',client_id,'name',name,'limit',session_limit)) FROM (
-  SELECT h.client_id,h.session_limit,s.name FROM massage_package_shared h
+ (SELECT json_group_array(json_object('clientId',client_id,'name',name,'limit',session_limit,'used',used)) FROM (
+  SELECT h.client_id,h.session_limit,s.name,
+   (SELECT COUNT(*) FROM massage_package_active_uses u WHERE u.package_id=h.package_id AND u.client_id=h.client_id) AS used
+  FROM massage_package_shared h
   JOIN clients s ON s.id=h.client_id WHERE h.package_id=p.id ORDER BY s.name,h.client_id
  )) AS shared_clients
-FROM massage_package_balances p JOIN clients c ON c.id=p.buyer_client_id`;
+FROM massage_package_balances p JOIN clients c ON c.id=p.buyer_client_id
+LEFT JOIN massage_package_sales sale ON sale.package_id=p.id`;
+
+const usesSelect = `SELECT m.id AS id,m.client_id AS clientId,c.name AS clientName,m.used_on AS date,'manual' AS source,
+ CASE WHEN r.use_id IS NULL THEN 'recorded' ELSE 'reversed' END AS status,r.use_id IS NULL AS consumesUse
+ FROM massage_package_manual_uses m JOIN clients c ON c.id=m.client_id
+ LEFT JOIN massage_package_manual_reversals r ON r.use_id=m.id WHERE m.package_id=?
+ UNION ALL
+ SELECT a.id,m.client_id,c.name,a.date,'appointment',a.status,m.units
+ FROM appointment_package_payments m JOIN appointments a ON a.id=m.appointment_id
+ JOIN clients c ON c.id=m.client_id WHERE m.package_id=?
+ ORDER BY date,id`;
 
 function packageView(row) {
   const services = JSON.parse(row.services);
@@ -28,15 +42,35 @@ function packageView(row) {
     services,
     shared: JSON.parse(row.shared_clients),
     version: row.version,
+    sale:
+      row.amount_cents === null
+        ? null
+        : {
+            amountCents: row.amount_cents,
+            paymentMethod: row.payment_method,
+            date: row.sold_on,
+          },
   };
 }
-async function readPackage(db, id) {
-  const row = await db
-    .prepare(packageSelect + " WHERE p.id=?")
-    .bind(id)
-    .first();
+async function readPackage(db, id, includeUses = true) {
+  const query = db.prepare(packageSelect + " WHERE p.id=?").bind(id);
+  const [packageResult, usesResult] = await db.batch([
+    query,
+    ...(includeUses ? [db.prepare(usesSelect).bind(id, id)] : []),
+  ]);
+  const row = packageResult.results[0];
   if (!row) fail(404, "Massage package not found.");
-  return packageView(row);
+  return {
+    ...packageView(row),
+    ...(usesResult
+      ? {
+          uses: usesResult.results.map((use) => ({
+            ...use,
+            consumesUse: Boolean(use.consumesUse),
+          })),
+        }
+      : {}),
+  };
 }
 function serviceIds(input) {
   if (!Array.isArray(input) || input.length === 0)
@@ -80,6 +114,10 @@ export function massagePackageWriteError(error) {
       "This package does not cover this client and treatment.",
     ],
     [
+      "massage_package_manual_ineligible",
+      "Only the package buyer and clients it is shared with can use it.",
+    ],
+    [
       "massage_package_exhausted",
       "This package has no massages remaining. Choose another payment option.",
     ],
@@ -103,12 +141,34 @@ function catalogueWriteError(error) {
     fail(400, "Choose existing clients and treatments for this package.");
   throw error;
 }
+function saleInput(input) {
+  if (input.amountCents === undefined && input.paymentMethod === undefined)
+    return null;
+  const amountCents = integer(
+    input.amountCents,
+    1,
+    100000000,
+    "package sale amount",
+  );
+  const paymentMethod = input.paymentMethod;
+  if (!["cash", "card", "bank_transfer", "other"].includes(paymentMethod))
+    fail(400, "Choose a package payment method.");
+  return { amountCents, paymentMethod };
+}
 async function issuePackage(db, user, input) {
   const buyerClientId = text(input.buyerClientId, 100, "buyer"),
     services = serviceIds(input.serviceIds),
     shared = sharedClients(input.shared ?? [], buyerClientId),
     requestId = text(input.requestId, 100, "package request ID"),
-    requestHash = digest(JSON.stringify({ buyerClientId, services, shared }));
+    sale = saleInput(input),
+    requestHash = digest(
+      JSON.stringify({
+        buyerClientId,
+        services,
+        shared,
+        ...(sale ? { sale } : {}),
+      }),
+    );
   const replay = async () => {
     const row = await db
       .prepare(
@@ -158,6 +218,20 @@ async function issuePackage(db, user, input) {
         )
         .bind(id, JSON.stringify(services)),
       writeShared(db, id, mutationId, shared),
+      ...(sale
+        ? [
+            db
+              .prepare(
+                "INSERT INTO massage_package_sales(package_id,amount_cents,payment_method,sold_on) VALUES(?,?,?,?)",
+              )
+              .bind(
+                id,
+                sale.amountCents,
+                sale.paymentMethod,
+                belgradeToday(new Date(now)),
+              ),
+          ]
+        : []),
     ]);
   } catch (error) {
     const won = await replay();
@@ -167,7 +241,7 @@ async function issuePackage(db, user, input) {
   return Response.json({ package: await readPackage(db, id) }, { status: 201 });
 }
 async function editSharedClients(db, user, id, input) {
-  const previous = await readPackage(db, id),
+  const previous = await readPackage(db, id, false),
     shared = sharedClients(input.shared, previous.buyerClientId),
     version = integer(input.version, 1, 100000000, "package version"),
     mutationId = randomUUID(),
@@ -217,6 +291,75 @@ async function editSharedClients(db, user, id, input) {
     fail(409, "This package changed. Refresh and review it.");
   return Response.json({ package: await readPackage(db, id) });
 }
+
+async function recordManualUse(db, user, packageId, body) {
+  const requestId = text(body.requestId, 100, "package usage request ID"),
+    clientId = text(body.clientId, 100, "client"),
+    date = isoDate(body.date),
+    now = new Date();
+  if (date > belgradeToday(now))
+    fail(400, "Choose today or an earlier date for a used massage.");
+  const saved = await db
+    .prepare(
+      `INSERT INTO massage_package_manual_uses(id,package_id,client_id,used_on,request_id,created_by,created_at)
+     SELECT ?,p.id,?,?,?,?,? FROM massage_packages p WHERE p.id=?
+     AND NOT EXISTS (
+       SELECT 1 FROM massage_package_manual_uses m WHERE m.package_id=p.id AND m.request_id=?
+     ) RETURNING id`,
+    )
+    .bind(
+      randomUUID(),
+      clientId,
+      date,
+      requestId,
+      user.id,
+      now.toISOString(),
+      packageId,
+      requestId,
+    )
+    .first();
+  if (saved)
+    return Response.json(
+      { package: await readPackage(db, packageId) },
+      { status: 201 },
+    );
+  const previous = await db
+    .prepare(
+      "SELECT client_id,used_on FROM massage_package_manual_uses WHERE package_id=? AND request_id=?",
+    )
+    .bind(packageId, requestId)
+    .first();
+  if (!previous) fail(404, "Massage package not found.");
+  if (previous.client_id !== clientId || previous.used_on !== date)
+    fail(409, "This usage request was already saved with different details.");
+  return Response.json({ package: await readPackage(db, packageId) });
+}
+
+async function reverseManualUse(db, user, packageId, useId) {
+  const reversed = await db
+    .prepare(
+      `INSERT INTO massage_package_manual_reversals(use_id,reversed_by,reversed_at)
+     SELECT id,?,? FROM massage_package_manual_uses WHERE id=? AND package_id=?
+     ON CONFLICT(use_id) DO NOTHING RETURNING use_id`,
+    )
+    .bind(user.id, new Date().toISOString(), useId, packageId)
+    .first();
+  if (!reversed) {
+    const use = await db
+      .prepare(
+        `SELECT 'manual' AS source FROM massage_package_manual_uses WHERE id=? AND package_id=?
+       UNION ALL
+       SELECT 'appointment' FROM appointment_package_payments WHERE appointment_id=? AND package_id=?`,
+      )
+      .bind(useId, packageId, useId, packageId)
+      .first();
+    if (!use) fail(404, "Package use not found.");
+    if (use.source === "appointment")
+      fail(409, "Change the payment on the appointment to return this use.");
+  }
+  return Response.json({ package: await readPackage(db, packageId) });
+}
+
 export async function massagePackageRoutes(request, db, user) {
   const { pathname, searchParams } = new URL(request.url);
   if (!(pathname === "/api/packages" || pathname.startsWith("/api/packages/")))
@@ -240,8 +383,8 @@ export async function massagePackageRoutes(request, db, user) {
      SELECT 1 FROM massage_package_services s WHERE s.package_id=p.id AND s.service_id=? AND s.duration=?
     ) AND (p.buyer_client_id=? OR EXISTS (
      SELECT 1 FROM massage_package_shared h WHERE h.package_id=p.id AND h.client_id=? AND h.session_limit>(
-      SELECT COUNT(*) FROM appointment_package_payments m
-      WHERE m.package_id=p.id AND m.client_id=h.client_id AND m.units=1
+      SELECT COUNT(*) FROM massage_package_active_uses u
+      WHERE u.package_id=p.id AND u.client_id=h.client_id
      )
     )) ORDER BY p.created_at DESC,p.id`,
       )
@@ -251,6 +394,9 @@ export async function massagePackageRoutes(request, db, user) {
   }
   requireRole(user, "owner");
   const match = pathname.match(/^\/api\/packages\/([^/]+)$/);
+  const usage = pathname.match(
+    /^\/api\/packages\/([^/]+)\/uses(?:\/([^/]+))?$/,
+  );
   if (pathname === "/api/packages" && request.method === "GET") {
     await ensureMassagePackageSchema(db);
     const { results } = await db
@@ -262,9 +408,21 @@ export async function massagePackageRoutes(request, db, user) {
     await ensureMassagePackageSchema(db);
     return issuePackage(db, user, await readJSON(request));
   }
+  if (match && request.method === "GET") {
+    await ensureMassagePackageSchema(db);
+    return Response.json({ package: await readPackage(db, match[1]) });
+  }
   if (match && request.method === "PUT") {
     await ensureMassagePackageSchema(db);
     return editSharedClients(db, user, match[1], await readJSON(request));
+  }
+  if (usage && request.method === "POST" && !usage[2]) {
+    await ensureMassagePackageSchema(db);
+    return recordManualUse(db, user, usage[1], await readJSON(request));
+  }
+  if (usage && request.method === "DELETE" && usage[2]) {
+    await ensureMassagePackageSchema(db);
+    return reverseManualUse(db, user, usage[1], usage[2]);
   }
   return null;
 }

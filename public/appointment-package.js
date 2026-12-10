@@ -9,13 +9,7 @@ export const appointmentPaymentFields = `
     <button class="btn" id="booking-package-retry" type="button" hidden>Retry packages</button>
   </div>`;
 
-export function mountAppointmentPayment({
-  form,
-  existing,
-  service,
-  api,
-  isCurrent,
-}) {
+export function mountAppointmentPayment({ form, existing, api, isCurrent }) {
   const fields = form.querySelector("#booking-package-fields"),
     status = form.querySelector("#booking-package-status"),
     error = form.querySelector("#booking-package-error"),
@@ -95,10 +89,12 @@ export function mountAppointmentPayment({
       return;
     }
     if (
-      !choice.duration ||
-      service(choice.serviceId)?.duration !== choice.duration
+      !Number.isInteger(choice.duration) ||
+      choice.duration < 5 ||
+      choice.duration > 720 ||
+      choice.duration % 5 !== 0
     ) {
-      renderOptions(choice, "Packages use the standard treatment duration.");
+      renderOptions(choice, "Choose a treatment duration in 5-minute steps.");
       return;
     }
     renderOptions(choice, "Loading eligible packages…", { busy: true });

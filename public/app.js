@@ -188,6 +188,7 @@ let historyPreviewCleanup = null,
   clientBookingsCleanup = null,
   accountAccess = null,
   sessionRefreshPromise = null;
+let packageRequests = { issue: null, visits: new Map() };
 const owner = () => state.user?.role === "owner",
   operator = () => ["owner", "reception"].includes(state.user?.role);
 const therapist = (id) => state.catalogue.therapists.find((t) => t.id === id),
@@ -263,6 +264,7 @@ function signOutView() {
   historyPreviewCleanup = null;
   disposeCalendarUI();
   sessionEpoch++;
+  packageRequests = { issue: null, visits: new Map() };
   state = {
     ...state,
     user: null,
@@ -751,6 +753,7 @@ async function setPage(page, initialFilters = null, navigation = {}) {
         money,
         stamp,
         today,
+        packageRequests,
         isCurrent: () => state.version === version && owner(),
         showDrawer,
         closeDrawer,
@@ -1926,7 +1929,6 @@ async function appointmentDialog(existing = null, defaults = {}) {
     ? mountAppointmentPayment({
         form,
         existing,
-        service,
         api,
         isCurrent: formCurrent,
       })

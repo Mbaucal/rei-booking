@@ -125,6 +125,29 @@ test("reception sees clients without financial values; previews are noninteracti
   );
 });
 
+test("appointment summaries show package coverage only to booking operators", () => {
+  const booking = {
+    ...appointment,
+    payment: { method: "package", code: "PKG-EXAMPLE", applied: true },
+  };
+  for (const role of ["owner", "reception"])
+    assert.match(
+      appointmentDetailsHTML(booking, { role, catalogue }),
+      /Massage package.*PKG-EXAMPLE.*Package use.*Counted/,
+    );
+  assert.doesNotMatch(
+    appointmentDetailsHTML(booking, { role: "therapist", catalogue }),
+    /PKG-EXAMPLE/,
+  );
+  assert.match(
+    appointmentDetailsHTML(
+      { ...booking, payment: { ...booking.payment, applied: false } },
+      { role: "owner", catalogue },
+    ),
+    /Package use.*Returned/,
+  );
+});
+
 test("walk-ins have no profile action and completed/cancelled appointments have no reschedule action", () => {
   const walkin = appointmentDetailsHTML(
     { ...appointment, clientId: null, clientName: null },

@@ -1912,8 +1912,195 @@ async function secretAbsent(page, secret) {
 }
 
 try {
+  for (const device of [desktop, phone]) {
+    await scenario(
+      "package sales keep the calendar use and record a dated manual use in the same checklist",
+      device,
+      async ({ page, f, open }) => {
+        const buyer = f.clients[0];
+        const guest = { id: "c2", name: "Fictional Shared Client" };
+        f.clients.push(guest);
+        const session = {
+          id: "qa-booking",
+          clientId: buyer.id,
+          clientName: buyer.name,
+          date,
+          source: "appointment",
+          status: "booked",
+          consumesUse: true,
+        };
+        const packages = [
+          {
+            id: "p1",
+            code: "PKG-QA-FIRST",
+            buyerClientId: buyer.id,
+            buyerName: buyer.name,
+            total: 10,
+            remaining: 9,
+            serviceIds: ["s60"],
+            services: [{ id: "s60", duration: 60 }],
+            shared: [
+              { clientId: guest.id, name: guest.name, limit: 2, used: 0 },
+            ],
+            sale: { amountCents: 3900000, paymentMethod: "cash", date },
+            uses: [session],
+            version: 1,
+          },
+        ];
+        const writes = [];
+        await page.route("**/api/sales/settings", (route) =>
+          route.fulfill({ json: { design: {} } }),
+        );
+        await page.route(/\/api\/sales\/vouchers\?/, (route) =>
+          route.fulfill({
+            json: {
+              count: 0,
+              totalCents: 0,
+              originalCents: 0,
+              voidedCents: 0,
+              refundedCents: 0,
+              vouchers: [],
+            },
+          }),
+        );
+        await page.route(/\/api\/packages(?:\/.*)?$/, async (route) => {
+          const request = route.request();
+          const [id, resource, useId] = new URL(request.url()).pathname
+            .split("/")
+            .slice(3);
+          const item = packages.find((value) => value.id === id);
+          if (request.method() === "GET")
+            return route.fulfill({
+              json: id ? { package: item } : { packages },
+            });
+          assert.equal(request.headers()["x-csrf-token"], "fixture-csrf");
+          if (!id) {
+            const body = request.postDataJSON();
+            writes.push(body);
+            if (packages.length === 2) {
+              assert.deepEqual(body, writes[0]);
+              return route.fulfill({ json: { package: packages[1] } });
+            }
+            const issued = {
+              ...packages[0],
+              id: "p2",
+              code: "PKG-QA-SOLD",
+              remaining: 10,
+              uses: [],
+              shared: [],
+              sale: {
+                amountCents: body.amountCents,
+                paymentMethod: body.paymentMethod,
+                date,
+              },
+            };
+            packages.push(issued);
+            return route.fulfill({
+              status: 503,
+              json: { error: "Sale response interrupted" },
+            });
+          }
+          assert.equal(resource, "uses");
+          if (request.method() === "POST") {
+            const body = request.postDataJSON();
+            writes.push(body);
+            item.uses.push({
+              ...body,
+              id: "manual-1",
+              clientName: guest.name,
+              source: "manual",
+              status: "recorded",
+              consumesUse: true,
+            });
+          } else {
+            assert.equal(request.method(), "DELETE");
+            assert.equal(useId, "manual-1");
+            item.uses = item.uses.filter((use) => use.id !== useId);
+          }
+          item.remaining = item.total - item.uses.length;
+          item.shared[0].used = item.uses.length - 1;
+          return route.fulfill({ json: { package: item } });
+        });
+        await open();
+        await navigate(page, "sales");
+        await page.locator("#sales-massage-packages").click();
+        await page.locator("#package-issue").click();
+        const issue = page.locator("#package-form");
+        await issue.locator("#package-buyer-search").fill(buyer.name);
+        await issue.locator('[data-package-client="c1"]').click();
+        await issue.locator('[name="serviceId"][value="s60"]').check();
+        await issue.locator('[name="amount"]').fill("42000.50");
+        await issue.locator('[name="paymentMethod"]').selectOption("card");
+        await page.locator("#package-save").click();
+        await page
+          .locator("#package-form-error")
+          .filter({ hasText: "Sale response interrupted" })
+          .waitFor();
+        await page.locator("#package-cancel").click();
+        await page.locator("#package-back-vouchers").click();
+        await page.locator("#sales-massage-packages").click();
+        await page.locator("#package-issue").click();
+        await page
+          .locator("#package-save")
+          .filter({ hasText: "Retry issuance" })
+          .click();
+        await page.locator("#drawer").waitFor({ state: "hidden" });
+        await page.locator('[data-package-id="p2"]').waitFor();
+        assert.equal(writes[0].amountCents, 4200050);
+        assert.equal(writes[0].paymentMethod, "card");
+        assert.deepEqual(writes[0], writes[1]);
+        assert.match(
+          await page.locator("#package-sales-total").innerText(),
+          /81,000\.50/,
+        );
+
+        await page.locator('[data-package-id="p1"]').click();
+        const rows = page.locator("[data-package-use-slot]");
+        await rows.last().waitFor();
+        assert.equal(await rows.count(), 10);
+        assert.match(await rows.first().innerText(), /Fictional QA Client/);
+        assert.match(await rows.first().innerText(), /Booked/i);
+        assert.equal(
+          await rows.first().getByRole("checkbox").isDisabled(),
+          true,
+        );
+        await page.locator("#package-record-use").click();
+        const form = page.locator("#package-use-form");
+        await form.locator('[name="clientId"]').selectOption(guest.id);
+        await form.locator('[name="date"]').fill(nextDate);
+        await page.locator("#package-use-submit").click();
+        const reverse = page.locator("[data-package-reverse-use]");
+        await reverse.waitFor();
+        assert.equal(writes[2].date, nextDate);
+        assert.equal(writes[2].clientId, guest.id);
+        assert.ok(writes[2].requestId);
+        assert.equal(await rows.count(), 10);
+        assert.match(
+          await page.locator("#package-checklist").innerText(),
+          /Fictional Shared Client/,
+        );
+        assert.match(
+          await page.locator("#package-balance").innerText(),
+          /8 of 10/,
+        );
+        assert.match(
+          await rows.filter({ hasText: guest.name }).innerText(),
+          /2 Oct 2026/,
+        );
+        await capture(page, `${device.name}-massage-package-checklist`);
+        await reverse.click();
+        await reverse.waitFor({ state: "detached" });
+        assert.match(await rows.first().innerText(), /Fictional QA Client/);
+        assert.equal(await rows.count(), 10);
+        assert.match(
+          await page.locator("#package-balance").innerText(),
+          /9 of 10/,
+        );
+      },
+    );
+  }
   await scenario(
-    "booking packages follow the selected client and standard treatment and ignore stale lookups",
+    "booking packages follow the selected client and exact treatment duration and ignore stale lookups",
     phone,
     async ({ page, f, open }) => {
       f.role = "reception";
@@ -1940,7 +2127,7 @@ try {
           });
           return;
         }
-        const id = `${criteria.clientId}-${criteria.serviceId}`;
+        const id = `${criteria.clientId}-${criteria.serviceId}${criteria.duration === "75" ? "-75" : ""}`;
         await route.fulfill({
           json: {
             packages: [{ id, code: id.toUpperCase(), remaining: 3, total: 10 }],
@@ -1991,10 +2178,20 @@ try {
         firstLookup.release();
       }
       await picker.selectOption("c2-s60");
-      await page.locator('#appointment-form [name="duration"]').fill("75");
-      await status.filter({ hasText: "standard treatment duration" }).waitFor();
+      const duration = page.locator('#appointment-form [name="duration"]');
+      await duration.fill("76");
+      await status.filter({ hasText: "5-minute steps" }).waitFor();
       assert.equal(await picker.isDisabled(), true);
       assert.equal(requests.length, 3);
+      await duration.fill("75");
+      await picker
+        .locator('option[value="c2-s60-75"]')
+        .waitFor({ state: "attached" });
+      assert.deepEqual(requests.at(-1), {
+        clientId: "c2",
+        serviceId: "s60",
+        duration: "75",
+      });
       await page.locator("#booking-service").selectOption("s90");
       await picker
         .locator('option[value="c2-s90"]')

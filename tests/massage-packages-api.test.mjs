@@ -4,7 +4,11 @@ import { readFile, readdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import test from "node:test";
 import { Log, LogLevel, Miniflare, convertV4MiniflareOptions } from "miniflare";
-import { MASSAGE_PACKAGE_SCHEMA } from "../src/massage-package-schema.mjs";
+import {
+  MASSAGE_PACKAGE_LEDGER_SCHEMA,
+  MASSAGE_PACKAGE_SCHEMA,
+} from "../src/massage-package-schema.mjs";
+import { belgradeToday } from "../src/reports.mjs";
 import { digest, token } from "../src/security.mjs";
 import { DEFAULT_DESIGN } from "../src/voucher-render.mjs";
 
@@ -168,6 +172,12 @@ test("Massage packages Worker + D1", async (t) => {
   });
   const issue = async (extra) =>
     (await create("/packages", issueInput(extra))).package;
+  const detailPath = (id) => "/packages/" + id;
+  const usesPath = (id) => detailPath(id) + "/uses";
+  const details = async (id) =>
+    expect(await request(detailPath(id)), 200).package;
+  const removeUse = (packageId, useId, role) =>
+    request(usesPath(packageId) + "/" + useId, { method: "DELETE", role });
   async function packageState(id) {
     const { packages } = expect(await request("/packages"), 200);
     const pkg = packages.find((entry) => entry.id === id);
@@ -296,8 +306,73 @@ test("Massage packages Worker + D1", async (t) => {
       );
       await db.batch(statements.map((statement) => db.prepare(statement)));
       await db.batch(statements.map((statement) => db.prepare(statement)));
-      assert.deepEqual(expect(await request("/packages"), 200).packages, []);
-      const [appointment] = await calendar(legacy.date, "reception");
+      const priorPackageId = randomUUID();
+      const priorUseId = randomUUID();
+      await db.batch([
+        sql(
+          `INSERT INTO massage_packages(id,code,buyer_client_id,request_id,request_hash,mutation_id,
+           created_by,created_at,updated_by,updated_at) VALUES(?, 'PACKAGE-LEGACY', ?, ?, 'fixture', ?,
+           'owner', ?, 'owner', ?)`,
+          priorPackageId,
+          buyer,
+          randomUUID(),
+          randomUUID(),
+          timestamp,
+          timestamp,
+        ),
+        sql(
+          "INSERT INTO massage_package_services(package_id,service_id,duration) VALUES(?,?,60)",
+          priorPackageId,
+          sixty,
+        ),
+        sql(
+          `INSERT INTO appointments(id,client_id,therapist_id,service_id,service_name,date,
+           start_minute,duration,room_id,bed,status,note,gross_cents,net_cents,created_at,
+           updated_at,updated_by,mutation_id)
+           SELECT ?,client_id,therapist_id,service_id,service_name,date,700,duration,room_id,bed,
+           status,note,gross_cents,net_cents,created_at,updated_at,updated_by,?
+           FROM appointments WHERE id=?`,
+          priorUseId,
+          randomUUID(),
+          legacy.id,
+        ),
+        sql(
+          `INSERT INTO appointment_package_payments(appointment_id,method,package_id,client_id,
+           service_id,duration,units,updated_by,updated_at) VALUES(?,'package',?,?,?,60,1,'owner',?)`,
+          priorUseId,
+          priorPackageId,
+          buyer,
+          sixty,
+          timestamp,
+        ),
+      ]);
+      const migrated = await details(priorPackageId);
+      assert.equal(migrated.code, "PACKAGE-LEGACY");
+      assert.equal(migrated.sale, null);
+      assert.equal(migrated.remaining, 9);
+      assert.equal(migrated.uses.length, 1);
+      assert.equal(migrated.uses[0].source, "appointment");
+      assert.equal(migrated.uses[0].date, legacy.date);
+      assert.equal(migrated.uses[0].consumesUse, true);
+      const publishedLedger = (
+        await readFile("migrations/0030_massage_package_ledger.sql", "utf8")
+      ).replace(/^(?:--[^\n]*\n)+/, "");
+      assert.equal(
+        publishedLedger.trim(),
+        MASSAGE_PACKAGE_LEDGER_SCHEMA.join(";\n\n") + ";",
+      );
+      const ledgerStatements = MASSAGE_PACKAGE_LEDGER_SCHEMA.map((statement) =>
+        db.prepare(statement),
+      );
+      await db.batch(ledgerStatements);
+      await db.batch(ledgerStatements);
+      assert.deepEqual(await details(priorPackageId), migrated);
+      const existing = await calendar(legacy.date, "reception");
+      const appointment = existing.find(({ id }) => id === legacy.id);
+      assertPayment(
+        existing.find(({ id }) => id === priorUseId),
+        migrated,
+      );
       assert.equal(appointment.id, legacy.id);
       assert.equal(appointment.note, legacy.note);
       assert.equal(Object.hasOwn(appointment, "payment"), false);
@@ -317,6 +392,7 @@ test("Massage packages Worker + D1", async (t) => {
   await t.test(
     "owner issuance, exact treatment variants, sharing and role boundaries",
     async () => {
+      const before = expect(await request("/packages"), 200).packages;
       const input = issueInput({
         serviceIds: [sixty, ninety],
         shared: [{ clientId: shared, limit: 1 }],
@@ -334,7 +410,10 @@ test("Massage packages Worker + D1", async (t) => {
         }),
         403,
       );
-      assert.deepEqual(expect(await request("/packages"), 200).packages, []);
+      assert.deepEqual(
+        expect(await request("/packages"), 200).packages,
+        before,
+      );
       expect(await request(eligiblePath(buyer), { role: "therapist" }), 403);
       expect(await post("/packages", issueInput({ serviceIds: [] })), 400);
       expect(
@@ -359,7 +438,7 @@ test("Massage packages Worker + D1", async (t) => {
         ],
       );
       assert.deepEqual(pkg.shared, [
-        { clientId: shared, name: sharedName, limit: 1 },
+        { clientId: shared, name: sharedName, limit: 1, used: 0 },
       ]);
 
       const replay = expect(await post("/packages", input), 200).package;
@@ -538,6 +617,263 @@ test("Massage packages Worker + D1", async (t) => {
         (await eligible(shared, sixty, 60, "reception")).includes(pkg.id),
       );
       assert.ok(!(await eligible(secondShared, sixty, 60)).includes(pkg.id));
+    },
+  );
+
+  await t.test(
+    "dated manual and booked uses share capacity and each client's quota",
+    async () => {
+      const pkg = await issue({
+        shared: [
+          { clientId: shared, limit: 2 },
+          { clientId: secondShared, limit: 1 },
+        ],
+      });
+      const path = usesPath(pkg.id);
+      const usage = {
+        requestId: randomUUID(),
+        clientId: shared,
+        date: "2025-01-14",
+      };
+      const duplicateRequests = await Promise.all([
+        post(path, usage),
+        post(path, usage),
+      ]);
+      assert.deepEqual(
+        duplicateRequests.map(({ status }) => status).sort(),
+        [200, 201],
+      );
+      const recorded = duplicateRequests[0].data.package;
+      assert.deepEqual(duplicateRequests[1].data.package, recorded);
+      const [manual] = recorded.uses;
+      assert.ok(manual.id);
+      assert.deepEqual(manual, {
+        id: manual.id,
+        clientId: shared,
+        clientName: sharedName,
+        date: usage.date,
+        source: "manual",
+        status: "recorded",
+        consumesUse: true,
+      });
+      assert.equal(recorded.remaining, 9);
+      assert.deepEqual(expect(await post(path, usage), 200).package, recorded);
+      expect(await post(path, { ...usage, date: "2025-01-15" }), 409);
+
+      const appointment = await booking(
+        { clientId: shared, payment: packagePayment(pkg.id) },
+        "reception",
+      );
+      assertPayment(appointment, pkg);
+      const used = await details(pkg.id);
+      const linked = used.uses.find(({ source }) => source === "appointment");
+      assert.ok(linked?.id);
+      assert.equal(linked.date, appointment.date);
+      assert.equal(linked.status, "booked");
+      assert.equal(linked.clientId, shared);
+      assert.equal(linked.consumesUse, true);
+      assert.equal(used.remaining, 8);
+      assert.equal(
+        used.shared.find(({ clientId }) => clientId === shared).used,
+        2,
+      );
+      assert.deepEqual(expect(await post(path, usage), 200).package, used);
+      assert.ok(
+        !(await eligible(shared, sixty, 60, "reception")).includes(pkg.id),
+      );
+      assert.ok((await eligible(secondShared, sixty, 60)).includes(pkg.id));
+      expect(
+        await post(path, {
+          ...usage,
+          requestId: randomUUID(),
+          date: "2025-01-16",
+        }),
+        409,
+      );
+      const denied = bookingInput({
+        clientId: shared,
+        payment: packagePayment(pkg.id),
+      });
+      expect(await post("/appointments", denied, "reception"), 409);
+      assert.deepEqual(await calendar(denied.date), []);
+
+      expect(await removeUse(pkg.id, linked.id), 409);
+      const restored = expect(await removeUse(pkg.id, manual.id), 200).package;
+      assert.equal(restored.remaining, 9);
+      assert.equal(
+        restored.shared.find(({ clientId }) => clientId === shared).used,
+        1,
+      );
+      assert.deepEqual(
+        restored.uses.find(({ id }) => id === manual.id),
+        {
+          ...manual,
+          status: "reversed",
+          consumesUse: false,
+        },
+      );
+      assert.ok(
+        (await eligible(shared, sixty, 60, "reception")).includes(pkg.id),
+      );
+      assert.deepEqual(
+        expect(await removeUse(pkg.id, manual.id), 200).package,
+        restored,
+      );
+      assert.deepEqual(expect(await post(path, usage), 200).package, restored);
+      assert.deepEqual(await details(pkg.id), restored);
+    },
+  );
+
+  await t.test(
+    "a manual use and a reception booking compete atomically for the last unit",
+    async () => {
+      const pkg = await issue();
+      const path = usesPath(pkg.id);
+      for (let day = 1; day <= 9; day++) {
+        await create(path, {
+          clientId: buyer,
+          requestId: randomUUID(),
+          date: `2025-02-0${day}`,
+        });
+      }
+      const lastUse = {
+        clientId: buyer,
+        requestId: randomUUID(),
+        date: "2025-02-10",
+      };
+      const input = bookingInput({ payment: packagePayment(pkg.id) });
+      const [manualResult, bookingResult] = await Promise.all([
+        post(path, lastUse),
+        post("/appointments", input, "reception"),
+      ]);
+      assert.deepEqual(
+        [manualResult.status, bookingResult.status].sort(),
+        [201, 409],
+      );
+      const exhausted = await details(pkg.id);
+      assert.equal(exhausted.remaining, 0);
+      assert.equal(
+        exhausted.uses.filter(({ consumesUse }) => consumesUse).length,
+        10,
+      );
+      assert.ok(
+        !(await eligible(buyer, sixty, 60, "reception")).includes(pkg.id),
+      );
+      let appointment;
+      if (manualResult.status === 201) {
+        assert.deepEqual(await calendar(input.date), []);
+        const last = exhausted.uses.find(
+          ({ date, source }) => source === "manual" && date === lastUse.date,
+        );
+        assert.equal(last?.source, "manual");
+        const restored = expect(await removeUse(pkg.id, last.id), 200).package;
+        assert.equal(restored.remaining, 1);
+        appointment = (await create("/appointments", input, "reception"))
+          .appointment;
+      } else {
+        assert.equal(
+          exhausted.uses.some(
+            ({ date, source }) => source === "manual" && date === lastUse.date,
+          ),
+          false,
+        );
+        appointment = expect(bookingResult, 201).appointment;
+      }
+      assertPayment(appointment, pkg);
+      assert.equal((await details(pkg.id)).remaining, 0);
+
+      const cash = await saved(appointment, { payment: CASH }, "reception");
+      assert.equal(cash.payment.method, "cash");
+      const returned = await details(pkg.id);
+      assert.equal(returned.remaining, 1);
+      assert.equal(
+        returned.uses.filter(({ consumesUse }) => consumesUse).length,
+        9,
+      );
+      assert.ok(
+        (await eligible(buyer, sixty, 60, "reception")).includes(pkg.id),
+      );
+      await saved(cash, { payment: CASH }, "reception");
+      assert.deepEqual(await details(pkg.id), returned);
+    },
+  );
+
+  await t.test(
+    "owner-only dated use and optional paid sale records reject invalid inputs",
+    async () => {
+      const issuePaid = issueInput({
+        amountCents: 2_800_000,
+        paymentMethod: "card",
+      });
+      expect(
+        await post("/packages", issueInput({ amountCents: 2_800_000 })),
+        400,
+      );
+      expect(
+        await post("/packages", issueInput({ paymentMethod: "card" })),
+        400,
+      );
+      expect(
+        await post(
+          "/packages",
+          issueInput({ amountCents: 0, paymentMethod: "card" }),
+        ),
+        400,
+      );
+      expect(
+        await post(
+          "/packages",
+          issueInput({ amountCents: 100, paymentMethod: "unsupported" }),
+        ),
+        400,
+      );
+      const beforeIssue = belgradeToday();
+      const pkg = (await create("/packages", issuePaid)).package;
+      assert.equal(pkg.sale.amountCents, issuePaid.amountCents);
+      assert.equal(pkg.sale.paymentMethod, issuePaid.paymentMethod);
+      assert.ok([beforeIssue, belgradeToday()].includes(pkg.sale.date));
+      assert.deepEqual((await details(pkg.id)).sale, pkg.sale);
+      assert.deepEqual((await packageState(pkg.id)).sale, pkg.sale);
+      assert.equal((await issue()).sale, null);
+      const replay = expect(await post("/packages", issuePaid), 200).package;
+      assert.equal(replay.id, pkg.id);
+      assert.deepEqual(replay.sale, pkg.sale);
+      expect(
+        await post("/packages", { ...issuePaid, amountCents: 2_700_000 }),
+        409,
+      );
+
+      const path = usesPath(pkg.id);
+      const usage = {
+        clientId: buyer,
+        requestId: randomUUID(),
+        date: belgradeToday(),
+      };
+      const used = (await create(path, usage)).package;
+      for (const role of ["reception", "therapist"]) {
+        expect(await request(detailPath(pkg.id), { role }), 403);
+        expect(await post(path, usage, role), 403);
+        expect(await removeUse(pkg.id, used.uses[0].id, role), 403);
+      }
+      expect(
+        await request(path, { method: "POST", body: usage, sendCsrf: false }),
+        403,
+      );
+      for (const date of ["", "2099-01-01", "2025-02-30"]) {
+        expect(
+          await post(path, { ...usage, requestId: randomUUID(), date }),
+          400,
+        );
+      }
+      expect(
+        await post(path, {
+          ...usage,
+          requestId: randomUUID(),
+          clientId: outsider,
+        }),
+        409,
+      );
+      assert.deepEqual(await details(pkg.id), used);
     },
   );
 
