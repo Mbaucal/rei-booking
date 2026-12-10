@@ -525,7 +525,12 @@ ON CONFLICT(appointment_id) DO UPDATE SET mode=excluded.mode,regular_rate=exclud
     mutationId: values.mutation_id,
     clientId: values.client_id,
   });
-  const queries = [appointmentQuery, ruleQuery, ...tagQueries, ...paymentQueries];
+  const queries = [
+    appointmentQuery,
+    ruleQuery,
+    ...tagQueries,
+    ...paymentQueries,
+  ];
   if (requestId)
     queries.push(
       stmt(
