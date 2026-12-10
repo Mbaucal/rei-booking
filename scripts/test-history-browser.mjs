@@ -97,6 +97,13 @@ async function fixtureAPI(f, url, method, body, json) {
       comparison: null,
       totals: { revenueCents: 0, completed: 0, totalMinutes: 0 },
     });
+  if (url.pathname === "/api/reports/vouchers" && method === "GET")
+    return json({
+      from: "2026-01-15",
+      to: "2026-01-15",
+      totals: { count: 0, netCents: 0, refundCents: 0, voidCents: 0 },
+      days: [],
+    });
   if (url.pathname === "/api/appointments" && method === "GET")
     return json({ appointments: [], blocks: [] });
   if (url.pathname === "/api/clients" && method === "GET")

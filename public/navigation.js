@@ -6,6 +6,7 @@ const pages = new Set([
   "services",
   "users",
   "reports",
+  "voucher-reports",
   "monthly",
   "report-access",
   "sales",

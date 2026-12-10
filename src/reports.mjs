@@ -27,7 +27,7 @@ export const belgradeToday = (now = new Date()) =>
   }).format(now);
 const monthStart = (date) => date.slice(0, 7) + "-01";
 
-export function reportOptions(params, today = belgradeToday()) {
+export function reportOptions(params, today = belgradeToday(), maxDays = 366) {
   const preset = params.get("preset") || "last_month";
   let from, to, previousFrom, previousTo;
   if (preset === "last7" || preset === "last30") {
@@ -42,8 +42,8 @@ export function reportOptions(params, today = belgradeToday()) {
     from = isoDate(params.get("from"));
     to = isoDate(params.get("to"));
   } else fail(400, "Choose a report period.");
-  if (from > to || days(from, to) > 366)
-    fail(400, "Choose a period of 1–366 days.");
+  if (from > to || days(from, to) > maxDays)
+    fail(400, `Choose a period of 1–${maxDays} days.`);
   previousTo ||= shiftDate(from, -1);
   previousFrom ||= shiftDate(from, -days(from, to));
   const group = params.get("group") || "therapist";

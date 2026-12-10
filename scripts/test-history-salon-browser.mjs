@@ -278,6 +278,15 @@ async function api(f, url, method, body, json) {
     };
     return json(report);
   }
+  if (path === "/api/reports/vouchers" && method === "GET") {
+    const { from, to } = reportOptions(url.searchParams);
+    return json({
+      from,
+      to,
+      totals: { count: 0, netCents: 0, refundCents: 0, voidCents: 0 },
+      days: [],
+    });
+  }
   if (path === "/api/history/previews") return json({ previews: [] });
   if (path === "/api/history/jobs") return json({ jobs: [] });
   if (path === "/api/history/salon/preview" && method === "GET") {
