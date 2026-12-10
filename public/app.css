@@ -3434,6 +3434,15 @@ body:has(.is-rescheduling) .calendar-today-floating {
 .report-access-panel p {
   margin: 12px 0;
 }
+.report-import-cards .report-access-panel {
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  justify-items: start;
+  margin: 0;
+}
+.report-import-cards h2 {
+  margin: 0;
+}
 .report-access-create {
   display: grid;
   grid-template-columns: minmax(160px, 1fr) minmax(150px, 220px) auto;

@@ -776,10 +776,20 @@ const server = createServer(async (req, res) => {
           f.voucherReport ?? {
             from: date,
             to: date,
-            totals: { count: 0, netCents: 0, refundCents: 0, voidCents: 0 },
+            totals: {
+              count: 0,
+              originalCents: 0,
+              netCents: 0,
+              refundCents: 0,
+              voidCents: 0,
+            },
             days: [],
           },
         );
+      if (url.pathname === "/api/history/previews" && req.method === "GET")
+        return json({ previews: [] });
+      if (url.pathname === "/api/history/jobs" && req.method === "GET")
+        return json({ jobs: [] });
       if (url.pathname === "/api/appointments" && req.method === "GET") {
         const from = url.searchParams.get("from"),
           to = url.searchParams.get("to");
@@ -2566,6 +2576,7 @@ try {
           .slice(0, 10),
         voucher: {
           count: 1,
+          originalCents: 200000 + index * 1000,
           netCents: index === missing ? 0 : 200000 + index * 1000,
           knownNetRows: Number(index !== missing),
           unknownNetRows: Number(index === missing),
@@ -2578,6 +2589,10 @@ try {
         to: days.at(-1).date,
         totals: {
           count: days.length,
+          originalCents: days.reduce(
+            (sum, day) => sum + day.voucher.originalCents,
+            0,
+          ),
           netCents: days.reduce((sum, day) => sum + day.voucher.netCents, 0),
           refundCents: 0,
           voidCents: 0,
@@ -2612,19 +2627,41 @@ try {
       const painted = await page.locator(".recent-sales-line").evaluate(
         (canvas, { missing, total }) => {
           const ctx = canvas.getContext("2d");
+          const styles = getComputedStyle(canvas);
+          const colors = ["--sales-voucher", "--sales-treatment"].map(
+            (property) => {
+              ctx.fillStyle = styles.getPropertyValue(property).trim();
+              const hex = ctx.fillStyle.slice(1);
+              return [0, 2, 4].map((index) =>
+                parseInt(hex.slice(index, index + 2), 16),
+              );
+            },
+          );
           return [missing - 1, missing, missing + 1].map((index) => {
             const x = Math.floor(((index + 0.5) * canvas.width) / total);
-            return ctx
-              .getImageData(x, 0, 1, canvas.height)
-              .data.some((channel) => channel !== 0);
+            const pixels = ctx.getImageData(x, 0, 1, canvas.height).data;
+            return colors.map((rgb) =>
+              pixels.some(
+                (_, index) =>
+                  index % 4 === 0 &&
+                  pixels[index + 3] > 0 &&
+                  rgb.every(
+                    (channel, offset) => pixels[index + offset] === channel,
+                  ),
+              ),
+            );
           });
         },
         { missing, total: days.length },
       );
       assert.deepEqual(
         painted,
-        [true, false, true],
-        "Both lines leave a gap on the day without known amounts",
+        [
+          [true, true],
+          [true, false],
+          [true, true],
+        ],
+        "The paid voucher line is present; the unavailable treatment line has a gap",
       );
       await page.locator(`.recent-sales-day[data-day="${missing}"]`).hover();
       const tooltip = page.locator(".recent-sales-tooltip");
@@ -2637,6 +2674,149 @@ try {
       assert.deepEqual(f.writes, []);
     },
   );
+  for (const device of [desktop, phone]) {
+    await scenario(
+      "Recent sales plots paid amounts for mixed and fully known net days",
+      device,
+      async ({ page, f }) => {
+        const days = [
+          {
+            date: "2026-12-06",
+            count: 1,
+            originalCents: 1240000,
+            netCents: 1000000,
+            knownNetRows: 1,
+            unknownNetRows: 0,
+          },
+          {
+            date: "2026-12-07",
+            count: 23,
+            originalCents: 6890000,
+            netCents: 400000,
+            knownNetRows: 1,
+            unknownNetRows: 22,
+          },
+        ].map(({ date, ...voucher }) => ({
+          date,
+          voucher,
+          appointmentsCents: null,
+          appointmentCount: 0,
+        }));
+        f.voucherReport = {
+          from: days[0].date,
+          to: days[1].date,
+          totals: {
+            count: 24,
+            originalCents: 8130000,
+            netCents: 1400000,
+            refundCents: 290000,
+            voidCents: 0,
+            knownNetRows: 2,
+            unknownNetRows: 22,
+          },
+          days,
+        };
+        await page.goto(origin + "#page=dashboard");
+        const grossLabel = "Voucher sales before adjustments";
+        const summary = page.locator(".recent-sales-net");
+        await summary.waitFor();
+        assert.equal(await summary.locator("span").innerText(), grossLabel);
+        assert.match(
+          await summary.locator("strong").innerText(),
+          /^RSD\s+81,300$/,
+        );
+        assert.match(
+          await summary.innerText(),
+          /Known net voucher sales\s*·\s*RSD\s+14,000/,
+        );
+        assert.match(
+          await summary.innerText(),
+          /22 vouchers have unavailable adjustments/,
+        );
+        assert.equal(
+          await page.locator(".recent-sales-voucher-key").innerText(),
+          grossLabel,
+        );
+        assert.match(
+          await page.locator(".recent-sales-ticks span").first().innerText(),
+          /RSD\s+80,000/,
+        );
+
+        const mixed = page.locator('.recent-sales-day[data-day="1"]');
+        await mixed.click();
+        const detail = page.locator(
+          ".recent-sales-readout .recent-sales-voucher-detail",
+        );
+        assert.equal(await detail.locator("span").innerText(), grossLabel);
+        assert.match(
+          await detail.locator("strong").innerText(),
+          /^RSD\s+68,900$/,
+        );
+        assert.match(
+          await detail.locator("small").innerText(),
+          /Known net voucher sales\s*·\s*RSD\s+4,000/,
+        );
+        assert.match(
+          await mixed.getAttribute("aria-label"),
+          /RSD\s+68,900.*RSD\s+4,000/,
+        );
+        assert.equal(await mixed.getAttribute("data-missing"), null);
+        const plotted = await page
+          .locator(".recent-sales-line")
+          .evaluate((canvas) => {
+            const ctx = canvas.getContext("2d");
+            const inset = parseFloat(
+              getComputedStyle(canvas).getPropertyValue("--sales-inset"),
+            );
+            const ratio = canvas.height / canvas.clientHeight;
+            const y = Math.floor(
+              (inset +
+                (canvas.clientHeight - 2 * inset) * (1 - 68900 / 80000)) *
+                ratio,
+            );
+            const x = Math.floor(canvas.width * 0.75);
+            return ctx
+              .getImageData(x, Math.max(0, y - 3), 1, 7)
+              .data.some((value, i) => i % 4 === 3 && value > 0);
+          });
+        assert.equal(
+          plotted,
+          true,
+          "The Dec 7 point is drawn at the paid amount, above the known net subtotal",
+        );
+
+        await page.locator('.recent-sales-day[data-day="0"]').click();
+        assert.equal(await detail.locator("span").innerText(), grossLabel);
+        assert.match(
+          await detail.locator("strong").innerText(),
+          /^RSD\s+12,400$/,
+        );
+        assert.match(
+          await detail.locator("small").innerText(),
+          /^Net voucher sales\s*·\s*RSD\s+10,000$/,
+        );
+
+        f.voucherReport = {
+          from: days[0].date,
+          to: days[0].date,
+          totals: { ...days[0].voucher, refundCents: 240000, voidCents: 0 },
+          days: [days[0]],
+        };
+        await page.reload();
+        await summary.waitFor();
+        assert.equal(await summary.locator("span").innerText(), grossLabel);
+        assert.match(
+          await summary.locator("strong").innerText(),
+          /^RSD\s+12,400$/,
+        );
+        assert.match(
+          await summary.innerText(),
+          /Net voucher sales\s*·\s*RSD\s+10,000/,
+        );
+        assert.deepEqual(f.writes, []);
+      },
+    );
+  }
   for (const device of [desktop, phone]) {
     await scenario(
       "report handoff keeps Dashboard period, source and totals through details and CSV",
@@ -2913,6 +3093,10 @@ try {
           [0, "reception", "#page=services"],
           [1, "therapist", "#page=clients"],
           [2, "reception", "#report=" + "b".repeat(64)],
+          [3, "reception", "#page=report-imports"],
+          [4, "therapist", "#page=voucher-import"],
+          [5, "reception", "#page=history-preview"],
+          [6, "therapist", "#page=client-transfer"],
         ]) {
           f.role = role;
           f.requests.length = 0;
@@ -2926,12 +3110,72 @@ try {
           );
           assert.equal(
             f.requests.some((r) =>
-              /\/api\/(clients|reports|users|sales)/.test(r.path),
+              /\/api\/(clients|history|reports|users|sales)/.test(r.path),
             ),
             false,
             "Forbidden remembered routes never fetch their protected page data",
           );
         }
+      },
+    );
+    await scenario(
+      "Owner reaches all CSV imports from Reports and retains direct routes",
+      device,
+      async ({ page, f }) => {
+        await page.goto(origin);
+        await page.locator("#app").waitFor();
+        await navigate(page, "clients");
+        await page.locator("#client-export").waitFor();
+        const importLinks =
+          "#client-import,#history-preview-open,#voucher-import-open";
+        assert.equal(await page.locator(importLinks).count(), 0);
+        await navigate(page, "reports");
+        await page.locator("#report-imports").click();
+        const hub = page.locator('#app[data-page="report-imports"]');
+        await hub.waitFor();
+        assert.equal(await hub.locator(importLinks).count(), 3);
+        for (const [entry, route, input, back] of [
+          ["client-import", "client-transfer", "transfer-csv", "transfer-back"],
+          [
+            "history-preview-open",
+            "history-preview",
+            "history-csv",
+            "history-back",
+          ],
+          [
+            "voucher-import-open",
+            "voucher-import",
+            "voucher-import-file",
+            "voucher-import-back",
+          ],
+        ]) {
+          await hub.locator("#" + entry).click();
+          const form = page.locator(`#app[data-page="${route}"] #${input}`);
+          await form.waitFor();
+          assert.equal(new URL(page.url()).hash, "#page=" + route);
+          assert.equal(
+            await page.locator('nav [data-page="reports"].active').count(),
+            1,
+          );
+          await page.reload();
+          await form.waitFor();
+          assert.match(
+            await page.locator("#" + back).innerText(),
+            /Back to Imports/,
+          );
+          await page.locator("#" + back).click();
+          await hub.waitFor();
+        }
+        await hub.locator("#imports-back").click();
+        await page
+          .locator('#app[data-page="reports"] #report-imports')
+          .waitFor();
+        await page.locator("#report-vouchers").click();
+        await page.locator("#voucher-report-filter").waitFor();
+        assert.equal(await page.locator("#voucher-import-file").count(), 0);
+        await page.locator("#voucher-report-imports").click();
+        await hub.waitFor();
+        assert.deepEqual(f.writes, []);
       },
     );
     await scenario(

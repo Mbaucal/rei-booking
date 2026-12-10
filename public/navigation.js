@@ -1,3 +1,14 @@
+const reportPages = new Set([
+  "monthly",
+  "report-access",
+  "voucher-reports",
+  "report-imports",
+  "client-transfer",
+  "history-preview",
+  "voucher-import",
+  "history-salon",
+  "history-links",
+]);
 const pages = new Set([
   "dashboard",
   "calendar",
@@ -6,16 +17,14 @@ const pages = new Set([
   "services",
   "users",
   "reports",
-  "voucher-reports",
-  "monthly",
-  "report-access",
   "sales",
-  "client-transfer",
-  "history-preview",
-  "history-salon",
-  "history-links",
+  ...reportPages,
 ]);
 const modes = new Set(["all", "therapists", "rooms"]);
+
+export function mainNavigationPage(page) {
+  return reportPages.has(page) ? "reports" : page;
+}
 
 export function canOpenPage(page, role) {
   if (!pages.has(page)) return false;

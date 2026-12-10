@@ -31,6 +31,7 @@ export function renderClientTransfer({
   esc,
   isCurrent,
   back,
+  viewClients = back,
   openProfile,
 }) {
   const uploadState = {};
@@ -41,7 +42,7 @@ export function renderClientTransfer({
     page = 0,
     selected = new Set(),
     generation = 0;
-  root.innerHTML = `<div class="toolbar"><button class="btn" id="transfer-back">← Back to clients</button></div>
+  root.innerHTML = `<div class="toolbar"><button class="btn" id="transfer-back">← Back to Imports</button></div>
     <section class="transfer-card"><p class="eyebrow">CLIENT TRANSFER</p><h2>Import clients</h2>
     <p>Upload a CSV, match its columns, then review the clients before adding them.</p>
     <p class="hint">Client profiles only. Photos and appointment history are not imported. Existing profiles are never overwritten.</p>
@@ -289,7 +290,7 @@ export function renderClientTransfer({
         inspected = null;
         preview = null;
         root.innerHTML = `<section class="transfer-card" role="status"><h2>Import complete</h2><p><strong>${result.created}</strong> clients added. <strong>${result.skipped}</strong> rows skipped.</p>${result.repeated ? "<p>This import was already saved. No duplicate clients were added.</p>" : ""}<p class="hint">Existing clients were kept unchanged.</p><button class="btn primary" id="transfer-done">View clients</button></section>`;
-        $("transfer-done").onclick = back;
+        $("transfer-done").onclick = viewClients;
       } catch (e) {
         if (!current(version)) return;
         // Keep the exact preview and selection so a lost response can be retried safely.

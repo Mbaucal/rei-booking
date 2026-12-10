@@ -58,6 +58,36 @@ const displayDate = new Intl.DateTimeFormat("en-GB", {
 });
 const selected = (left, right) => (left === right ? " selected" : "");
 
+const select = (name, label, choices, value) =>
+  `<label><span>${label}</span><select name="${name}">${Object.entries(choices)
+    .map(
+      ([key, text]) =>
+        `<option value="${key}"${selected(key, value)}>${text}</option>`,
+    )
+    .join("")}</select></label>`;
+
+function table(title, columns, rows) {
+  return `<div class="table-wrap voucher-sales-table" tabindex="0" role="region" aria-label="${title}"><table><thead><tr>${columns.map((column) => `<th scope="col">${column}</th>`).join("")}</tr></thead><tbody>${rows}</tbody></table></div>`;
+}
+
+function voucherView(root, esc, money) {
+  const $ = (id) => root.querySelector(`#${id}`);
+  const safe = (value) => esc(String(value ?? ""));
+  return {
+    $,
+    safe,
+    amount: (value) => safe(money(value)),
+    count: (value) => safe(countText.format(value)),
+    dateText: (value) =>
+      safe(displayDate.format(new Date(value + "T12:00:00Z"))),
+    show(id, text) {
+      const element = $(id);
+      element.textContent = text;
+      element.hidden = !text;
+    },
+  };
+}
+
 function parseSaleDate(value, format) {
   const raw = value.trim();
   let year, month, day;
@@ -146,13 +176,13 @@ export async function renderVoucherSales({
   download,
   initialFilters = {},
   openReports,
+  openImports,
 }) {
-  const $ = (id) => root.querySelector(`#${id}`);
-  const safe = (value) => esc(String(value ?? ""));
-  const amount = (value) => safe(money(value));
-  const count = (value) => safe(countText.format(value));
-  const dateText = (value) =>
-    safe(displayDate.format(new Date(value + "T12:00:00Z")));
+  const { $, safe, amount, count, dateText, show } = voucherView(
+    root,
+    esc,
+    money,
+  );
   const requestedPreset = initialFilters?.preset;
   const preset =
     Object.hasOwn(periods, requestedPreset) &&
@@ -163,17 +193,8 @@ export async function renderVoucherSales({
   const source = Object.hasOwn(sources, requestedSource)
     ? requestedSource
     : "all";
-  const select = (name, label, choices, value) =>
-    `<label><span>${label}</span><select name="${name}">${Object.entries(
-      choices,
-    )
-      .map(
-        ([key, text]) =>
-          `<option value="${key}"${selected(key, value)}>${text}</option>`,
-      )
-      .join("")}</select></label>`;
   root.innerHTML = `<div class="voucher-sales-view">
-    <div class="toolbar"><button class="btn" id="voucher-report-back" type="button">Back to Reports</button></div>
+    <div class="toolbar"><button class="btn" id="voucher-report-back" type="button">Back to Reports</button>${openImports ? '<button class="btn" id="voucher-report-imports" type="button">Imports</button>' : ""}</div>
     <form id="voucher-report-filter" class="report-controls">
       ${select("preset", "Period", periods, preset)}
       ${select("source", "Voucher sales source", sources, source)}
@@ -186,36 +207,13 @@ export async function renderVoucherSales({
     <div class="report-metrics" id="voucher-report-metrics"></div>
     <div id="voucher-report-results"></div>
     <div class="toolbar"><button class="btn" id="voucher-report-export" type="button" disabled>Export CSV</button></div>
-    <details class="report-access-panel voucher-import" id="voucher-import">
-      <summary>Import historical voucher sales</summary>
-      <p class="hint">Use a UTF-8 CSV in RSD with one row per sold voucher. Map a stable sale reference, sale date, and the amount actually paid. For refunds and voids, use 0 when none was recorded and leave unknown amounts blank. Imported rows appear in reports only.</p>
-      <form id="voucher-import-file-form" class="report-controls">
-        <label><span>Voucher sales CSV</span><input id="voucher-import-file" type="file" accept=".csv,text/csv" required></label>
-        ${select("separator", "Separator", { auto: "Detect automatically", comma: "Comma", semicolon: "Semicolon", tab: "Tab" }, "auto")}
-        <button class="btn" id="voucher-import-read" type="submit">Read columns</button>
-      </form>
-      <p class="error" id="voucher-import-error" role="alert" hidden></p>
-      <p class="hint" id="voucher-import-status" role="status" hidden></p>
-      <form id="voucher-import-map" hidden></form>
-      <section id="voucher-import-review" aria-label="Voucher import review" hidden></section>
-    </details>
   </div>`;
   const filter = $("voucher-report-filter"),
-    fileForm = $("voucher-import-file-form"),
-    mapping = $("voucher-import-map"),
-    review = $("voucher-import-review"),
     exportButton = $("voucher-report-export");
   let reportSequence = 0,
     loadedQuery = "",
-    downloading = false,
-    parsed = null,
-    importBusy = false;
+    downloading = false;
 
-  function show(id, text) {
-    const element = $(id);
-    element.textContent = text;
-    element.hidden = !text;
-  }
   function dateControls() {
     const custom = filter.elements.preset.value === "custom";
     root.querySelectorAll("[data-voucher-custom]").forEach((label) => {
@@ -240,9 +238,6 @@ export async function renderVoucherSales({
   }
   function saleCells(row) {
     return `<td>${count(row.count)}</td><td>${amount(row.originalCents)}</td><td>${amount(row.refundCents)}</td><td>${amount(row.voidCents)}</td><td>${netValue(row)}</td>`;
-  }
-  function table(title, columns, rows) {
-    return `<div class="table-wrap voucher-sales-table" tabindex="0" role="region" aria-label="${title}"><table><thead><tr>${columns.map((column) => `<th scope="col">${column}</th>`).join("")}</tr></thead><tbody>${rows}</tbody></table></div>`;
   }
   function renderData(report, selectedSource) {
     const { totals, days, bySource } = report;
@@ -319,6 +314,73 @@ export async function renderVoucherSales({
       show("voucher-report-error", error.message);
     }
   }
+
+  $("voucher-report-back").onclick = () => openReports();
+  if (openImports) $("voucher-report-imports").onclick = () => openImports();
+  filter.onchange = () => {
+    reportSequence++;
+    dateControls();
+    resetReport("Click Run report to apply these filters.");
+  };
+  filter.onsubmit = (event) => {
+    event.preventDefault();
+    void loadReport();
+  };
+  exportButton.onclick = async () => {
+    if (!loadedQuery || downloading || !isCurrent()) return;
+    const sequence = reportSequence;
+    downloading = true;
+    exportButton.disabled = true;
+    show("voucher-report-error", "");
+    try {
+      await download(loadedQuery);
+    } catch (error) {
+      if (isCurrent() && sequence === reportSequence)
+        show("voucher-report-error", error.message);
+    } finally {
+      downloading = false;
+      if (isCurrent()) exportButton.disabled = !loadedQuery;
+    }
+  };
+  dateControls();
+  await loadReport();
+}
+
+export function renderVoucherImport({
+  root,
+  api,
+  esc,
+  money,
+  isCurrent,
+  openImports,
+  openVoucherReports,
+}) {
+  const { $, safe, amount, count, dateText, show } = voucherView(
+    root,
+    esc,
+    money,
+  );
+  root.innerHTML = `<div class="toolbar"><button class="btn" id="voucher-import-back" type="button">Back to Imports</button></div>
+    <section class="report-access-panel voucher-import" id="voucher-import" aria-label="Import historical voucher sales">
+      <p class="hint">Use a UTF-8 CSV in RSD with one row per sold voucher. Map a stable sale reference, sale date, and the amount actually paid. For refunds and voids, use 0 when none was recorded and leave unknown amounts blank. Imported rows appear in reports only.</p>
+      <form id="voucher-import-file-form" class="report-controls">
+        <label><span>Voucher sales CSV</span><input id="voucher-import-file" type="file" accept=".csv,text/csv" required></label>
+        ${select("separator", "Separator", { auto: "Detect automatically", comma: "Comma", semicolon: "Semicolon", tab: "Tab" }, "auto")}
+        <button class="btn" id="voucher-import-read" type="submit">Read columns</button>
+      </form>
+      <p class="error" id="voucher-import-error" role="alert" hidden></p>
+      <p class="hint" id="voucher-import-status" role="status" hidden></p>
+      ${openVoucherReports ? '<div class="toolbar" id="voucher-import-receipt-actions" hidden><button class="btn" id="voucher-import-open-report" type="button">Open gift voucher sales report</button></div>' : ""}
+      <form id="voucher-import-map" hidden></form>
+      <section id="voucher-import-review" aria-label="Voucher import review" hidden></section>
+    </section>`;
+  const fileForm = $("voucher-import-file-form"),
+    mapping = $("voucher-import-map"),
+    review = $("voucher-import-review"),
+    receiptActions = $("voucher-import-receipt-actions"),
+    reportButton = $("voucher-import-open-report");
+  let parsed = null,
+    importBusy = false;
 
   function clearReview() {
     review.hidden = true;
@@ -412,8 +474,10 @@ export async function renderVoucherSales({
           `Historical voucher sales saved · ${count(saved.created)} added · ${count(saved.duplicates)} skipped as duplicates.`,
         );
         setBusy(false);
-        $("voucher-import-file").focus({ preventScroll: true });
-        void loadReport();
+        if (receiptActions) receiptActions.hidden = false;
+        (reportButton || $("voucher-import-file")).focus({
+          preventScroll: true,
+        });
       } catch (error) {
         if (!isCurrent()) return;
         show("voucher-import-status", "");
@@ -424,37 +488,15 @@ export async function renderVoucherSales({
     };
   }
 
-  $("voucher-report-back").onclick = () => openReports();
-  filter.onchange = () => {
-    reportSequence++;
-    dateControls();
-    resetReport("Click Run report to apply these filters.");
-  };
-  filter.onsubmit = (event) => {
-    event.preventDefault();
-    void loadReport();
-  };
-  exportButton.onclick = async () => {
-    if (!loadedQuery || downloading || !isCurrent()) return;
-    const sequence = reportSequence;
-    downloading = true;
-    exportButton.disabled = true;
-    show("voucher-report-error", "");
-    try {
-      await download(loadedQuery);
-    } catch (error) {
-      if (isCurrent() && sequence === reportSequence)
-        show("voucher-report-error", error.message);
-    } finally {
-      downloading = false;
-      if (isCurrent()) exportButton.disabled = !loadedQuery;
-    }
-  };
+  $("voucher-import-back").onclick = () => openImports();
+  if (reportButton)
+    reportButton.onclick = () => openVoucherReports({ source: "history" });
   fileForm.onchange = () => {
     parsed = null;
     mapping.hidden = true;
     mapping.replaceChildren();
     clearReview();
+    if (receiptActions) receiptActions.hidden = true;
     show("voucher-import-error", "");
     show("voucher-import-status", "");
   };
@@ -531,6 +573,4 @@ export async function renderVoucherSales({
       if (isCurrent()) setBusy(false);
     }
   };
-  dateControls();
-  await loadReport();
 }

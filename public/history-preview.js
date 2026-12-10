@@ -139,7 +139,7 @@ export function renderHistoryPreview({
     $("history-retry").textContent = label;
   };
   root.innerHTML = `<section class="history-preview">
-    <div class="history-topline"><button class="btn" id="history-back">← Back to clients</button><span class="history-badge">Review before import</span>${openSetup ? '<button class="btn" id="history-salon-open" data-history-busy>Set up team &amp; treatments</button>' : ""}${openLinks ? '<button class="btn" id="history-links-open" data-history-busy>Link imported clients</button>' : ""}</div>
+    <div class="history-topline"><button class="btn" id="history-back">← Back to Imports</button><span class="history-badge">Review before import</span>${openSetup ? '<button class="btn" id="history-salon-open" data-history-busy>Set up team &amp; treatments</button>' : ""}${openLinks ? '<button class="btn" id="history-links-open" data-history-busy>Link imported clients</button>' : ""}</div>
     <p class="history-lead">Review the whole report, choose how to handle unresolved clients, then confirm once. Large reports are processed automatically in safe steps. Imported history is kept permanently; temporary previews expire after 24 hours.</p>
     <section class="history-card" id="history-file-card"><h2>Choose appointment history</h2><p class="hint" id="history-file-note">One UTF-8 CSV · up to 50,000 rows / 25 MiB. No manual splitting.</p>
       <form id="history-file-form"><div class="fields">
