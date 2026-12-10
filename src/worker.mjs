@@ -58,7 +58,8 @@ import {
   integer,
   isoDate,
   email,
-  phoneKey,
+  clientPhone,
+  clientPhoneKey,
   clientInput,
   therapistInput,
   serviceInput,
@@ -678,7 +679,7 @@ async function routes(request, env) {
   }
   if (path === "/api/clients/matches" && method === "GET") {
     requireRole(user, "owner", "reception");
-    const phone = text(url.searchParams.get("phone") || "", 30, "phone", true),
+    const phone = clientPhone(url.searchParams.get("phone")),
       instagram = instagramHandle(url.searchParams.get("instagram") || ""),
       mail = email(url.searchParams.get("email") || "");
     return json({
@@ -705,7 +706,7 @@ async function routes(request, env) {
     requireRole(user, "owner", "reception");
     const q = (url.searchParams.get("q") || "").trim();
     if (q.length > 100) fail(400, "Search is too long.");
-    const normalized = /^[+\d\s().-]+$/.test(q) ? phoneKey(q) : null;
+    const normalized = clientPhoneKey(q, { partial: true });
     const rows = await all(
       db,
       "SELECT c.id,c.name,c.phone,c.email,c.note,c.version,c.created_at,COALESCE(i.instagram,'') AS instagram FROM clients c LEFT JOIN client_instagram i ON i.client_id=c.id WHERE c.name LIKE ? OR c.phone LIKE ? OR c.email LIKE ? OR (? IS NOT NULL AND c.phone_key LIKE ?) OR i.instagram LIKE ? ORDER BY c.name LIMIT 100",

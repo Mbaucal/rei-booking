@@ -1,5 +1,5 @@
 import { fail, HttpError } from "./security.mjs";
-import { phoneKey } from "./domain.mjs";
+import { clientPhoneKey } from "./domain.mjs";
 export const CLIENT_CONTACT_SCHEMA = [
   `CREATE TABLE IF NOT EXISTS client_instagram (client_id TEXT PRIMARY KEY REFERENCES clients(id) ON DELETE CASCADE, instagram TEXT UNIQUE CHECK(instagram IS NULL OR length(instagram) BETWEEN 1 AND 30))`,
 ];
@@ -79,9 +79,9 @@ export function instagramStatement(
   ];
 }
 export async function clientMatches(db, input, excludeId = "") {
-  const phone =
-      input.phone_key ??
-      phoneKey(typeof input.phone === "string" ? input.phone : ""),
+  const phone = Object.hasOwn(input, "phone_key")
+      ? input.phone_key
+      : clientPhoneKey(input.phone ?? ""),
     mail = (input.email_key ?? input.email ?? "").trim().toLowerCase(),
     instagram = instagramHandle(input.instagram ?? "");
   if (!phone && !mail && !instagram) return [];
