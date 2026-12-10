@@ -6,6 +6,7 @@ import {
 import {
   calendarEventContent,
   calendarEventLabelAttributes,
+  requestedTherapistHeart,
 } from "./calendar-event.js";
 
 const esc = (value) =>
@@ -68,14 +69,12 @@ export function calendarHistoryEventHTML(
         time,
         `${a.duration} minutes`,
         status,
+        ...(a.requestState === "yes" ? ["Requested therapist"] : []),
       ],
       client,
       showClientNames,
     ),
-    markers =
-      a.requestState === "yes"
-        ? '<span class="request-heart" title="Requested therapist" aria-hidden="true">♥</span>'
-        : "",
+    markers = a.requestState === "yes" ? requestedTherapistHeart() : "",
     meta = `${released(a) ? `<span class="event-history-status">${esc(status)}</span>` : ""}<span class="event-origin" title="Imported history">Imported</span>`;
   return `<div class="calendar-event is-imported ${released(a) ? "is-released" : ""} ${width < 100 ? "is-overlapping" : ""} ${a.duration <= 30 ? "short" : ""} ${a.duration <= 15 ? "very-short" : ""}" role="button" tabindex="0" data-appointment="${esc(a.id)}" data-imported="true" style="top:${calendarTop(a.start)}px;height:${Math.max(4, calendarHeight(a.duration, 3))}px;left:calc(${left}% + 3px);width:calc(${width}% - 6px);--service:${color(a.color)}" ${label}>${calendarEventContent(a, { client, markers, meta })}</div>`;
 }
@@ -114,7 +113,7 @@ export function calendarHistoryDetailsHTML(
       : "unknown",
     request =
       a.requestState === "yes"
-        ? '<p class="appointment-request is-fulfilled"><span aria-hidden="true">♥</span><span>Requested therapist</span></p>'
+        ? `<p class="appointment-request is-fulfilled">${requestedTherapistHeart()}<span>Requested therapist</span></p>`
         : `<p class="appointment-no-request">${a.requestState === "no" ? "No specific therapist request" : "Request not recorded"}</p>`;
   // Client details and actions require an operator even on an over-broad payload.
   return `<article class="appointment-summary is-imported-summary${preview ? " is-preview" : ""}" style="--service:${color(a.color)}">

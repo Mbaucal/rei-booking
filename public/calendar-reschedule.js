@@ -13,6 +13,7 @@ import {
   calendarResourceItems,
   calendarBlockLabel,
 } from "./calendar-blocks.js";
+import { isAppointmentTagPress } from "./calendar-event.js";
 
 export const MOVE_THRESHOLD = 5;
 export const TOUCH_TOLERANCE = 8;
@@ -763,6 +764,7 @@ export function mountCalendarReschedule({
     // A new deliberate gesture may act immediately; only the synthetic click
     // from the completed move remains suppressed.
     if (!draft) suppressUntil = 0;
+    if (!draft && isAppointmentTagPress(event)) return;
     const card = activeCard(event.target);
     if (!card) return;
     if (draft && !matches(card, draft.kind, draft.original.id)) {

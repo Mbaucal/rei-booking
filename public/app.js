@@ -22,6 +22,7 @@ import {
   calendarEventContent,
   calendarEventLabelAttributes,
   fitCalendarClientNames,
+  requestedTherapistHeart,
 } from "./calendar-event.js";
 import {
   isImportedAppointment,
@@ -49,7 +50,11 @@ import { renderReports } from "./reports.js";
 import { renderVoucherImport, renderVoucherSales } from "./voucher-sales.js";
 import { renderReportAccess } from "./report-access.js";
 import { renderSales } from "./sales.js";
-import { mountTagEditor, mountTagSummary } from "./tag-editor.js";
+import {
+  loadAppointmentTags,
+  mountTagEditor,
+  mountTagSummary,
+} from "./tag-editor.js";
 import {
   canOpenPage,
   mainNavigationPage,
@@ -1462,6 +1467,9 @@ function renderCalendar() {
     role: state.user.role,
     catalogue: state.catalogue,
     loadClientContext: operator() ? loadClientCalendarContext : undefined,
+    loadTags: operator()
+      ? ({ id, clientId }) => loadAppointmentTags(api, id, clientId)
+      : undefined,
     showClientNames: showCalendarClientNames,
     isCurrent: current,
     isBusy: () =>
@@ -1484,6 +1492,7 @@ function renderCalendar() {
     el.onclick = (event) => {
       event.stopPropagation();
       if (!current() || calendarReschedule?.shouldSuppressClick(event)) return;
+      if (appointmentPreview?.handleTagClick(el, event)) return;
       appointmentDetails(a);
     };
     el.onkeydown = (event) => {
@@ -1541,10 +1550,8 @@ function eventHTML(a, r, layout = null) {
       showClientNames,
     ),
     markers = [
-      hasTags ? appointmentTagIndicator() : "",
-      a.requestedTherapistId
-        ? '<span class="request-heart" title="Requested therapist" aria-hidden="true">♥</span>'
-        : "",
+      hasTags ? appointmentTagIndicator({ trigger: true }) : "",
+      a.requestedTherapistId ? requestedTherapistHeart() : "",
       canSeeClient ? '<span class="drag-grip" aria-hidden="true">⠿</span>' : "",
     ].join(""),
     resource =
