@@ -1,8 +1,12 @@
 import { ensureClientContacts } from "./client-contacts.mjs";
 import { ensureClientTransferSchema } from "./client-transfer-schema.mjs";
 import { ensureHistoryArchiveSchema } from "./history-archive-schema.mjs";
+import { ensureHistoryAppointmentCorrectionSchema } from "./history-appointment-correction-schema.mjs";
 import { ensureHistoryPreviewSchema } from "./history-preview-schema.mjs";
-import { historicalReportStatus } from "./history-reports.mjs";
+import {
+  clientHistoryCandidates,
+  historicalReportStatus,
+} from "./history-reports.mjs";
 import { fail, requireRole } from "./security.mjs";
 import {
   ensureClientStaffAlertSchema,
@@ -40,19 +44,14 @@ export function writeStaffAlert(db, clientId, alert) {
     .bind(clientId, alert);
 }
 
-const selectArchivedVisits = `WITH linked(id) AS (
- SELECT id FROM history_archive WHERE client_id=?
- UNION ALL
- SELECT l.archive_id FROM history_archive_client_links l JOIN history_archive a ON a.id=l.archive_id
- WHERE l.client_id=? AND a.client_id IS NULL
-)
-SELECT h.source,h.ref_hash,h.source_status,h.completion_state,
+const selectArchivedVisits = `${clientHistoryCandidates}
+SELECT h.source,h.ref_hash,h.source_status,h.completion_state,h.correction_status,
  MAX(EXISTS (
-  SELECT 1 FROM appointments a WHERE a.client_id=? AND a.date=h.date
+  SELECT 1 FROM appointments a WHERE a.client_id=h.client_id AND a.date=h.date
    AND a.start_minute<h.start_minute+h.duration AND h.start_minute<a.start_minute+a.duration
  )) AS native_overlap
-FROM linked JOIN history_archive_effective h ON h.id=linked.id
-GROUP BY h.source,h.ref_hash,h.source_status,h.completion_state`;
+FROM client_history h
+GROUP BY h.source,h.ref_hash,h.source_status,h.completion_state,h.correction_status`;
 
 export async function clientCalendarContext(db, user, clientId) {
   requireRole(user, "owner", "reception");
@@ -61,6 +60,7 @@ export async function clientCalendarContext(db, user, clientId) {
   await ensureClientTransferSchema(db);
   await ensureHistoryPreviewSchema(db);
   await ensureHistoryArchiveSchema(db);
+  await ensureHistoryAppointmentCorrectionSchema(db);
   const [clientResult, archiveResult] = await db.batch([
     db
       .prepare(
@@ -69,7 +69,7 @@ export async function clientCalendarContext(db, user, clientId) {
      FROM clients c LEFT JOIN client_staff_alerts s ON s.client_id=c.id WHERE c.id=?`,
       )
       .bind(clientId),
-    db.prepare(selectArchivedVisits).bind(clientId, clientId, clientId),
+    db.prepare(selectArchivedVisits).bind(clientId),
   ]);
   const client = clientResult.results[0];
   if (!client) fail(404, "Client not found.");
@@ -80,7 +80,8 @@ export async function clientCalendarContext(db, user, clientId) {
   for (const row of archiveResult.results) {
     const key = JSON.stringify([row.source, row.ref_hash]);
     const isNoShow =
-      historicalReportStatus(row.source_status, row.completion_state) ===
+      (row.correction_status ??
+        historicalReportStatus(row.source_status, row.completion_state)) ===
       "no_show";
     missed.set(
       key,

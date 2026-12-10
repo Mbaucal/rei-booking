@@ -365,7 +365,9 @@ export async function renderReports(ctx, dashboard = false, snapshot = null) {
               ? stamp(r.createdAt)
               : "Unknown",
           r.rowSource === "history"
-            ? r.sourceStatus || "Unknown"
+            ? (Object.hasOwn(r, "statusLabel")
+                ? r.statusLabel
+                : r.sourceStatus) || "Unknown"
             : statusName(r.status),
           r.rowSource === "history"
             ? r.sourceCancelledAt?.raw || "Unknown"
@@ -384,9 +386,11 @@ export async function renderReports(ctx, dashboard = false, snapshot = null) {
                       r.minorUnitDigits,
                     )
                   : "—",
-                r.completionState === "not_completed"
+                (r.sourceCompletionState ?? r.completionState) ===
+                "not_completed"
                   ? "Not completed"
-                  : r.completionState === "completed"
+                  : (r.sourceCompletionState ?? r.completionState) ===
+                      "completed"
                     ? "Completed"
                     : r.rowSource === "history"
                       ? "Unknown"

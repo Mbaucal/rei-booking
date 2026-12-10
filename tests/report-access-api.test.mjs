@@ -659,7 +659,7 @@ test("real Worker report integration: owner credentials, scoped reads, shared to
             intercept === "nativeLimit"
               ? q.sql.includes("LIMIT 20001")
               : intercept === "historyLimit" &&
-                q.sql.includes("FROM history_archive_effective h"),
+                q.sql.includes("FROM history_appointments_effective h"),
           );
           if (oversized >= 0)
             result[oversized].results = Array(

@@ -251,7 +251,7 @@ test("Imported calendar projection uses real D1 source evidence, explicit mappin
       assert.equal(unknown.requestState, "unknown");
       assert.equal(unknown.status, "unknown");
       assert.equal(unknown.sourceStatus, null);
-      assert.ok(result.appointments.every((a) => a.imported && a.readOnly));
+      assert.ok(result.appointments.every((a) => a.imported && !a.readOnly));
       assert.ok(
         result.therapists.every(
           (r) => r.historyOnly && !r.active && r.kind === "therapist",
@@ -350,6 +350,7 @@ test("Imported calendar projection uses real D1 source evidence, explicit mappin
         "start",
         "duration",
         "status",
+        "statusLabel",
         "sourceStatus",
         "therapistId",
         "therapistName",
@@ -361,8 +362,10 @@ test("Imported calendar projection uses real D1 source evidence, explicit mappin
         "requestState",
         "color",
       ].sort();
-      for (const row of therapist.appointments)
+      for (const row of therapist.appointments) {
         assert.deepEqual(Object.keys(row).sort(), allowedKeys);
+        assert.equal(row.readOnly, true);
+      }
       assert.doesNotMatch(
         JSON.stringify(therapist),
         /Fictional (Source|Current) Client|linked-client|@example|38160000|Private|private|470000|999900/,
@@ -384,6 +387,7 @@ test("Imported calendar projection uses real D1 source evidence, explicit mappin
     },
   );
 
+  const sessions = {};
   await t.test(
     "authenticated Worker calendar API includes history and enforces the same role boundary",
     async () => {
@@ -391,7 +395,13 @@ test("Imported calendar projection uses real D1 source evidence, explicit mappin
       assert.equal((await mf.dispatchFetch(url)).status, 401);
       const bodies = {};
       for (const role of ["owner", "reception", "therapist"]) {
-        const raw = token();
+        const raw = token(),
+          csrf = token();
+        sessions[role] = {
+          cookie: `__Host-rei_session=${raw}`,
+          "x-csrf-token": csrf,
+          origin,
+        };
         if (role !== "owner")
           await sql(
             "INSERT INTO users(id,email,name,password_hash,role,therapist_id,created_at) VALUES(?,?,?,?,?,?,?)",
@@ -407,7 +417,7 @@ test("Imported calendar projection uses real D1 source evidence, explicit mappin
           "INSERT INTO sessions(token_hash,user_id,csrf_token,expires_at,created_at) VALUES(?,?,?,?,?)",
           digest(raw),
           role,
-          token(),
+          csrf,
           Date.now() + 3600000,
           "2026-10-25",
         ).run();
@@ -583,6 +593,168 @@ test("Imported calendar projection uses real D1 source evidence, explicit mappin
         ).n,
         5001,
       );
+    },
+  );
+
+  await t.test(
+    "edits update the calendar, client history and reports while retaining source evidence",
+    async () => {
+      await sql(
+        "INSERT INTO clients(id,name,created_at,updated_at) VALUES('corrected-client','Corrected Client','2026-10-25','2026-10-25')",
+      ).run();
+      await sql(
+        "INSERT INTO services(id,name,duration,price_cents,color,active,created_at,updated_at) VALUES('corrected-service','Corrected Treatment',45,700000,'#386659',1,'2026-10-25','2026-10-25')",
+      ).run();
+      const request = (role, path, body) =>
+        mf.dispatchFetch(origin + path, {
+          method: body ? "PATCH" : "GET",
+          headers: {
+            ...sessions[role],
+            ...(body ? { "content-type": "application/json" } : {}),
+          },
+          ...(body ? { body: JSON.stringify(body) } : {}),
+        });
+      const get = async (role, path) => {
+        const response = await request(role, path);
+        const body = await response.json();
+        assert.equal(response.status, 200, JSON.stringify(body));
+        return body;
+      };
+      const editPath = "/api/history/appointments/linked";
+      assert.equal((await request("therapist", editPath)).status, 403);
+      assert.equal((await request("signed-out", editPath)).status, 401);
+      const original = await get("owner", editPath);
+      assert.equal(original.values.note, "Source private note");
+      assert.equal(original.values.statusLabel, "Confirmed");
+      const before = await sql(
+        "SELECT * FROM history_archive_effective WHERE id='linked'",
+      ).first();
+      const nativeBefore = await sql("SELECT * FROM appointments").all();
+      const slotsBefore = await sql("SELECT * FROM booking_slots").all();
+      const oldClient = await get(
+        "owner",
+        "/api/clients/linked-client/history",
+      );
+
+      const updatedDate = "2026-10-06";
+      const changes = {
+        date: updatedDate,
+        start: 805,
+        duration: 45,
+        status: "no_show",
+        clientId: "corrected-client",
+        therapistId: "native-therapist",
+        serviceId: "corrected-service",
+        roomId: "r1",
+        bed: 1,
+        requestState: "no",
+        note: "Corrected private note",
+      };
+      const edit = { version: original.version, changes };
+      assert.equal((await request("therapist", editPath, edit)).status, 403);
+      assert.equal(
+        (
+          await request("owner", editPath, {
+            ...edit,
+            changes: { ...changes, bed: 5 },
+          })
+        ).status,
+        400,
+      );
+      const response = await request("reception", editPath, edit);
+      const result = await response.json();
+      assert.equal(response.status, 200, JSON.stringify(result));
+      assert.equal(result.date, updatedDate);
+      assert.notEqual(result.version, original.version);
+      assert.equal((await request("owner", editPath, edit)).status, 409);
+      assert.equal((await get("owner", editPath)).values.note, changes.note);
+
+      const oldDay = await loadCalendarHistory(db, period, "owner");
+      assert.ok(
+        !oldDay.appointments.some((item) => item.id === "history:linked"),
+      );
+      const newDay = await loadCalendarHistory(
+        db,
+        { from: updatedDate },
+        "owner",
+      );
+      const [item] = newDay.appointments;
+      assert.equal(item.id, "history:linked");
+      assert.equal(item.sourceStatus, "Confirmed");
+      assert.equal(item.status, "no_show");
+      assert.equal(item.statusLabel, "No Show");
+      assert.equal(item.start, changes.start);
+      assert.equal(item.duration, changes.duration);
+      assert.equal(item.clientName, "Corrected Client");
+      assert.equal(item.therapistId, changes.therapistId);
+      assert.equal(item.serviceName, "Corrected Treatment");
+      assert.equal(item.roomId, changes.roomId);
+      assert.equal(item.bed, changes.bed);
+      assert.equal(newDay.metadata.roomlessRows, 0);
+      assert.doesNotMatch(JSON.stringify(item), /Corrected private note/);
+      const therapistDay = await loadCalendarHistory(
+        db,
+        { from: updatedDate },
+        "therapist",
+      );
+      assert.doesNotMatch(
+        JSON.stringify(therapistDay),
+        /Corrected Client|corrected-client|Corrected private note/,
+      );
+
+      const history = await get(
+        "owner",
+        "/api/clients/corrected-client/history",
+      );
+      assert.equal(history.total, 1);
+      assert.equal(history.visitCount, 0);
+      assert.deepEqual(history.statusCounts, [{ status: "No Show", count: 1 }]);
+      assert.equal(history.rows[0].sourceStatus, "Confirmed");
+      assert.equal(history.rows[0].record.sourceRoomLabel, "Original Room");
+      assert.equal(
+        (await get("owner", "/api/clients/linked-client/history")).total,
+        oldClient.total - 1,
+      );
+      assert.equal(
+        (
+          await get(
+            "reception",
+            "/api/clients/corrected-client/calendar-context",
+          )
+        ).noShowCount,
+        1,
+      );
+
+      const report = await get(
+        "owner",
+        `/api/reports/appointments?preset=custom&from=${updatedDate}&to=${updatedDate}&source=history`,
+      );
+      assert.equal(report.details.length, 1);
+      assert.equal(report.details[0].status, "no_show");
+      assert.equal(report.details[0].sourceStatus, "Confirmed");
+      assert.equal(report.details[0].therapist, "Native Therapist");
+      assert.equal(report.details[0].treatment, "Corrected Treatment");
+      assert.equal(report.details[0].included, false);
+      assert.deepEqual(
+        await sql(
+          "SELECT * FROM history_archive_effective WHERE id='linked'",
+        ).first(),
+        before,
+      );
+      assert.deepEqual(
+        (await sql("SELECT * FROM appointments").all()).results,
+        nativeBefore.results,
+      );
+      assert.deepEqual(
+        (await sql("SELECT * FROM booking_slots").all()).results,
+        slotsBefore.results,
+      );
+      const ledger = await sql(
+        "SELECT actor_id,entity_id FROM audit_log WHERE entity='history_appointment'",
+      ).all();
+      assert.deepEqual(ledger.results, [
+        { actor_id: "reception", entity_id: "linked" },
+      ]);
     },
   );
 });

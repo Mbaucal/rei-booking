@@ -5,6 +5,7 @@ import {
   readHistorySalonContext,
 } from "./history-salon.mjs";
 import { historicalReportStatus } from "./history-reports.mjs";
+import { ensureHistoryAppointmentCorrectionSchema } from "./history-appointment-correction-schema.mjs";
 
 export const CALENDAR_HISTORY_LIMIT = 5000;
 const stmt = (db, query, ...args) => db.prepare(query).bind(...args);
@@ -15,9 +16,8 @@ const syntheticId = (kind, source, label, duration) =>
 const sourceLabel = (value, fallback) =>
   typeof value === "string" && value.trim() ? value : fallback;
 
-// Calendar history is a read-only projection of accepted source evidence. It
-// never creates live bookings, reserves resources or changes report eligibility.
-// Explicit catalogue mappings identify a resource; similar names do not.
+// History uses the salon's corrections, with source labels as a fallback.
+// These records are also displayed independently of live slot reservations.
 export async function loadCalendarHistory(db, { from, to = from }, role) {
   if (!["owner", "reception", "therapist"].includes(role))
     fail(403, "You do not have access to the calendar.");
@@ -27,19 +27,27 @@ export async function loadCalendarHistory(db, { from, to = from }, role) {
     fail(400, "Choose a range of up to 31 days.");
   const operator = role === "owner" || role === "reception";
   const context = await readHistorySalonContext(db);
+  await ensureHistoryAppointmentCorrectionSchema(db);
   // Even the SQL projection omits client identity for therapist requests. Raw
   // source rows, contact details, private notes and financial fields stay out of
   // every calendar-history response.
   const [selected, therapists, services, revisionRows] = await db.batch([
     stmt(
       db,
-      `SELECT h.id,h.source,h.date,h.start_minute,h.duration,h.source_status,h.completion_state,
+      `SELECT h.id,h.source,h.date,h.start_minute,h.duration,h.source_duration,h.source_status,h.completion_state,
+        h.correction_status,h.status_label,h.correction_therapist_id,h.correction_service_id,
+        h.correction_room_id,h.correction_bed,h.correction_room_overridden,
+        t.name AS corrected_therapist_name,s.name AS corrected_service_name,
+        s.color AS corrected_service_color,r.name AS corrected_room_name,
         json_extract(h.record_json,'$.sourceTherapistLabel') AS therapist_label,
         json_extract(h.record_json,'$.sourceServiceLabel') AS service_label,
         json_extract(h.record_json,'$.sourceRoomLabel') AS room_label,
-        json_extract(h.record_json,'$.requestState') AS request_state
-        ${operator ? ",h.client_id,c.name AS client_name,json_extract(h.record_json,'$.sourceClientLabel') AS client_label" : ""}
-       FROM history_archive_effective h
+        COALESCE(h.correction_request_state,json_extract(h.record_json,'$.requestState')) AS request_state
+        ${operator ? ",h.client_id,h.correction_client_overridden,c.name AS client_name,json_extract(h.record_json,'$.sourceClientLabel') AS client_label" : ""}
+       FROM history_appointments_effective h
+       LEFT JOIN therapists t ON t.id=h.correction_therapist_id
+       LEFT JOIN services s ON s.id=h.correction_service_id
+       LEFT JOIN rooms r ON r.id=h.correction_room_id
        ${operator ? "LEFT JOIN clients c ON c.id=h.client_id" : ""}
        WHERE h.date BETWEEN ? AND ?
        ORDER BY h.date,h.start_minute,h.id LIMIT ${CALENDAR_HISTORY_LIMIT + 1}`,
@@ -81,13 +89,22 @@ export async function loadCalendarHistory(db, { from, to = from }, role) {
   const resources = new Map();
   const appointments = selected.results.map((row) => {
     const therapistId =
+      row.correction_therapist_id ||
       links.get(key("therapist", row.source, row.therapist_label, 0)) ||
       syntheticId("therapist", row.source, row.therapist_label, 0);
     const serviceId =
-      links.get(key("service", row.source, row.service_label, row.duration)) ||
-      syntheticId("service", row.source, row.service_label, row.duration);
+      row.correction_service_id ||
+      links.get(
+        key("service", row.source, row.service_label, row.source_duration),
+      ) ||
+      syntheticId(
+        "service",
+        row.source,
+        row.service_label,
+        row.source_duration,
+      );
     const therapistName = sourceLabel(
-      row.therapist_label,
+      row.corrected_therapist_name || row.therapist_label,
       "Unknown source therapist",
     );
     if (!resources.has(therapistId))
@@ -98,25 +115,33 @@ export async function loadCalendarHistory(db, { from, to = from }, role) {
         historyOnly: true,
         active: false,
       });
-    const color = mappedServices.get(serviceId)?.color;
+    const color =
+      row.corrected_service_color || mappedServices.get(serviceId)?.color;
     return {
       id: `history:${row.id}`,
       imported: true,
-      readOnly: true,
+      readOnly: !operator,
       source: row.source,
       date: row.date,
       start: row.start_minute,
       duration: row.duration,
-      status: historicalReportStatus(row.source_status, row.completion_state),
+      status:
+        row.correction_status ??
+        historicalReportStatus(row.source_status, row.completion_state),
+      statusLabel: row.status_label,
       sourceStatus: row.source_status,
       therapistId,
       therapistName,
       serviceId,
-      serviceName: sourceLabel(row.service_label, "Unknown source treatment"),
-      // A source room label is evidence, not a reviewed current room/table ID.
-      roomId: null,
-      bed: null,
-      roomName: sourceLabel(row.room_label, null),
+      serviceName: sourceLabel(
+        row.corrected_service_name || row.service_label,
+        "Unknown source treatment",
+      ),
+      roomId: row.correction_room_id,
+      bed: row.correction_bed,
+      roomName: row.correction_room_overridden
+        ? row.corrected_room_name
+        : sourceLabel(row.room_label, null),
       requestState: ["yes", "no"].includes(row.request_state)
         ? row.request_state
         : "unknown",
@@ -126,7 +151,9 @@ export async function loadCalendarHistory(db, { from, to = from }, role) {
             clientId: row.client_id,
             clientName: sourceLabel(
               row.client_name,
-              sourceLabel(row.client_label, "Client name unavailable"),
+              row.correction_client_overridden
+                ? "Walk-in"
+                : sourceLabel(row.client_label, "Client name unavailable"),
             ),
           }
         : {}),
@@ -143,7 +170,8 @@ export async function loadCalendarHistory(db, { from, to = from }, role) {
       from,
       to,
       loadedRows: appointments.length,
-      roomlessRows: appointments.length,
+      roomlessRows: appointments.filter((appointment) => !appointment.roomId)
+        .length,
       ...revision,
     },
   };

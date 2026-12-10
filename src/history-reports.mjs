@@ -1,5 +1,6 @@
 import { fail } from "./security.mjs";
 import { isoDate } from "./domain.mjs";
+import { ensureHistoryAppointmentCorrectionSchema } from "./history-appointment-correction-schema.mjs";
 import {
   readHistorySalonContext,
   historySalonLabelKey,
@@ -30,6 +31,13 @@ export function historicalReportStatus(status, completion) {
   if (key === "confirmed") return "confirmed";
   return "unknown";
 }
+export function historicalCompletionState(sourceCompletion, correctionStatus) {
+  if (!correctionStatus) return sourceCompletion;
+  if (correctionStatus === "done") return "completed";
+  return ["cancelled", "no_show"].includes(correctionStatus)
+    ? "not_completed"
+    : "unknown";
+}
 async function syntheticId(kind, source, label, duration) {
   const bytes = new TextEncoder().encode(
     JSON.stringify([kind, source, label, duration]),
@@ -46,6 +54,17 @@ const keyOf = (kind, source, label, duration) =>
   JSON.stringify([kind, source, historySalonLabelKey(label || ""), duration]);
 const stmt = (db, sql, ...args) => db.prepare(sql).bind(...args);
 
+// Find candidates through the three client indexes before evaluating overlays.
+// A later correction can reassign or unlink an earlier match.
+export const clientHistoryCandidates = `WITH candidates(id) AS (
+  SELECT id FROM history_archive WHERE client_id=?1
+  UNION SELECT archive_id FROM history_archive_client_links WHERE client_id=?1
+  UNION SELECT archive_id FROM history_appointment_corrections
+    WHERE json_type(override_json,'$.clientId')='text' AND json_extract(override_json,'$.clientId')=?1
+), client_history AS (
+  SELECT h.* FROM candidates CROSS JOIN history_appointments_effective h ON h.id=candidates.id WHERE h.client_id=?1
+)`;
+
 // Reads a bounded report projection, never full raw source rows or client identity.
 // The shared salon context initializes the archive schema on a fresh database.
 export async function loadHistoricalReportRows(db, { from, to }) {
@@ -53,18 +72,21 @@ export async function loadHistoricalReportRows(db, { from, to }) {
   to = isoDate(to);
   if (from > to) fail(400, "Choose a valid historical report period.");
   const context = await readHistorySalonContext(db);
+  await ensureHistoryAppointmentCorrectionSchema(db);
   const [range, selected, labels, revisions] = await db.batch([
     stmt(
       db,
-      "SELECT COUNT(*) AS totalRows, MIN(date) AS minDate, MAX(date) AS maxDate FROM history_archive_effective",
+      "SELECT COUNT(*) AS totalRows, MIN(date) AS minDate, MAX(date) AS maxDate FROM history_appointments_effective",
     ),
     stmt(
       db,
-      `SELECT h.id,h.source,h.ref_hash,h.client_id,h.source_status,h.completion_state,h.date,h.start_minute,h.duration,
+      `SELECT h.id,h.source,h.ref_hash,h.client_id,h.source_status,h.completion_state,h.date,h.start_minute,h.duration,h.source_duration,
+      h.correction_status,h.status_label,h.correction_therapist_id,h.correction_service_id,
+      t.name AS corrected_therapist_name,s.name AS corrected_service_name,
       json_extract(h.record_json,'$.sourceTherapistLabel') AS therapist_label,
       json_extract(h.record_json,'$.sourceServiceLabel') AS service_label,
-      json_extract(h.record_json,'$.sourceRoomLabel') AS room_label,
-      json_extract(h.record_json,'$.requestState') AS request_state,
+      CASE WHEN h.correction_room_overridden THEN r.name ELSE json_extract(h.record_json,'$.sourceRoomLabel') END AS room_label,
+      COALESCE(h.correction_request_state,json_extract(h.record_json,'$.requestState')) AS request_state,
       json_extract(h.record_json,'$.sourceNetSalesMinor') AS amount_minor,
       json_extract(h.record_json,'$.currency') AS currency,
       json_extract(h.record_json,'$.raw.netSales') AS raw_net_sales,
@@ -74,7 +96,11 @@ export async function loadHistoricalReportRows(db, { from, to }) {
       json_extract(h.record_json,'$.sourceCancelledAt') AS source_cancelled_at,
       (SELECT COUNT(*) FROM history_archive x WHERE x.source=h.source AND x.ref_hash=h.ref_hash) AS reference_lines,
       EXISTS(SELECT 1 FROM appointments a WHERE a.client_id=h.client_id AND a.date=h.date AND a.start_minute<h.start_minute+h.duration AND h.start_minute<a.start_minute+a.duration) AS native_overlap
-      FROM history_archive_effective h WHERE h.date>=? AND h.date<=? ORDER BY h.date,h.start_minute,h.id LIMIT 50001`,
+      FROM history_appointments_effective h
+      LEFT JOIN therapists t ON t.id=h.correction_therapist_id
+      LEFT JOIN services s ON s.id=h.correction_service_id
+      LEFT JOIN rooms r ON r.id=h.correction_room_id
+      WHERE h.date>=? AND h.date<=? ORDER BY h.date,h.start_minute,h.id LIMIT 50001`,
       from,
       to,
     ),
@@ -171,20 +197,35 @@ export async function loadHistoricalReportRows(db, { from, to }) {
       report_source: "history",
       source: r.source,
       visit_key: JSON.stringify([r.source, r.ref_hash]),
-      therapist_id: ids.get(keyOf("therapist", r.source, r.therapist_label, 0)),
-      therapist_name: r.therapist_label || "Unknown source therapist",
-      service_id: ids.get(
-        keyOf("service", r.source, r.service_label, r.duration),
-      ),
-      service_name: r.service_label || "Unknown source treatment",
+      therapist_id:
+        r.correction_therapist_id ||
+        ids.get(keyOf("therapist", r.source, r.therapist_label, 0)),
+      therapist_name:
+        r.corrected_therapist_name ||
+        r.therapist_label ||
+        "Unknown source therapist",
+      service_id:
+        r.correction_service_id ||
+        ids.get(keyOf("service", r.source, r.service_label, r.source_duration)),
+      service_name:
+        r.corrected_service_name ||
+        r.service_label ||
+        "Unknown source treatment",
       room_name: r.room_label,
       date: r.date,
       start_minute: r.start_minute,
       duration: r.duration,
-      status: historicalReportStatus(r.source_status, r.completion_state),
+      status:
+        r.correction_status ??
+        historicalReportStatus(r.source_status, r.completion_state),
+      status_label: r.status_label,
       source_status: r.source_status,
-      completion_state: r.completion_state,
-      counts_as_visit: historicalVisitEligibility(r.source_status),
+      source_completion_state: r.completion_state,
+      completion_state: historicalCompletionState(
+        r.completion_state,
+        r.correction_status,
+      ),
+      counts_as_visit: historicalVisitEligibility(r.status_label),
       request_state: ["yes", "no"].includes(r.request_state)
         ? r.request_state
         : "unknown",

@@ -135,7 +135,11 @@ function historicalDetail(row) {
     sourceCreatedAt: row.source_created_at || null,
     sourceCancelledAt: row.source_cancelled_at || null,
     status: row.status,
+    statusLabel: Object.hasOwn(row, "status_label")
+      ? row.status_label
+      : row.source_status,
     sourceStatus: row.source_status,
+    sourceCompletionState: row.source_completion_state ?? row.completion_state,
     completionState: row.completion_state,
     countsAsVisit: row.counts_as_visit,
     nativeOverlap: !!row.native_overlap,
@@ -588,7 +592,7 @@ export function reportCSV(report, view = "summary", bonuses = true) {
       yesNo(r.requestFulfilled),
       r.rowSource === "history" ? "Imported history" : "Rei booking",
       r.sourceStatus,
-      r.completionState,
+      r.sourceCompletionState ?? r.completionState,
       yesNo(r.included ?? r.status === "done"),
       sourceAmount(r.sourceNetSalesMinor, r.minorUnitDigits),
       r.currency,

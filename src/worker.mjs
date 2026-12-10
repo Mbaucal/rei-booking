@@ -69,6 +69,7 @@ import { ensureReportSchema } from "./report-schema.mjs";
 import { ensureCalendarBlockSchema } from "./calendar-block-schema.mjs";
 import { calendarBlockRoutes, listCalendarBlocks } from "./calendar-blocks.mjs";
 import { loadCalendarHistory } from "./calendar-history.mjs";
+import { historyAppointmentCorrectionRoutes } from "./history-appointment-corrections.mjs";
 import {
   TREATMENT_COLOURS,
   ensureImportedTreatmentColours,
@@ -587,6 +588,13 @@ async function routes(request, env) {
   if (reportAccessResponse) return reportAccessResponse;
   const accountResponse = await accountAccessRoutes(request, db, user);
   if (accountResponse) return accountResponse;
+  const historyCorrection = await historyAppointmentCorrectionRoutes(
+    request,
+    db,
+    user,
+    effective.preview,
+  );
+  if (historyCorrection) return historyCorrection;
   const calendarContext = path.match(
     /^\/api\/clients\/([^/]+)\/calendar-context$/,
   );

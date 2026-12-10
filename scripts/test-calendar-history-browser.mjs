@@ -25,7 +25,6 @@ function historical(id, therapistId = "tA", changes = {}) {
   return {
     id: "history:" + id,
     imported: true,
-    readOnly: true,
     source: "fictional",
     date,
     start: 600,
@@ -77,6 +76,9 @@ function fixture() {
     requests: [],
     unexpected: [],
     delayed: new Map(),
+    historyEdits: new Map(),
+    staleHistoryEdit: false,
+    memberPreview: false,
     omitHistory: false,
     appointments: [],
     blocks: [],
@@ -135,10 +137,42 @@ function fixture() {
     },
   };
 }
+function historyEdit(f, item) {
+  if (!f.historyEdits.has(item.id))
+    f.historyEdits.set(item.id, {
+      version: "1".repeat(64),
+      values: {
+        date: item.date,
+        start: item.start,
+        duration: item.duration,
+        status: item.status,
+        statusLabel: item.statusLabel || item.sourceStatus,
+        clientId: item.clientId,
+        clientName: item.clientName,
+        therapistId: item.therapistId.startsWith("history:")
+          ? null
+          : item.therapistId,
+        therapistName: item.therapistName,
+        serviceId: item.serviceId.startsWith("history:")
+          ? null
+          : item.serviceId,
+        serviceName: item.serviceName,
+        roomId: item.roomId,
+        roomName: item.roomName,
+        bed: item.bed,
+        requestState: item.requestState,
+        note: "Fictional original Rei note",
+      },
+    });
+  return f.historyEdits.get(item.id);
+}
 function historyPayload(f, from, to) {
   const appointments = structuredClone(
     f.history.filter((a) => a.date >= from && a.date <= to),
-  );
+  ).map((item) => ({
+    readOnly: f.role === "therapist" || f.memberPreview,
+    ...item,
+  }));
   const therapists = [
     ...new Map(
       appointments.map((a) => {
@@ -165,7 +199,7 @@ function historyPayload(f, from, to) {
       from,
       to,
       loadedRows: appointments.length,
-      roomlessRows: appointments.length,
+      roomlessRows: appointments.filter((item) => !item.roomId).length,
       archiveRevision: 1,
       catalogueRevision: 1,
     },
@@ -198,6 +232,9 @@ const server = createServer(async (req, res) => {
           user: { id: "fixture", name: "Fictional Account", role: f.role },
           csrf: "fixture-csrf",
           mustChangePassword: false,
+          ...(f.memberPreview
+            ? { preview: { targetName: "Fictional Reception", role: f.role } }
+            : {}),
         });
       if (url.pathname === "/api/catalogue") return json(f.catalogue);
       if (url.pathname === "/api/reports/appointments")
@@ -228,6 +265,69 @@ const server = createServer(async (req, res) => {
         if (f.delayed.has(from)) await f.delayed.get(from).promise;
         return json(payload);
       }
+      const edit = url.pathname.match(
+        /^\/api\/history\/appointments\/([^/]+)$/,
+      );
+      if (edit) {
+        if (f.role === "therapist" || f.memberPreview)
+          return json({ error: "The imported appointment is read-only." }, 403);
+        const item = f.history.find(
+          (entry) => entry.id === "history:" + decodeURIComponent(edit[1]),
+        );
+        if (!item)
+          return json({ error: "Imported appointment not found." }, 404);
+        const current = historyEdit(f, item);
+        if (req.method === "GET") return json(current);
+        assert.equal(req.method, "PATCH");
+        assert.equal(req.headers["x-csrf-token"], "fixture-csrf");
+        let raw = "";
+        for await (const part of req) raw += part;
+        const body = JSON.parse(raw);
+        f.writes.push({ path: url.pathname, method: req.method, body });
+        if (f.staleHistoryEdit) {
+          f.staleHistoryEdit = false;
+          current.version = "2".repeat(64);
+        }
+        if (body.version !== current.version)
+          return json(
+            {
+              error:
+                "This imported appointment changed. Reopen it and try again.",
+            },
+            409,
+          );
+        Object.assign(current.values, body.changes);
+        current.version = "3".repeat(64);
+        const {
+          date,
+          start,
+          duration,
+          status,
+          requestState,
+          roomId,
+          bed,
+          clientId,
+        } = current.values;
+        if (Object.hasOwn(body.changes, "roomId"))
+          current.values.roomName =
+            f.catalogue.rooms.find((room) => room.id === roomId)?.name ?? null;
+        if (Object.hasOwn(body.changes, "clientId") && clientId === null)
+          current.values.clientName = "Walk-in";
+        Object.assign(item, {
+          date,
+          start,
+          duration,
+          status,
+          requestState,
+          roomId,
+          roomName: current.values.roomName,
+          bed,
+          clientId,
+          clientName: current.values.clientName,
+          statusLabel: status === "no_show" ? "No Show" : undefined,
+        });
+        return json({ date, version: current.version });
+      }
       if (req.method !== "GET") {
         let raw = "";
         for await (const part of req) raw += part;
@@ -243,7 +343,7 @@ const server = createServer(async (req, res) => {
           Object.assign(previous, body, { version: previous.version + 1 });
           return json({ appointment: previous });
         }
-        return json({ error: "Historical records must not be mutated" }, 405);
+        return json({ error: "Unexpected fixture write" }, 405);
       }
       if (url.pathname === "/api/clients")
         return json({
@@ -368,6 +468,11 @@ async function capture(page, name) {
   await page.screenshot({ path: resolve(dir, name + ".png") });
 }
 async function scenario(name, device, run) {
+  if (
+    process.env.REI_BROWSER_SCENARIO &&
+    !name.includes(process.env.REI_BROWSER_SCENARIO)
+  )
+    return;
   const f = fixture(),
     key = device.name + "-" + name;
   fixtures.set(key, f);
@@ -443,15 +548,13 @@ try {
           active: true,
           version: 1,
         }));
-        f.history = colours
-          .slice(0, 3)
-          .map((colour, index) =>
-            historical("palette-" + index, "t" + "ABC"[index], {
-              color: colour.color,
-              serviceName: names[index],
-              clientName: "Fictional guest " + (index + 1),
-            }),
-          );
+        f.history = colours.slice(0, 3).map((colour, index) =>
+          historical("palette-" + index, "t" + "ABC"[index], {
+            color: colour.color,
+            serviceName: names[index],
+            clientName: "Fictional guest " + (index + 1),
+          }),
+        );
         f.appointments = colours.slice(3).map((colour, index) =>
           native({
             id: "palette-" + (index + 3),
@@ -776,11 +879,13 @@ try {
     },
   );
   await scenario(
-    "hover and details preserve source evidence without edit controls or invented room",
+    "imported details preserve source labels until explicitly cleared",
     desktop,
     async ({ page, f, open }) => {
       f.history[0].serviceName =
         "Source <img src=x onerror=alert(1)> treatment";
+      f.history[1].serviceId = "history:service:" + "b".repeat(64);
+      f.history[1].roomName = "Fictional original room label";
       await open();
       await card(page, "history:linked").hover();
       await page.locator("#appointment-hover").waitFor({ state: "visible" });
@@ -824,9 +929,189 @@ try {
         await page.locator("#drawer-content").innerText(),
         /Fictional Source Guest/,
       );
+      await page.locator("#appointment-summary-edit-imported").click();
+      const editor = page.locator("#imported-appointment-form");
+      await editor.waitFor();
+      for (const name of ["therapistId", "serviceId"])
+        assert.equal(await editor.locator(`[name="${name}"]`).inputValue(), "");
+      for (const name of ["clientId", "roomId"])
+        assert.equal(
+          await editor.locator(`[name="${name}"]`).inputValue(),
+          "history:source",
+        );
+      assert.match(
+        await editor.locator('[name="therapistId"] option:checked').innerText(),
+        /Keep source: Unmapped source therapist/,
+      );
+      await page.locator("#form-save").click();
+      await editor.waitFor({ state: "hidden" });
       assert.deepEqual(f.writes, []);
+      await card(page, "history:unlinked").click();
+      await page.locator("#appointment-summary-edit-imported").click();
+      await editor.waitFor();
+      await editor.locator('[name="clientId"]').selectOption("");
+      await editor.locator('[name="roomId"]').selectOption("");
+      await page.locator("#form-save").click();
+      await editor.waitFor({ state: "hidden" });
+      assert.deepEqual(f.writes, [
+        {
+          path: "/api/history/appointments/unlinked",
+          method: "PATCH",
+          body: {
+            version: "1".repeat(64),
+            changes: { clientId: null, roomId: null },
+          },
+        },
+      ]);
     },
   );
+  for (const device of [desktop, phone])
+    await scenario(
+      "imported appointment editing keeps source evidence and does not use the native booking route",
+      device,
+      async ({ page, f, open }) => {
+        if (device.isMobile) f.role = "reception";
+        const archiveId = "8958dda2-aa1b-4d84-87f3-12e816ac2a99";
+        const id = "history:" + archiveId;
+        const path = "/api/history/appointments/" + archiveId;
+        f.history = [historical(archiveId)];
+        f.appointments = [native()];
+        const originalNative = structuredClone(f.appointments[0]);
+        const appointment = card(page, id);
+        const drawer = page.locator("#drawer");
+        const editButton = page.locator("#appointment-summary-edit-imported");
+        const form = page.locator("#imported-appointment-form");
+        const input = (name) => form.locator(`[name="${name}"]`);
+        const save = page.locator("#form-save");
+        const openCard = () =>
+          device.isMobile ? appointment.tap() : appointment.click();
+        const openEdit = async () => {
+          if (await drawer.isVisible())
+            await page.locator("#drawer-close").click();
+          await openCard();
+          await editButton.click();
+          await input("date").waitFor();
+        };
+        await open();
+        await openEdit();
+        assert.equal(await input("date").inputValue(), date);
+        assert.equal(await input("start").inputValue(), "10:00");
+        assert.equal(await input("status").inputValue(), "booked");
+        assert.equal(
+          await input("note").inputValue(),
+          "Fictional original Rei note",
+        );
+        assert.equal(await input("roomId").inputValue(), "");
+        await save.click();
+        await form.waitFor({ state: "hidden" });
+        assert.deepEqual(
+          f.writes,
+          [],
+          "An unchanged form never writes imported evidence",
+        );
+
+        await openEdit();
+        await input("note").fill("Fictional discarded edit");
+        await page.locator("#form-cancel").click();
+        await form.waitFor({ state: "hidden" });
+        assert.deepEqual(
+          f.writes,
+          [],
+          "Cancel never writes a history amendment",
+        );
+        const enterCorrection = async () => {
+          await input("date").fill(nextDate);
+          await input("start").fill("10:15");
+          await input("status").selectOption("no_show");
+          await input("note").fill("Fictional edited Rei note");
+          await input("roomId").selectOption("r1");
+          assert.equal(await input("bed").isEnabled(), true);
+          assert.equal(await input("bed").inputValue(), "");
+        };
+        await openEdit();
+        assert.equal(
+          await input("note").inputValue(),
+          "Fictional original Rei note",
+        );
+        await enterCorrection();
+        const patchResponse = () =>
+          page.waitForResponse(
+            (response) =>
+              response.request().method() === "PATCH" &&
+              new URL(response.url()).pathname === path,
+          );
+        if (!device.isMobile) {
+          f.staleHistoryEdit = true;
+          const rejected = patchResponse();
+          await save.click();
+          assert.equal((await rejected).status(), 409);
+          await drawer
+            .getByText(
+              "This imported appointment changed. Reopen it and try again.",
+              { exact: true },
+            )
+            .waitFor();
+          assert.equal(
+            await input("note").inputValue(),
+            "Fictional edited Rei note",
+          );
+          assert.equal(await input("status").inputValue(), "no_show");
+          assert.equal(f.history[0].date, date);
+          await openEdit();
+          await enterCorrection();
+        }
+        const saved = patchResponse();
+        await save.click();
+        assert.equal((await saved).status(), 200);
+        await page.waitForFunction(
+          ({ expected, id }) =>
+            document.querySelector("#calendar-date")?.value === expected &&
+            document
+              .querySelector(`[data-appointment="${id}"] .event-time`)
+              ?.textContent.includes("10:15"),
+          { expected: nextDate, id },
+        );
+        await appointment.waitFor();
+        assert.match(
+          await appointment.locator(".event-time").innerText(),
+          /10:15\s*–\s*11:15/,
+        );
+        assert.match(await appointment.innerText(), /No Show/);
+        assert.equal(f.history[0].id, id);
+        assert.equal(f.history[0].sourceStatus, "New");
+        assert.deepEqual(f.appointments[0], originalNative);
+        assert.deepEqual(f.writes.at(-1), {
+          path,
+          method: "PATCH",
+          body: {
+            version: (device.isMobile ? "1" : "2").repeat(64),
+            changes: {
+              date: nextDate,
+              start: 615,
+              status: "no_show",
+              note: "Fictional edited Rei note",
+              roomId: "r1",
+            },
+          },
+        });
+        assert.ok(f.writes.every((write) => write.path === path));
+        await page.reload();
+        await appointment.waitFor();
+        await openCard();
+        await page.locator(".is-imported-summary").waitFor();
+        assert.match(await drawer.innerText(), /No Show/);
+        assert.match(await drawer.innerText(), /Fictional room/);
+        await page.locator("#drawer-close").click();
+        await selectMode(page, "rooms");
+        await page
+          .locator(`[data-kind="room"] [data-appointment="${id}"]`)
+          .waitFor();
+        await selectMode(page, "therapists");
+        await setDate(page, date);
+        assert.equal(await appointment.count(), 0);
+        await card(page, "native").waitFor();
+      },
+    );
   await scenario(
     "imported drag sends no writes and native five-minute move can overlap history",
     desktop,
@@ -953,6 +1238,7 @@ try {
           netCents: 123456789,
           grossCents: 123456789,
           requestState: "yes",
+          readOnly: false,
         }),
       ];
       await open();
@@ -972,10 +1258,33 @@ try {
       assert.equal(
         await page
           .locator(
-            "#appointment-summary-client, #appointment-summary-edit, #appointment-summary-reschedule",
+            "#appointment-summary-client, #appointment-summary-edit, #appointment-summary-edit-imported, #appointment-summary-reschedule",
           )
           .count(),
         0,
+      );
+      assert.deepEqual(f.writes, []);
+    },
+  );
+  await scenario(
+    "View as Reception cannot enter the imported edit form even with an editable projection",
+    desktop,
+    async ({ page, f, open }) => {
+      f.role = "reception";
+      f.memberPreview = true;
+      f.history = [historical("linked", "tA", { readOnly: false })];
+      await open();
+      await page.locator("#account-preview-banner").waitFor();
+      await card(page, "history:linked").click();
+      await page.locator(".is-imported-summary").waitFor();
+      assert.equal(
+        await page.locator("#appointment-summary-edit-imported").count(),
+        0,
+      );
+      assert.ok(
+        !f.requests.some(({ path }) =>
+          path.startsWith("/api/history/appointments/"),
+        ),
       );
       assert.deepEqual(f.writes, []);
     },
