@@ -867,11 +867,15 @@ async function openApp(page, f) {
     await page.locator("#report-metrics .report-metric").first().waitFor();
   else await page.locator("#calendar-grid").waitFor();
 }
-async function openHistory(page, f) {
-  await openApp(page, f);
-  await navigate(page, "clients");
+async function enterHistoryFromReports(page) {
+  await navigate(page, "reports");
+  await page.locator("#report-imports").click();
   await page.locator("#history-preview-open").click();
   await page.locator("#history-csv").waitFor();
+}
+async function openHistory(page, f) {
+  await openApp(page, f);
+  await enterHistoryFromReports(page);
 }
 function fictionalCSV(count = 3, changes = {}) {
   const headers = [
@@ -2080,8 +2084,7 @@ try {
       await capture(page, "phone-history-paused-whole-report");
       f.previews.delete(job.previewId);
       await page.reload();
-      await navigate(page, "clients");
-      await page.locator("#history-preview-open").click();
+      await enterHistoryFromReports(page);
       await page.locator(`[data-history-job-open="${job.id}"]`).waitFor();
       assert.equal(
         f.archive.length,

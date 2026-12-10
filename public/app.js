@@ -45,12 +45,13 @@ import { renderMonthly } from "./monthly.js";
 import { avatar, mountPhotoEditor } from "./photos.js";
 import { openVoucherRedemption } from "./voucher-redemption.js";
 import { renderReports } from "./reports.js";
-import { renderVoucherSales } from "./voucher-sales.js";
+import { renderVoucherImport, renderVoucherSales } from "./voucher-sales.js";
 import { renderReportAccess } from "./report-access.js";
 import { renderSales } from "./sales.js";
 import { mountTagEditor, mountTagSummary } from "./tag-editor.js";
 import {
   canOpenPage,
+  mainNavigationPage,
   readPageLocation,
   writePageLocation,
 } from "./navigation.js";
@@ -626,12 +627,14 @@ async function setPage(page, initialFilters = null, navigation = {}) {
     calendar: "Calendar",
     dashboard: "Dashboard",
     reports: "Reports",
+    "report-imports": "Imports",
     "voucher-reports": "Gift voucher sales",
+    "voucher-import": "Import gift voucher sales",
     monthly: "Reports",
     "report-access": "Google Sheets / API",
     sales: "Sales",
     clients: "Clients",
-    "client-transfer": "Clients",
+    "client-transfer": "Client import",
     "history-preview": "Appointment history",
     "history-salon": "Set up from history",
     "history-links": "Link imported clients",
@@ -642,20 +645,7 @@ async function setPage(page, initialFilters = null, navigation = {}) {
   document
     .querySelectorAll("nav [data-page]")
     .forEach((b) =>
-      b.classList.toggle(
-        "active",
-        b.dataset.page ===
-          (["monthly", "report-access", "voucher-reports"].includes(page)
-            ? "reports"
-            : [
-                  "client-transfer",
-                  "history-preview",
-                  "history-salon",
-                  "history-links",
-                ].includes(page)
-              ? "clients"
-              : page),
-      ),
+      b.classList.toggle("active", b.dataset.page === mainNavigationPage(page)),
     );
   try {
     if (page === "calendar") {
@@ -708,6 +698,7 @@ async function setPage(page, initialFilters = null, navigation = {}) {
           initialFilters,
           openReports: (filters) => setPage("reports", filters),
           openVoucherReports: (filters) => setPage("voucher-reports", filters),
+          openImports: () => setPage("report-imports"),
           openMonthly: (filters) => setPage("monthly", filters),
           openReportAccess: () => setPage("report-access"),
         },
@@ -726,6 +717,20 @@ async function setPage(page, initialFilters = null, navigation = {}) {
           downloadReport(query, "/api/reports/vouchers.csv?"),
         initialFilters,
         openReports: () => setPage("reports"),
+        openImports: () => setPage("report-imports"),
+      });
+    } else if (page === "report-imports") {
+      renderReportImports();
+    } else if (page === "voucher-import") {
+      const version = state.version;
+      renderVoucherImport({
+        root: $("page-content"),
+        api,
+        esc,
+        money,
+        isCurrent: () => state.version === version && owner(),
+        openImports: () => setPage("report-imports"),
+        openVoucherReports: (filters) => setPage("voucher-reports", filters),
       });
     } else if (page === "sales") {
       const version = state.version;
@@ -773,7 +778,7 @@ async function setPage(page, initialFilters = null, navigation = {}) {
         api,
         esc,
         isCurrent: () => state.version === version && owner(),
-        back: () => setPage("clients"),
+        back: () => setPage("report-imports"),
         openProfile: clientProfile,
         openSetup: () => setPage("history-salon"),
         openLinks: () => setPage("history-links"),
@@ -785,7 +790,8 @@ async function setPage(page, initialFilters = null, navigation = {}) {
         api,
         esc,
         isCurrent: () => state.version === version && owner(),
-        back: () => setPage("clients"),
+        back: () => setPage("report-imports"),
+        viewClients: () => setPage("clients"),
         openProfile: clientProfile,
       });
     } else if (page === "clients") await renderClients();
@@ -795,6 +801,15 @@ async function setPage(page, initialFilters = null, navigation = {}) {
   } catch (error) {
     showAppError(error);
   }
+}
+function renderReportImports() {
+  $("page-content").innerHTML =
+    `<div class="toolbar"><a class="btn" id="imports-back" href="#page=reports">← Back to Reports</a></div>
+    <div class="cards report-import-cards">
+      <section class="report-access-panel"><h2>Clients</h2><p class="hint">Bring in client profiles from a CSV.</p><a class="btn" id="client-import" href="#page=client-transfer">Import clients</a></section>
+      <section class="report-access-panel"><h2>Appointment history</h2><p class="hint">Review a CSV of past appointments and match it to clients.</p><a class="btn" id="history-preview-open" href="#page=history-preview">Import appointment history</a></section>
+      <section class="report-access-panel"><h2>Gift voucher sales</h2><p class="hint">Add historical voucher sales to your reports.</p><a class="btn" id="voucher-import-open" href="#page=voucher-import">Import gift voucher sales</a></section>
+    </div>`;
 }
 async function downloadReport(
   query,
@@ -845,16 +860,7 @@ function resources(mode = state.mode) {
   ];
 }
 function updateMobileNavigation() {
-  const activePage = ["monthly", "report-access"].includes(state.page)
-    ? "reports"
-    : [
-          "client-transfer",
-          "history-preview",
-          "history-salon",
-          "history-links",
-        ].includes(state.page)
-      ? "clients"
-      : state.page;
+  const activePage = mainNavigationPage(state.page);
   $("mobile-navigation")
     .querySelectorAll("[data-mobile-page]")
     .forEach((button) => {
@@ -2240,10 +2246,8 @@ async function renderClients() {
   if (owner()) {
     $("client-add").insertAdjacentHTML(
       "beforebegin",
-      '<button class="btn" id="client-import">Import clients</button><button class="btn" id="history-preview-open">Import history</button><button class="btn" id="client-export">Export CSV</button>',
+      '<button class="btn" id="client-export">Export CSV</button>',
     );
-    $("client-import").onclick = () => setPage("client-transfer");
-    $("history-preview-open").onclick = () => setPage("history-preview");
     $("client-export").onclick = () => {
       showDrawer(
         "Export clients",

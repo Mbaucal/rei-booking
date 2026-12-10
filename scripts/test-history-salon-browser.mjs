@@ -439,7 +439,8 @@ async function openApp(page) {
 }
 async function openSalon(page, wait = true) {
   await openApp(page);
-  await navigate(page, "clients");
+  await navigate(page, "reports");
+  await page.locator("#report-imports").click();
   await page.locator("#history-preview-open").click();
   await page.locator("#history-salon-open").click();
   if (wait) await page.locator("#salon-form").waitFor();
@@ -722,7 +723,7 @@ try {
       await page.locator("#salon-refresh").click();
       await requestSeen;
       await navigate(page, "clients");
-      await page.locator("#history-preview-open").waitFor();
+      await page.locator("#client-search").waitFor();
       const responseSeen = page.waitForResponse((r) =>
         r.url().includes("/history/salon/preview"),
       );
