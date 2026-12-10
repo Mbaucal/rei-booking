@@ -150,6 +150,7 @@ export function projectAppointment(row, role) {
         method: "package",
         packageId: row.payment_package_id,
         code: row.payment_package_code,
+        name: row.payment_package_name,
         applied: row.payment_package_units === 1,
       };
   }

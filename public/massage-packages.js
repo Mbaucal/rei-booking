@@ -1,4 +1,19 @@
 const TOTAL = 10;
+const DEFAULT_NAME = "10-massage package";
+const packageName = (item) => item.name || DEFAULT_NAME;
+const searchKey = (value) =>
+  String(value ?? "")
+    .normalize("NFKD")
+    .replace(/\p{M}/gu, "")
+    .toLocaleLowerCase("sr-Latn")
+    .trim()
+    .replace(/\s+/gu, " ");
+function matchesSearch(value, query) {
+  const label = searchKey(value);
+  return ["đ", "dj", "d"].some((letter) =>
+    label.replaceAll("đ", letter).includes(query.replaceAll("đ", letter)),
+  );
+}
 const paymentMethods = {
   cash: "Cash",
   card: "Card",
@@ -59,8 +74,8 @@ export function renderMassagePackages({
   const pendingVisits = packageRequests.visits;
 
   root.innerHTML = `<div class="sales-heading"><div><p class="eyebrow">Sales</p><h2>Massage packages</h2></div><div class="sales-actions"><button class="btn" type="button" id="package-back-vouchers">Gift vouchers</button><button class="btn primary" type="button" id="package-issue" disabled>Issue package</button></div></div>
-<div class="toolbar"><label>Find package<input type="search" id="package-filter" placeholder="Code or client name" maxlength="100"></label><button type="button" class="btn" id="package-refresh">Refresh</button></div>
-<p class="hint" role="status" id="package-count"></p><p class="hint" id="package-sales-total" hidden></p><p class="error" role="alert" id="package-list-error" hidden></p><div class="table-wrap" id="package-register"></div>`;
+<div class="toolbar package-register-toolbar"><label>Find package<input type="search" id="package-filter" placeholder="Client, package name or ID" maxlength="100"></label><button type="button" class="btn" id="package-refresh">Refresh</button></div>
+<p class="hint" role="status" id="package-count"></p><p class="hint" id="package-sales-total" hidden></p><p class="error" role="alert" id="package-list-error" hidden></p><div id="package-register"></div>`;
   $("package-back-vouchers").onclick = openVouchers;
   $("package-issue").onclick = () => openForm();
   $("package-filter").oninput = drawRegister;
@@ -90,17 +105,14 @@ export function renderMassagePackages({
 
   function drawRegister() {
     issueLabel();
-    const search = $("package-filter").value.trim().toLocaleLowerCase();
+    const search = searchKey($("package-filter").value);
     const found = packages.filter((item) =>
       [
         item.code,
         item.buyerName,
+        packageName(item),
         ...item.shared.map((person) => person.name),
-      ].some((value) =>
-        String(value || "")
-          .toLocaleLowerCase()
-          .includes(search),
-      ),
+      ].some((value) => matchesSearch(value, search)),
     );
     $("package-count").textContent =
       `${found.length} ${found.length === 1 ? "package" : "packages"}`;
@@ -111,18 +123,16 @@ export function renderMassagePackages({
       ? `Recorded package sales: ${saleAmount(sales.reduce((sum, item) => sum + item.sale.amountCents, 0))} across ${sales.length} of ${found.length} shown.`
       : "No sale amounts recorded for the packages shown.";
     $("package-register").innerHTML = found.length
-      ? `<table class="data-table"><thead><tr><th scope="col">Package code</th><th scope="col">Client</th><th scope="col">Treatments</th><th scope="col">Remaining</th><th scope="col">Sale</th><th scope="col">Shared with</th></tr></thead><tbody>${found
+      ? `<ul class="package-register-list" aria-label="Massage packages">${found
           .map(
             (item) =>
-              `<tr><td><button class="btn link" type="button" data-package-id="${esc(item.id)}" aria-label="Manage package ${esc(item.code)}">${esc(item.code)}</button></td><td>${esc(item.buyerName)}</td><td>${servicesFor(
-                item,
-              )
-                .map((name) => `<div>${esc(name)}</div>`)
-                .join(
-                  "",
-                )}</td><td>${esc(item.remaining)} of ${esc(item.total)}${item.remaining === 0 ? " · Depleted" : ""}</td><td>${item.sale ? `${esc(saleAmount(item.sale.amountCents))}<div class="hint">${esc(paymentMethods[item.sale.paymentMethod])}</div>` : "—"}</td><td>${item.shared.map((person) => `<div>${esc(person.name)} · up to ${esc(person.limit)}</div>`).join("") || "—"}</td></tr>`,
+              `<li><button class="package-register-row" type="button" data-package-id="${esc(item.id)}" aria-label="Manage package ${esc(item.code)} for ${esc(item.buyerName)} · ${esc(packageName(item))} · ${esc(item.remaining)} of ${esc(item.total)} massages remaining">
+                <span class="package-row-identity"><strong>${esc(item.buyerName)}</strong><span data-package-title>${esc(packageName(item))}</span><span class="package-row-id">ID <span>${esc(item.code)}</span></span></span>
+                <span class="package-row-details"><span>${servicesFor(item).map(esc).join(" · ")}</span>${item.shared.length ? `<span>Shared with ${item.shared.map((person) => `${esc(person.name)} · up to ${esc(person.limit)}`).join(", ")}</span>` : ""}<span class="package-row-payment">${item.sale ? `${esc(saleAmount(item.sale.amountCents))} · ${esc(paymentMethods[item.sale.paymentMethod])}` : "Sale —"}</span></span>
+                <span class="package-row-balance${item.remaining === 0 ? " is-depleted" : ""}"><strong>${esc(item.remaining)} of ${esc(item.total)}</strong><span>${item.remaining === 0 ? "Depleted" : "Remaining"}</span></span><span class="package-row-chevron" aria-hidden="true"></span>
+              </button></li>`,
           )
-          .join("")}</tbody></table>`
+          .join("")}</ul>`
       : `<div class="empty"><h3>${search ? "No matching packages" : "No packages issued"}</h3></div>`;
     $("package-register")
       .querySelectorAll("[data-package-id]")
@@ -215,9 +225,9 @@ export function renderMassagePackages({
       : "/packages";
 
     showDrawer(
-      existing ? "Manage package" : "Issue massage package",
-      existing ? existing.code : `${TOTAL} massages`,
-      `${existing ? `<section class="package-overview"><strong>${esc(existing.buyerName)}</strong><p class="hint">${servicesFor(existing).map(esc).join(", ")}</p><p id="package-sale-info"></p></section>${checklistHTML()}` : ""}
+      existing ? packageName(existing) : "Issue massage package",
+      existing ? `Package ID · ${existing.code}` : `${TOTAL} massages`,
+      `${existing ? `<section class="package-overview" aria-label="Package information"><span class="hint">Package owner</span><strong>${esc(existing.buyerName)}</strong><p class="hint">${servicesFor(existing).map(esc).join(", ")}</p><p id="package-sale-info"></p></section>${checklistHTML()}` : ""}
 <form class="sales-form" id="package-form">
 <fieldset class="sales-form" id="package-form-fields">
 ${
@@ -225,6 +235,7 @@ ${
     ? ""
     : `${searchHTML("buyer", "Search client name")}
 <p id="package-buyer-selected" aria-live="polite">${buyer ? `Selected: ${esc(buyer.name)}` : "Choose the client the package belongs to."}</p>
+<label>Package name<input id="package-sale-name" type="text" name="name" value="${esc(captured?.name ?? DEFAULT_NAME)}" maxlength="100" required></label>
 <fieldset><legend>Eligible treatment variants</legend>${active.length ? active.map((service) => `<label class="sales-check"><input type="checkbox" name="serviceId" value="${esc(service.id)}"${captured?.serviceIds.includes(service.id) ? " checked" : ""}>${esc(service.name)} · ${esc(service.duration)} min</label>`).join("") : '<p class="hint">Add an active treatment in Treatments before issuing a package.</p>'}</fieldset>
 <fieldset><legend>Sale</legend><div class="form-grid"><label>Sale amount (RSD)<input type="number" name="amount" min="0.01" max="1000000" step="0.01" inputmode="decimal" value="${captured ? (captured.amountCents / 100).toFixed(2) : ""}" required></label><label>Payment method<select name="paymentMethod" required><option value="">Choose payment method</option>${Object.entries(
         paymentMethods,
@@ -641,7 +652,6 @@ ${
           if (!isCurrent()) return;
           const close = current();
           if (close) {
-            $("package-filter").value = "";
             closeDrawer();
           }
           rememberPackage(saved);
@@ -663,15 +673,22 @@ ${
         error.hidden = true;
         if (!pendingIssue) {
           const formData = new FormData(form),
-            serviceIds = formData.getAll("serviceId");
+            serviceIds = formData.getAll("serviceId"),
+            name = formData.get("name").trim();
           if (!buyer || !serviceIds.length) {
             showError(
               "Choose the package client and at least one eligible treatment variant.",
             );
             return;
           }
+          if (!name) {
+            showError("Enter a package name.");
+            $("package-sale-name").focus();
+            return;
+          }
           pendingIssue = packageRequests.issue = {
             body: {
+              name,
               buyerClientId: buyer.id,
               serviceIds,
               shared: grantsFor(shared.values()),

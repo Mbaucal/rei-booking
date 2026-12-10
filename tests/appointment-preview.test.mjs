@@ -128,16 +128,21 @@ test("reception sees clients without financial values; previews are noninteracti
 test("appointment summaries show package coverage only to booking operators", () => {
   const booking = {
     ...appointment,
-    payment: { method: "package", code: "PKG-EXAMPLE", applied: true },
+    payment: {
+      method: "package",
+      name: "Relax & Restore",
+      code: "PKG-EXAMPLE",
+      applied: true,
+    },
   };
   for (const role of ["owner", "reception"])
     assert.match(
       appointmentDetailsHTML(booking, { role, catalogue }),
-      /Massage package.*PKG-EXAMPLE.*Package use.*Counted/,
+      /Massage package.*Relax &amp; Restore · PKG-EXAMPLE.*Package use.*Counted/,
     );
   assert.doesNotMatch(
     appointmentDetailsHTML(booking, { role: "therapist", catalogue }),
-    /PKG-EXAMPLE/,
+    /Relax|PKG-EXAMPLE/,
   );
   assert.match(
     appointmentDetailsHTML(

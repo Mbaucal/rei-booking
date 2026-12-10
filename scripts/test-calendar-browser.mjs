@@ -1911,7 +1911,189 @@ async function secretAbsent(page, secret) {
   );
 }
 
+async function mockEmptyGiftVoucherRegister(page) {
+  await page.route("**/api/sales/settings", (route) =>
+    route.fulfill({ json: { design: {} } }),
+  );
+  await page.route(/\/api\/sales\/vouchers\?/, (route) =>
+    route.fulfill({
+      json: {
+        count: 0,
+        totalCents: 0,
+        originalCents: 0,
+        voidedCents: 0,
+        refundedCents: 0,
+        vouchers: [],
+      },
+    }),
+  );
+}
+
 try {
+  for (const device of [desktop, phone]) {
+    await scenario(
+      "package register finds clients and opens each package's own visits",
+      device,
+      async ({ page, open }) => {
+        function soldPackage(id, code, name, buyerClientId, buyerName, dates) {
+          return {
+            id,
+            code,
+            name,
+            buyerClientId,
+            buyerName,
+            total: 10,
+            remaining: 10 - dates.length,
+            serviceIds: ["s60"],
+            services: [{ id: "s60", duration: 60 }],
+            shared: [],
+            sale: { amountCents: 3900000, paymentMethod: "cash", date },
+            uses: dates.map((date, index) => ({
+              id: id + "-visit-" + index,
+              clientId: buyerClientId,
+              clientName: buyerName,
+              date,
+              source: "manual",
+              status: "recorded",
+              consumesUse: true,
+            })),
+            version: 1,
+          };
+        }
+        const nora = "Fictional Nora Jurić";
+        const first = soldPackage(
+          "p-nora-1",
+          "PKG-QA-41001",
+          "Dubinska masaža",
+          "c-nora",
+          nora,
+          ["2026-09-17", "2026-09-24"],
+        );
+        const second = soldPackage(
+          "p-nora-2",
+          "PKG-QA-41002",
+          "Energetska obnova",
+          "c-nora",
+          nora,
+          ["2026-10-07"],
+        );
+        const other = soldPackage(
+          "p-petra",
+          "PKG-04AB7C91DE38F2645590ACBD",
+          "Relaxing Thai massage",
+          "c-petra",
+          "Fictional Petra Petrović",
+          [],
+        );
+        const packages = [first, second, other];
+        const detailRequests = [];
+        await mockEmptyGiftVoucherRegister(page);
+        await page.route(/\/api\/packages(?:\/[^/?]+)?$/, (route) => {
+          const request = route.request();
+          assert.equal(request.method(), "GET");
+          const id = new URL(request.url()).pathname.split("/")[3];
+          if (!id)
+            return route.fulfill({
+              json: {
+                packages: packages.map(({ uses, ...summary }) => summary),
+              },
+            });
+          detailRequests.push(id);
+          return route.fulfill({
+            json: { package: packages.find((item) => item.id === id) },
+          });
+        });
+
+        await open();
+        await navigate(page, "sales");
+        await page.locator("#sales-massage-packages").click();
+        const register = page.locator("#package-register");
+        const filter = page.locator("#package-filter");
+        const drawer = page.locator("#drawer");
+        const button = (item) =>
+          register.locator(`[data-package-id="${item.id}"]`);
+        const visibleIds = () =>
+          register
+            .locator("[data-package-id]")
+            .evaluateAll((buttons) =>
+              buttons.map((el) => el.dataset.packageId),
+            );
+        await button(other).waitFor();
+        assert.deepEqual(
+          await visibleIds(),
+          packages.map(({ id }) => id),
+        );
+        for (const item of packages) {
+          await register.getByText(item.name, { exact: true }).waitFor();
+          assert.match(await button(item).innerText(), new RegExp(item.code));
+        }
+        assert.equal(
+          await register.getByText(nora, { exact: true }).count(),
+          2,
+        );
+        assert.deepEqual(detailRequests, []);
+        await noPageOverflow(page, "Package register");
+        await capture(page, `${device.name}-massage-package-register`);
+
+        const buyerSearch = "  JuRiC  ";
+        await filter.fill(buyerSearch);
+        assert.deepEqual(await visibleIds(), [first.id, second.id]);
+        assert.deepEqual(detailRequests, []);
+        await capture(page, `${device.name}-massage-package-buyer-search`);
+        async function checkDetail(item, search) {
+          if (device.mobile) await button(item).tap();
+          else await button(item).click();
+          const checklist = drawer.locator("#package-checklist-rows");
+          await checklist.locator("[data-package-use-slot]").last().waitFor();
+          const dates = await checklist
+            .locator("time[datetime]")
+            .evaluateAll((times) =>
+              times.map((time) => time.getAttribute("datetime")),
+            );
+          assert.deepEqual(
+            dates,
+            item.uses.map(({ date }) => date),
+          );
+          const detailText = await drawer.innerText();
+          assert.ok(detailText.includes(item.buyerName));
+          assert.ok(detailText.includes(item.name));
+          assert.ok(detailText.includes(item.code));
+          assert.match(
+            await drawer.locator("#package-balance").innerText(),
+            new RegExp(`${item.remaining} of 10`),
+          );
+          if (item === first)
+            await capture(page, `${device.name}-massage-package-detail`);
+          await page.locator("#package-cancel").click();
+          await drawer.waitFor({ state: "hidden" });
+          assert.equal(await filter.inputValue(), search);
+          assert.equal(
+            await button(item).evaluate((el) => el === document.activeElement),
+            true,
+          );
+        }
+        await checkDetail(first, buyerSearch);
+        await checkDetail(second, buyerSearch);
+        assert.deepEqual(detailRequests, [first.id, second.id]);
+        await filter.fill("  DUBINSKA MASAZA ");
+        assert.deepEqual(await visibleIds(), [first.id]);
+        const codeSearch = other.code.toLowerCase();
+        await filter.fill(codeSearch);
+        assert.deepEqual(await visibleIds(), [other.id]);
+        await checkDetail(other, codeSearch);
+        await filter.fill("  PETROVIC  ");
+        assert.deepEqual(await visibleIds(), [other.id]);
+        await filter.fill("no matching fictional package");
+        await register.getByText("No matching packages").waitFor();
+        await filter.clear();
+        assert.deepEqual(
+          await visibleIds(),
+          packages.map(({ id }) => id),
+        );
+        assert.deepEqual(detailRequests, [first.id, second.id, other.id]);
+      },
+    );
+  }
   for (const device of [desktop, phone]) {
     await scenario(
       "package sales keep the calendar use and record a dated manual use in the same checklist",
@@ -1933,6 +2115,7 @@ try {
           {
             id: "p1",
             code: "PKG-QA-FIRST",
+            name: "Fictional starter package",
             buyerClientId: buyer.id,
             buyerName: buyer.name,
             total: 10,
@@ -1948,21 +2131,7 @@ try {
           },
         ];
         const writes = [];
-        await page.route("**/api/sales/settings", (route) =>
-          route.fulfill({ json: { design: {} } }),
-        );
-        await page.route(/\/api\/sales\/vouchers\?/, (route) =>
-          route.fulfill({
-            json: {
-              count: 0,
-              totalCents: 0,
-              originalCents: 0,
-              voidedCents: 0,
-              refundedCents: 0,
-              vouchers: [],
-            },
-          }),
-        );
+        await mockEmptyGiftVoucherRegister(page);
         await page.route(/\/api\/packages(?:\/.*)?$/, async (route) => {
           const request = route.request();
           const [id, resource, useId] = new URL(request.url()).pathname
@@ -1985,6 +2154,7 @@ try {
               ...packages[0],
               id: "p2",
               code: "PKG-QA-SOLD",
+              name: body.name,
               remaining: 10,
               uses: [],
               shared: [],
@@ -2028,6 +2198,8 @@ try {
         const issue = page.locator("#package-form");
         await issue.locator("#package-buyer-search").fill(buyer.name);
         await issue.locator('[data-package-client="c1"]').click();
+        const packageName = "Fictional Thai Massage Plan";
+        await issue.locator('[name="name"]').fill(packageName);
         await issue.locator('[name="serviceId"][value="s60"]').check();
         await issue.locator('[name="amount"]').fill("42000.50");
         await issue.locator('[name="paymentMethod"]').selectOption("card");
@@ -2046,6 +2218,11 @@ try {
           .click();
         await page.locator("#drawer").waitFor({ state: "hidden" });
         await page.locator('[data-package-id="p2"]').waitFor();
+        await page
+          .locator("#package-register")
+          .getByText(packageName, { exact: true })
+          .waitFor();
+        assert.equal(writes[0].name, packageName);
         assert.equal(writes[0].amountCents, 4200050);
         assert.equal(writes[0].paymentMethod, "card");
         assert.deepEqual(writes[0], writes[1]);
@@ -2105,6 +2282,7 @@ try {
     async ({ page, f, open }) => {
       f.role = "reception";
       f.clients.push({ id: "c2", name: "Second fictional client" });
+      const optionName = "Fictional Mobility Plan";
       const requests = [],
         firstLookup = deferred();
       const firstClientRequest = (address) => {
@@ -2130,7 +2308,15 @@ try {
         const id = `${criteria.clientId}-${criteria.serviceId}${criteria.duration === "75" ? "-75" : ""}`;
         await route.fulfill({
           json: {
-            packages: [{ id, code: id.toUpperCase(), remaining: 3, total: 10 }],
+            packages: [
+              {
+                id,
+                code: id.toUpperCase(),
+                name: optionName,
+                remaining: 3,
+                total: 10,
+              },
+            ],
           },
         });
       });
@@ -2161,6 +2347,10 @@ try {
         await picker
           .locator('option[value="c2-s60"]')
           .waitFor({ state: "attached" });
+        assert.equal(
+          await picker.locator('option[value="c2-s60"]').textContent(),
+          `${optionName} · C2-S60 · 3 of 10 remaining`,
+        );
         assert.equal(
           await page.locator("#booking-package-error").isVisible(),
           false,
@@ -2294,6 +2484,7 @@ try {
         method: "package",
         packageId: "depleted",
         code: "QA-DEPLETED",
+        name: "Fictional Used Package",
         applied: true,
       };
       f.appointments = [

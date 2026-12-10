@@ -208,6 +208,14 @@ END`,
 END`,
 ];
 
+// Keep synchronized with migrations/0031_massage_package_names.sql.
+export const MASSAGE_PACKAGE_NAME_SCHEMA = [
+  `CREATE TABLE IF NOT EXISTS massage_package_names (
+ package_id TEXT PRIMARY KEY NOT NULL REFERENCES massage_packages(id),
+ name TEXT NOT NULL CHECK(length(trim(name)) BETWEEN 1 AND 100)
+)`,
+];
+
 const initialized = new WeakMap();
 export async function ensureMassagePackageSchema(db) {
   let pending = initialized.get(db);
@@ -215,15 +223,17 @@ export async function ensureMassagePackageSchema(db) {
     pending = (async () => {
       await ensureSalesSchema(db);
       await ensureRedemptionSchema(db);
-      const [{ results }] = await db.batch([
+      const [ledger, names] = await db.batch([
         db.prepare("PRAGMA table_info(massage_package_active_uses)"),
+        db.prepare("PRAGMA table_info(massage_package_names)"),
       ]);
-      if (!results.length)
-        await db.batch(
-          [...MASSAGE_PACKAGE_SCHEMA, ...MASSAGE_PACKAGE_LEDGER_SCHEMA].map(
-            (sql) => db.prepare(sql),
-          ),
-        );
+      const missing = [
+        ...(ledger.results.length
+          ? []
+          : [...MASSAGE_PACKAGE_SCHEMA, ...MASSAGE_PACKAGE_LEDGER_SCHEMA]),
+        ...(names.results.length ? [] : MASSAGE_PACKAGE_NAME_SCHEMA),
+      ];
+      if (missing.length) await db.batch(missing.map((sql) => db.prepare(sql)));
     })().catch((error) => {
       initialized.delete(db);
       throw error;

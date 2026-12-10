@@ -82,6 +82,7 @@ import { appointmentTagStatements, tagRoutes } from "./tags.mjs";
 import { ensureTagSchema } from "./tag-schema.mjs";
 import {
   appointmentPaymentStatements,
+  DEFAULT_MASSAGE_PACKAGE_NAME,
   ensureMassagePackageSchema,
   massagePackageRoutes,
   massagePackageWriteError,
@@ -103,10 +104,13 @@ const APP_FROM =
 const APP_SELECT = `SELECT ${APP_COLUMNS} ${APP_FROM}`;
 const APP_PAYMENT_COLUMNS = `${APP_COLUMNS},
  payment.method AS payment_method,payment.package_id AS payment_package_id,
- mp.code AS payment_package_code,payment.units AS payment_package_units`;
+ mp.code AS payment_package_code,
+ COALESCE(package_name.name,'${DEFAULT_MASSAGE_PACKAGE_NAME}') AS payment_package_name,
+ payment.units AS payment_package_units`;
 const APP_PAYMENT_FROM = `${APP_FROM}
  LEFT JOIN appointment_package_payments payment ON payment.appointment_id=a.id
- LEFT JOIN massage_packages mp ON mp.id=payment.package_id`;
+ LEFT JOIN massage_packages mp ON mp.id=payment.package_id
+ LEFT JOIN massage_package_names package_name ON package_name.package_id=mp.id`;
 const APP_SELECT_WITH_PAYMENT = `SELECT ${APP_PAYMENT_COLUMNS} ${APP_PAYMENT_FROM}`;
 const APP_SELECT_FOR_BOOKING = `SELECT ${APP_PAYMENT_COLUMNS},(
  EXISTS(SELECT 1 FROM appointment_tags WHERE appointment_id=a.id) OR

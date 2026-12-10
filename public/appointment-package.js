@@ -3,7 +3,7 @@ export const appointmentPaymentFields = `
     <option value="">Not recorded</option><option value="cash">Cash</option><option value="package">Package</option>
   </select></label>
   <div class="fields booking-section-fields wide" id="booking-package-fields" hidden>
-    <label class="wide"><span>Package code</span><select name="packageId" id="booking-package" aria-describedby="booking-package-status booking-package-error"></select></label>
+    <label class="wide"><span>Massage package</span><select name="packageId" id="booking-package" aria-describedby="booking-package-status booking-package-error"></select></label>
     <p class="hint wide" id="booking-package-status" role="status"></p>
     <p class="error wide" id="booking-package-error" role="alert" hidden></p>
     <button class="btn" id="booking-package-retry" type="button" hidden>Retry packages</button>
@@ -45,6 +45,7 @@ export function mountAppointmentPayment({ form, existing, api, isCurrent }) {
     choice.duration === existing.duration
       ? saved
       : null;
+  const packageLabel = ({ name, code }) => (name ? `${name} · ${code}` : code);
 
   function renderOptions(
     choice,
@@ -53,12 +54,18 @@ export function mountAppointmentPayment({ form, existing, api, isCurrent }) {
   ) {
     const current = originalPackage(choice);
     const options = eligible.map(
-      ({ id, code, remaining, total }) =>
-        new Option(`${code} · ${remaining} of ${total} remaining`, id),
+      (item) =>
+        new Option(
+          `${packageLabel(item)} · ${item.remaining} of ${item.total} remaining`,
+          item.id,
+        ),
     );
     if (current && !eligible.some(({ id }) => id === current.packageId))
       options.unshift(
-        new Option(`${current.code} · Current package`, current.packageId),
+        new Option(
+          `${packageLabel(current)} · Current package`,
+          current.packageId,
+        ),
       );
     picker.replaceChildren(new Option("Select a package", ""), ...options);
     picker.value = options.some(({ value }) => value === selectedId)

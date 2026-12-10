@@ -5,8 +5,12 @@ import { belgradeToday } from "./reports.mjs";
 import { digest, HttpError, fail, readJSON, requireRole } from "./security.mjs";
 
 export { ensureMassagePackageSchema };
+export const DEFAULT_MASSAGE_PACKAGE_NAME = "10-massage package";
 const packageSize = 10;
+const packageName = `COALESCE(n.name,'${DEFAULT_MASSAGE_PACKAGE_NAME}') AS name`;
+const nameJoin = "LEFT JOIN massage_package_names n ON n.package_id=p.id";
 const packageSelect = `SELECT p.*,c.name AS buyer_name,sale.amount_cents,sale.payment_method,sale.sold_on,
+ ${packageName},
  (SELECT json_group_array(json_object('id',service_id,'duration',duration)) FROM (
   SELECT service_id,duration FROM massage_package_services WHERE package_id=p.id ORDER BY service_id
  )) AS services,
@@ -17,7 +21,7 @@ const packageSelect = `SELECT p.*,c.name AS buyer_name,sale.amount_cents,sale.pa
   JOIN clients s ON s.id=h.client_id WHERE h.package_id=p.id ORDER BY s.name,h.client_id
  )) AS shared_clients
 FROM massage_package_balances p JOIN clients c ON c.id=p.buyer_client_id
-LEFT JOIN massage_package_sales sale ON sale.package_id=p.id`;
+LEFT JOIN massage_package_sales sale ON sale.package_id=p.id ${nameJoin}`;
 
 const usesSelect = `SELECT m.id AS id,m.client_id AS clientId,c.name AS clientName,m.used_on AS date,'manual' AS source,
  CASE WHEN r.use_id IS NULL THEN 'recorded' ELSE 'reversed' END AS status,r.use_id IS NULL AS consumesUse
@@ -34,6 +38,7 @@ function packageView(row) {
   return {
     id: row.id,
     code: row.code,
+    name: row.name,
     buyerClientId: row.buyer_client_id,
     buyerName: row.buyer_name,
     remaining: row.remaining,
@@ -161,12 +166,15 @@ async function issuePackage(db, user, input) {
     shared = sharedClients(input.shared ?? [], buyerClientId),
     requestId = text(input.requestId, 100, "package request ID"),
     sale = saleInput(input),
+    name =
+      input.name === undefined ? null : text(input.name, 100, "package name"),
     requestHash = digest(
       JSON.stringify({
         buyerClientId,
         services,
         shared,
         ...(sale ? { sale } : {}),
+        ...(name === null ? {} : { name }),
       }),
     );
   const replay = async () => {
@@ -218,6 +226,15 @@ async function issuePackage(db, user, input) {
         )
         .bind(id, JSON.stringify(services)),
       writeShared(db, id, mutationId, shared),
+      ...(name === null
+        ? []
+        : [
+            db
+              .prepare(
+                "INSERT INTO massage_package_names(package_id,name) VALUES(?,?)",
+              )
+              .bind(id, name),
+          ]),
       ...(sale
         ? [
             db
@@ -378,7 +395,7 @@ export async function massagePackageRoutes(request, db, user) {
     await ensureMassagePackageSchema(db);
     const { results } = await db
       .prepare(
-        `SELECT p.id,p.code,p.remaining,p.total FROM massage_package_balances p
+        `SELECT p.id,p.code,${packageName},p.remaining,p.total FROM massage_package_balances p ${nameJoin}
     WHERE p.remaining>0 AND EXISTS (
      SELECT 1 FROM massage_package_services s WHERE s.package_id=p.id AND s.service_id=? AND s.duration=?
     ) AND (p.buyer_client_id=? OR EXISTS (

@@ -6,6 +6,7 @@ import test from "node:test";
 import { Log, LogLevel, Miniflare, convertV4MiniflareOptions } from "miniflare";
 import {
   MASSAGE_PACKAGE_LEDGER_SCHEMA,
+  MASSAGE_PACKAGE_NAME_SCHEMA,
   MASSAGE_PACKAGE_SCHEMA,
 } from "../src/massage-package-schema.mjs";
 import { belgradeToday } from "../src/reports.mjs";
@@ -308,14 +309,23 @@ test("Massage packages Worker + D1", async (t) => {
       await db.batch(statements.map((statement) => db.prepare(statement)));
       const priorPackageId = randomUUID();
       const priorUseId = randomUUID();
+      const priorPurchase = issueInput();
+      const priorRequestHash = digest(
+        JSON.stringify({
+          buyerClientId: buyer,
+          services: [sixty],
+          shared: [],
+        }),
+      );
       await db.batch([
         sql(
           `INSERT INTO massage_packages(id,code,buyer_client_id,request_id,request_hash,mutation_id,
-           created_by,created_at,updated_by,updated_at) VALUES(?, 'PACKAGE-LEGACY', ?, ?, 'fixture', ?,
+           created_by,created_at,updated_by,updated_at) VALUES(?, 'PACKAGE-LEGACY', ?, ?, ?, ?,
            'owner', ?, 'owner', ?)`,
           priorPackageId,
           buyer,
-          randomUUID(),
+          priorPurchase.requestId,
+          priorRequestHash,
           randomUUID(),
           timestamp,
           timestamp,
@@ -346,14 +356,6 @@ test("Massage packages Worker + D1", async (t) => {
           timestamp,
         ),
       ]);
-      const migrated = await details(priorPackageId);
-      assert.equal(migrated.code, "PACKAGE-LEGACY");
-      assert.equal(migrated.sale, null);
-      assert.equal(migrated.remaining, 9);
-      assert.equal(migrated.uses.length, 1);
-      assert.equal(migrated.uses[0].source, "appointment");
-      assert.equal(migrated.uses[0].date, legacy.date);
-      assert.equal(migrated.uses[0].consumesUse, true);
       const publishedLedger = (
         await readFile("migrations/0030_massage_package_ledger.sql", "utf8")
       ).replace(/^(?:--[^\n]*\n)+/, "");
@@ -366,7 +368,39 @@ test("Massage packages Worker + D1", async (t) => {
       );
       await db.batch(ledgerStatements);
       await db.batch(ledgerStatements);
+      assert.equal(
+        await sql(
+          "SELECT name FROM sqlite_master WHERE name='massage_package_names'",
+        ).first(),
+        null,
+      );
+      const migrated = await details(priorPackageId);
+      assert.equal(migrated.code, "PACKAGE-LEGACY");
+      assert.equal(migrated.name, "10-massage package");
+      assert.equal(migrated.sale, null);
+      assert.equal(migrated.remaining, 9);
+      assert.equal(migrated.uses.length, 1);
+      assert.equal(migrated.uses[0].source, "appointment");
+      assert.equal(migrated.uses[0].date, legacy.date);
+      assert.equal(migrated.uses[0].consumesUse, true);
+      const publishedNames = await readFile(
+        "migrations/0031_massage_package_names.sql",
+        "utf8",
+      );
+      assert.equal(
+        publishedNames.trim(),
+        MASSAGE_PACKAGE_NAME_SCHEMA.join(";\n\n") + ";",
+      );
+      const nameStatements = MASSAGE_PACKAGE_NAME_SCHEMA.map((statement) =>
+        db.prepare(statement),
+      );
+      await db.batch(nameStatements);
+      await db.batch(nameStatements);
       assert.deepEqual(await details(priorPackageId), migrated);
+      assert.deepEqual(
+        expect(await post("/packages", priorPurchase), 200).package,
+        migrated,
+      );
       const existing = await calendar(legacy.date, "reception");
       const appointment = existing.find(({ id }) => id === legacy.id);
       assertPayment(
@@ -425,6 +459,7 @@ test("Massage packages Worker + D1", async (t) => {
       );
       const pkg = (await create("/packages", input)).package;
       assert.ok(pkg.id && pkg.code);
+      assert.equal(pkg.name, "10-massage package");
       assert.equal(pkg.buyerClientId, buyer);
       assert.equal(pkg.buyerName, buyerName);
       assert.equal(pkg.total, 10);
@@ -459,7 +494,13 @@ test("Massage packages Worker + D1", async (t) => {
           }),
           200,
         ).packages.find(({ id }) => id === pkg.id),
-        { id: pkg.id, code: pkg.code, remaining: 10, total: 10 },
+        {
+          id: pkg.id,
+          code: pkg.code,
+          name: "10-massage package",
+          remaining: 10,
+          total: 10,
+        },
       );
       assert.ok(!(await eligible(buyer, sixty, 90)).includes(pkg.id));
       assert.ok(!(await eligible(buyer, other, 60)).includes(pkg.id));
@@ -494,6 +535,89 @@ test("Massage packages Worker + D1", async (t) => {
       expect(await post("/appointments", denied), 409);
       assert.equal((await calendar(denied.date)).length, 0);
       assert.equal((await packageState(pkg.id)).remaining, 10);
+    },
+  );
+
+  await t.test(
+    "named purchases retain separate visible IDs and can be selected independently",
+    async () => {
+      const namedBuyer = (
+        await create("/clients", { name: "Fictional named package buyer" })
+      ).id;
+      const secondBuyer = (
+        await create("/clients", {
+          name: "Fictional second named package buyer",
+        })
+      ).id;
+      const label = "Fictional wellness package";
+      const input = issueInput({
+        buyerClientId: namedBuyer,
+        name: `  ${label}  `,
+      });
+      for (const name of ["", "  ", "a".repeat(101), null])
+        expect(await post("/packages", { ...input, name }), 400);
+      const first = (await create("/packages", input)).package;
+      const replay = expect(
+        await post("/packages", { ...input, name: label }),
+        200,
+      ).package;
+      assert.deepEqual(replay, first);
+      expect(
+        await post("/packages", {
+          ...input,
+          name: "Fictional different package",
+        }),
+        409,
+      );
+      expect(await post("/packages", { ...input, name: undefined }), 409);
+      const repeatBuyer = await issue({
+        buyerClientId: namedBuyer,
+        name: label,
+      });
+      const otherBuyer = await issue({
+        buyerClientId: secondBuyer,
+        name: label,
+      });
+      assert.equal(new Set([first.id, repeatBuyer.id, otherBuyer.id]).size, 3);
+      assert.equal(
+        new Set([first.code, repeatBuyer.code, otherBuyer.code]).size,
+        3,
+      );
+      for (const item of [first, repeatBuyer, otherBuyer]) {
+        assert.equal(item.name, label);
+        assert.equal((await details(item.id)).name, label);
+        assert.equal((await packageState(item.id)).name, label);
+      }
+      const options = (clientId) =>
+        request(eligiblePath(clientId), { role: "reception" }).then(
+          (response) => expect(response, 200).packages,
+        );
+      assert.deepEqual(
+        new Set((await options(namedBuyer)).map(({ id }) => id)),
+        new Set([first.id, repeatBuyer.id]),
+      );
+      assert.deepEqual(await options(secondBuyer), [
+        {
+          id: otherBuyer.id,
+          code: otherBuyer.code,
+          name: label,
+          remaining: 10,
+          total: 10,
+        },
+      ]);
+      const applied = await booking(
+        { clientId: namedBuyer, payment: packagePayment(repeatBuyer.id) },
+        "reception",
+      );
+      const projected = (await calendar(applied.date, "reception")).find(
+        ({ id }) => id === applied.id,
+      );
+      assert.equal(projected.payment.name, label);
+      assert.equal(projected.payment.packageId, repeatBuyer.id);
+      assert.equal(projected.payment.code, repeatBuyer.code);
+      assert.equal((await details(repeatBuyer.id)).remaining, 9);
+      assert.equal((await details(first.id)).remaining, 10);
+      assert.equal((await details(otherBuyer.id)).remaining, 10);
     },
   );
 
