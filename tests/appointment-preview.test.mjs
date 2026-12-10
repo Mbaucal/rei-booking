@@ -256,8 +256,10 @@ function previewFixture({ hover = true } = {}) {
       for (; node; node = node.parentElement) if (node === this) return true;
       return false;
     }
-    closest() {
-      return this.dataset.appointment ? this : null;
+    closest(selector) {
+      return selector === "[data-appointment]" && this.dataset.appointment
+        ? this
+        : null;
     }
     setAttribute(name, value) {
       this.attributes.set(name, value);

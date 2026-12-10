@@ -20,6 +20,16 @@ export function requestedTherapistHeart() {
   return '<span class="request-heart" title="Requested therapist" aria-hidden="true"><svg viewBox="0 0 24 24" fill="currentColor" focusable="false"><path d="M12 21.3 3.6 13a5.6 5.6 0 0 1 7.9-7.9l.5.5.5-.5a5.6 5.6 0 0 1 7.9 7.9L12 21.3Z"/></svg></span>';
 }
 
+export function isAppointmentTagPress(event) {
+  const badge = event.target.closest("[data-appointment-tags]");
+  if (!badge || event.pointerType !== "touch") return Boolean(badge);
+  // Touch targeting may shift a nearby tap from the time or treatment to the
+  // badge. The original pointer position identifies the actual hit area.
+  return badge.contains(
+    badge.ownerDocument.elementFromPoint(event.clientX, event.clientY),
+  );
+}
+
 export function calendarEventContent(a, { client, markers = "", meta = "" }) {
   return `<div class="event-content">
     <span class="event-time"><span class="event-start">${calendarTime(a.start)}</span><span class="event-time-separator">–</span><span class="event-end">${calendarTime(a.start + a.duration)}</span></span>

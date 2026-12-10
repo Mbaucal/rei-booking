@@ -3285,7 +3285,7 @@ body:has(.is-rescheduling) .calendar-today-floating {
 @media (pointer: coarse) {
   .event-markers [data-appointment-tags]::before {
     position: absolute;
-    inset: -5px 0 -5px -9px;
+    inset: -5px 0 0 -7px;
     content: "";
   }
 }

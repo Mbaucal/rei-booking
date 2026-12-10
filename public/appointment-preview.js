@@ -6,7 +6,10 @@ import {
   canViewClientCalendarContext,
   clientCalendarContextHTML,
 } from "./client-calendar-context.js";
-import { requestedTherapistHeart } from "./calendar-event.js";
+import {
+  isAppointmentTagPress,
+  requestedTherapistHeart,
+} from "./calendar-event.js";
 import { renderTagSummary } from "./tag-editor.js";
 
 const escape = (value) =>
@@ -157,6 +160,7 @@ export function mountAppointmentPreview({
     hideTimer,
     previewVersion = 0,
     pinnedTags = false,
+    touchPress = null,
     suppressed = null,
     inputModality = "keyboard";
   const hoverCapability = win.matchMedia?.("(any-hover: hover)");
@@ -376,14 +380,12 @@ export function mountAppointmentPreview({
     "pointerdown",
     (event) => {
       inputModality = event.pointerType === "touch" ? "touch" : "pointer";
-      if (
-        card.contains(event.target) ||
-        (pinnedTags &&
-          eventAt(event.target) === anchor &&
-          event.target.closest("[data-appointment-tags]"))
-      )
+      const item = eventAt(event.target);
+      const tag = Boolean(item && isAppointmentTagPress(event));
+      touchPress = event.pointerType === "touch" ? { item, tag } : null;
+      if (card.contains(event.target) || (pinnedTags && item === anchor && tag))
         return;
-      suppressed = eventAt(event.target);
+      suppressed = item;
       dismiss();
     },
     { capture: true },
@@ -437,14 +439,22 @@ export function mountAppointmentPreview({
   }
   return {
     dismiss,
-    toggleTags(eventElement) {
+    handleTagClick(eventElement, event) {
+      const press = touchPress;
+      touchPress = null;
+      const tag =
+        press?.item === eventElement
+          ? press.tag
+          : event.target.closest("[data-appointment-tags]");
+      if (!tag) return false;
       if (pinnedTags && anchor === eventElement) {
         suppressed = eventElement;
         dismiss();
-        return;
+      } else {
+        suppressed = null;
+        show(eventElement, true);
       }
-      suppressed = null;
-      show(eventElement, true);
+      return true;
     },
     dispose() {
       dismiss();

@@ -1492,10 +1492,7 @@ function renderCalendar() {
     el.onclick = (event) => {
       event.stopPropagation();
       if (!current() || calendarReschedule?.shouldSuppressClick(event)) return;
-      if (event.target.closest("[data-appointment-tags]")) {
-        appointmentPreview?.toggleTags(el);
-        return;
-      }
+      if (appointmentPreview?.handleTagClick(el, event)) return;
       appointmentDetails(a);
     };
     el.onkeydown = (event) => {
