@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { digest, fail, readJSON, requireRole } from "./security.mjs";
-import { email, phoneKey } from "./domain.mjs";
+import { clientPhoneKey, email, phoneKey } from "./domain.mjs";
 import { ensureClientContacts, instagramHandle } from "./client-contacts.mjs";
 import { ensureClientTransferSchema } from "./client-transfer-schema.mjs";
 import { ensureHistoryPreviewSchema } from "./history-preview-schema.mjs";
@@ -50,7 +50,7 @@ const clientProjection = (c) =>
         version: c.version,
       }
     : null;
-const clientSelect = `SELECT c.id,c.name,c.phone,c.email,c.version,COALESCE(i.instagram,'') AS instagram FROM clients c LEFT JOIN client_instagram i ON i.client_id=c.id`;
+const clientSelect = `SELECT c.id,c.name,c.phone,c.phone_key,c.email,c.version,COALESCE(i.instagram,'') AS instagram FROM clients c LEFT JOIN client_instagram i ON i.client_id=c.id`;
 const clock = `(SELECT revision FROM client_transfer_state WHERE id=1)`;
 
 function freshaSourceDetailColumns(headers) {
@@ -435,7 +435,7 @@ async function finalize(db, user, r) {
     clients.map((c) => ({
       id: c.id,
       name: fold(c.name),
-      phone: contact("phone", c.phone),
+      phone: c.phone_key,
       email: contact("email", c.email),
       instagram: contact("instagram", c.instagram),
     })),
@@ -733,7 +733,7 @@ async function searchClients(db, r, url) {
       `${clientSelect} WHERE c.id IN(SELECT client_id FROM history_preview_clients WHERE preview_id=? AND (name_key LIKE ? ESCAPE '\\' OR phone_key LIKE ? ESCAPE '\\' OR email_key LIKE ? ESCAPE '\\' OR instagram_key LIKE ? ESCAPE '\\')) ORDER BY c.name,c.id LIMIT 51 OFFSET ?`,
       r.id,
       like,
-      `%${contact("phone", q) ?? escaped}%`,
+      `%${clientPhoneKey(q, { partial: true }) ?? escaped}%`,
       like,
       like,
       index * 50,

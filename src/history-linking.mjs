@@ -340,7 +340,10 @@ async function verifyIdentity(db, rows, client) {
           409,
           "A selected source contact is invalid. Resolve its identity evidence before linking.",
         );
-      const selected = historyPreviewContactKey(field, client[field]);
+      const selected =
+        field === "phone"
+          ? client.phone_key
+          : historyPreviewContactKey(field, client[field]);
       if (result[field] && selected && result[field] !== selected)
         fail(
           409,
@@ -451,7 +454,7 @@ async function applyLinks(db, user, value) {
     );
   const client = await stmt(
     db,
-    "SELECT c.id,c.name,c.phone,c.email,c.version,i.instagram FROM clients c LEFT JOIN client_instagram i ON i.client_id=c.id WHERE c.id=?",
+    "SELECT c.id,c.name,c.phone,c.phone_key,c.email,c.version,i.instagram FROM clients c LEFT JOIN client_instagram i ON i.client_id=c.id WHERE c.id=?",
     body.clientId,
   ).first();
   if (!client || client.version !== body.clientVersion)
