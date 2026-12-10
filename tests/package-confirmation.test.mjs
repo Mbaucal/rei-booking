@@ -21,7 +21,7 @@ test("paid package confirmation uses the original purchase details only", () => 
   assert.equal(subject, "Potvrda kupovine paketa · Masaže & oporavak");
   assert.match(message, /Masaže & oporavak · 10 masaža/);
   assert.match(message, /ID paketa PKG-FICTIONAL/);
-  assert.match(message, /Kupljeno 1\..*2026/);
+  assert.match(message, /Datum kupovine · 1\..*2026/);
   assert.match(message, /Plaćeno .*39\.000,5/);
   assert.doesNotMatch(message, /Private|2026-12-09|3 masaža/);
 });
@@ -33,7 +33,7 @@ test("an older package without a sale has shareable package details", () => {
   });
   assert.match(subject, /Podaci o paketu/);
   assert.match(message, /PKG-FICTIONAL/);
-  assert.doesNotMatch(message, /Plaćeno|Kupljeno|RSD/);
+  assert.doesNotMatch(message, /Plaćeno|Datum kupovine|RSD/);
 });
 
 test("email draft percent-encodes the recipient and each field independently", () => {

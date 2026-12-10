@@ -2215,7 +2215,7 @@ try {
         assert.ok(prepared.includes(newName));
         assert.ok(prepared.includes(saved.code));
         assert.match(prepared, /\b10 masaža\b/u);
-        assert.match(prepared, /Kupljeno 1\. oktobar 2026\./);
+        assert.match(prepared, /Datum kupovine · 1\. oktobar 2026\./);
         assert.match(prepared, /Plaćeno 39\.000\s+RSD/);
         assert.doesNotMatch(
           prepared,

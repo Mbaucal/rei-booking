@@ -27,7 +27,7 @@ export function packageConfirmation(item) {
   ];
   if (sale) {
     const date = dateFormat.format(new Date(sale.date + "T12:00:00Z"));
-    lines.push(`Kupljeno ${date}`);
+    lines.push(`Datum kupovine · ${date}`);
     lines.push(`Plaćeno ${priceFormat.format(sale.amountCents / 100)}`);
   }
   lines.push("", "Sačuvajte ID paketa za zakazivanje.");
