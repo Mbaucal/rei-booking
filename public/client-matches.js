@@ -38,7 +38,8 @@ export function mountClientMatches({
       p = form.querySelector(`[name="${phone}"]`)?.value || "",
       i = form.querySelector(`[name="${instagram}"]`)?.value || "",
       e = form.querySelector(`[name="${email}"]`)?.value || "";
-    if (p.replace(/\D/g, "").length >= 7) params.set("phone", p);
+    if (p.normalize("NFKC").replace(/\D/g, "").length >= 7)
+      params.set("phone", p);
     if (i.trim()) params.set("instagram", i);
     if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)) params.set("email", e);
     if (params.size === 1) {

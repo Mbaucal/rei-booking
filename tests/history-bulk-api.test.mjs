@@ -1100,6 +1100,105 @@ test("Whole-report history jobs: complete review, durable progress and exactly-o
     },
   );
   await t.test(
+    "client phone formatting and free-text phones do not block historical preview or archive review",
+    async () => {
+      const formatted = await expect(
+        "/clients",
+        "POST",
+        {
+          name: "Fictional pasted-phone client",
+          phone: "\u200e+31 6 0000–0000\u200f",
+        },
+        201,
+      );
+      const freeText = "Reception note: +32 490 000 000 ext. 42";
+      const unstructured = await expect(
+        "/clients",
+        "POST",
+        {
+          name: "Fictional free-text-phone client",
+          phone: freeText,
+        },
+        201,
+      );
+      const formattedRef = "client-snapshot-formatted-phone";
+      const textRef = "client-snapshot-text-phone";
+      let p = await preview(
+        [
+          row(formattedRef, "New", {
+            1: "Different fictional source spelling",
+            14: "0031 (6) 0000-0000",
+          }),
+          row(textRef, "New", {
+            1: "Fictional free-text-phone client",
+            14: "0032 490 000 000 42",
+          }),
+        ],
+        {},
+        false,
+      );
+      const { rows } = await expect(`/history/previews/${p.id}/page`, "GET");
+      assert.equal(rows[0].identity.method, "contact");
+      assert.deepEqual(
+        rows[0].candidates.map(({ id }) => id),
+        [formatted.id],
+      );
+      assert.equal(rows[1].identity.method, "name");
+      assert.deepEqual(
+        rows[1].candidates.map(({ id }) => id),
+        [unstructured.id],
+      );
+      assert.equal(rows[1].draftChoice, null);
+      p = await expect(`/history/previews/${p.id}/choices`, "POST", {
+        version: p.version,
+        requestId: randomUUID(),
+        choices: [
+          {
+            row: 2,
+            clientId: formatted.id,
+            clientVersion: rows[0].candidates[0].version,
+          },
+        ],
+      });
+      const unlinked = { allowUnlinkedClients: true };
+      const review = await readyJob(p, unlinked);
+      assert.equal(review.canConfirm, true);
+      assert.equal(review.counts.linked, 1);
+      assert.equal(review.counts.unlinked, 1);
+      assert.equal(review.counts.blocked, 0);
+      const saved = await finish(
+        await accept(review, { acknowledgeUnlinkedClients: true }),
+      );
+      assert.equal(saved.created, 2);
+      const archived = await sql(
+        "SELECT client_id FROM history_archive WHERE ref_hash IN (?,?) ORDER BY client_id",
+        digest(formattedRef),
+        digest(textRef),
+      ).all();
+      assert.deepEqual(
+        archived.results.map(({ client_id }) => client_id),
+        [null, formatted.id],
+      );
+
+      const badSource = await preview(
+        [row("invalid-source-contact-phone", "New", { 14: freeText })],
+        {},
+        false,
+      );
+      const invalid = await readyJob(badSource, unlinked);
+      assert.equal(invalid.canConfirm, false);
+      assert.equal(invalid.counts.invalid, 1);
+      const rejected = await expect(
+        `/history/jobs/${invalid.id}?filter=blocked`,
+        "GET",
+      );
+      assert.ok(
+        rejected.rows[0].issues.some(({ code }) => code === "invalid_contact"),
+      );
+      await cancelJob(invalid);
+    },
+  );
+  await t.test(
     "unlinked opt-in never excuses stale explicit choices, conflicting identities or malformed records",
     async () => {
       await sql(

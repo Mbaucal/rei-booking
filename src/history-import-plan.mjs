@@ -1,5 +1,5 @@
 import { digest } from "./security.mjs";
-import { email, phoneKey } from "./domain.mjs";
+import { clientPhoneKey, email, phoneKey } from "./domain.mjs";
 import { instagramHandle } from "./client-contacts.mjs";
 
 const MODES = new Set(["unverified", "verified-appointment", "service-line"]);
@@ -81,7 +81,14 @@ function buildClients(clients) {
       );
     const keys = {};
     for (const field of CONTACTS) {
-      keys[field] = normalizedContact(field, client[field]);
+      // Imported source evidence is validated separately from client profiles.
+      // A profile may have contact text without a comparable phone number.
+      keys[field] =
+        field === "phone"
+          ? Object.hasOwn(client, "phone_key")
+            ? client.phone_key
+            : clientPhoneKey(client.phone ?? "")
+          : normalizedContact(field, client[field]);
       if (keys[field]) indexPush(contacts[field], keys[field], client.id);
     }
     byId.set(client.id, { client, keys });
