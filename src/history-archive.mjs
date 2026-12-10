@@ -4,6 +4,15 @@ import { ensureClientContacts } from "./client-contacts.mjs";
 import { ensureClientTransferSchema } from "./client-transfer-schema.mjs";
 import { ensureHistoryPreviewSchema } from "./history-preview-schema.mjs";
 import { ensureHistoryArchiveSchema } from "./history-archive-schema.mjs";
+import { ensureHistoryAppointmentCorrectionSchema } from "./history-appointment-correction-schema.mjs";
+import {
+  clientHistoryCandidates,
+  historicalCompletionState,
+} from "./history-reports.mjs";
+import {
+  historySourceDetailsStatement,
+  readHistorySourceDetails,
+} from "./history-source-details.mjs";
 import {
   historyPreviewSnapshots,
   historyPreviewContactKey,
@@ -120,7 +129,8 @@ function evidence(record) {
     canonical(
       Object.fromEntries(
         Object.entries(record).filter(
-          ([key]) => !["row", "fileDigest", "issues"].includes(key),
+          ([key]) =>
+            !["row", "fileDigest", "issues", "sourceDetails"].includes(key),
         ),
       ),
     ),
@@ -162,9 +172,11 @@ async function preview(db, user, body) {
     );
   return r;
 }
-async function review(db, user, body) {
+async function review(db, user, body, { refreshExisting = false } = {}) {
   const base = input(body),
-    inputHash = digest(canonical(base));
+    inputHash = digest(
+      canonical(refreshExisting ? { ...base, refreshExisting } : base),
+    );
   const previous = await stmt(
     db,
     "SELECT * FROM history_import_reviews WHERE owner_id=? AND request_id=?",
@@ -222,6 +234,8 @@ async function review(db, user, body) {
     mode =
       config.referenceMode === "service-line" ? "service-line" : "appointment",
     source = sourceKey(p.source);
+  if (refreshExisting && (source !== "fresha" || mode !== "appointment"))
+    fail(422, "Final Fresha exports require Fresha appointment references.");
   const refs = [
     ...new Set(
       selected
@@ -247,8 +261,9 @@ async function review(db, user, body) {
   const refHashes = refs.map(digest);
   const prepared = base.rows.map((n) => {
     const stored = byRow.get(n),
-      record = JSON.parse(stored.record_json),
-      ref = record.sourceAppointmentRef?.trim() ?? "",
+      record = JSON.parse(stored.record_json);
+    delete record.sourceDetails;
+    const ref = record.sourceAppointmentRef?.trim() ?? "",
       line = record.sourceServiceLineRef?.trim() ?? "";
     const entry = {
       row: n,
@@ -340,7 +355,9 @@ async function review(db, user, body) {
         entry,
         "conservative_reference",
         "sourceAppointmentRef",
-        "This reference will be reserved as one appointment. Any different content or later service-line interpretation will require separate correction review.",
+        refreshExisting
+          ? "This reference is treated as one Fresha appointment."
+          : "This reference will be reserved as one appointment. Any different content or later service-line interpretation will require separate correction review.",
         "review",
       );
     if (
@@ -409,7 +426,10 @@ async function review(db, user, body) {
       (chosen &&
         ["phone", "email", "instagram"].some((field) => {
           const source = historyPreviewContactKey(field, entry.record[field]),
-            target = historyPreviewContactKey(field, chosen[field]);
+            target =
+              field === "phone"
+                ? chosen.phone_key
+                : historyPreviewContactKey(field, chosen[field]);
           return source && target && source !== target;
         }))
     )
@@ -421,7 +441,7 @@ async function review(db, user, body) {
       );
   }
   const keys = JSON.stringify(
-    prepared.map((e) => ({ ref: e.refHash, line: e.lineKey })),
+    prepared.map((e) => ({ row: e.row, ref: e.refHash, line: e.lineKey })),
   );
   const [clocks, existing, natives, registry] = await db.batch([
     stmt(
@@ -430,15 +450,20 @@ async function review(db, user, body) {
     ),
     stmt(
       db,
-      `SELECT a.id,a.ref_hash,a.line_key,a.client_id,a.evidence_hash FROM json_each(?) k CROSS JOIN history_archive_effective a ON a.source=? AND a.ref_hash=json_extract(k.value,'$.ref') AND a.line_key=json_extract(k.value,'$.line')`,
+      `SELECT a.id,a.ref_hash,a.line_key,a.client_id,a.evidence_hash,c.name AS client_name,c.version AS client_version FROM json_each(?) k CROSS JOIN history_archive_effective a ON a.source=? AND a.ref_hash=json_extract(k.value,'$.ref') AND a.line_key=json_extract(k.value,'$.line') LEFT JOIN clients c ON c.id=a.client_id`,
       keys,
       source,
     ),
     stmt(
       db,
-      `SELECT x.row_num,a.id FROM history_preview_rows x JOIN appointments a ON a.client_id=x.draft_client_id AND a.date=json_extract(x.record_json,'$.scheduledLocalDate') AND a.start_minute<json_extract(x.record_json,'$.startMinute')+json_extract(x.record_json,'$.durationMinutes') AND json_extract(x.record_json,'$.startMinute')<a.start_minute+a.duration WHERE x.preview_id=? AND x.row_num IN(SELECT value FROM json_each(?)) LIMIT 2001`,
+      `SELECT x.row_num,a.id FROM json_each(?) k
+       CROSS JOIN history_preview_rows x ON x.preview_id=? AND x.row_num=json_extract(k.value,'$.row')
+       LEFT JOIN history_archive_effective h ON ?=1 AND x.draft_client_id IS NULL AND h.source=? AND h.ref_hash=json_extract(k.value,'$.ref') AND h.line_key=json_extract(k.value,'$.line')
+       JOIN appointments a ON a.client_id=COALESCE(x.draft_client_id,h.client_id) AND a.date=json_extract(x.record_json,'$.scheduledLocalDate') AND a.start_minute<json_extract(x.record_json,'$.startMinute')+json_extract(x.record_json,'$.durationMinutes') AND json_extract(x.record_json,'$.startMinute')<a.start_minute+a.duration LIMIT 2001`,
+      keys,
       p.id,
-      selection,
+      refreshExisting ? 1 : 0,
+      source,
     ),
     stmt(
       db,
@@ -461,7 +486,7 @@ async function review(db, user, body) {
     existing.results.map((e) => [JSON.stringify([e.ref_hash, e.line_key]), e]),
   );
   const registered = new Map(registry.results.map((r) => [r.ref_hash, r]));
-  for (const entry of prepared) {
+  for (const [index, entry] of prepared.entries()) {
     if (
       registered.has(entry.refHash) &&
       registered.get(entry.refHash).mode !== mode
@@ -485,21 +510,44 @@ async function review(db, user, body) {
     const k = JSON.stringify([entry.refHash, entry.lineKey]),
       previous = existingKeys.get(k);
     if (previous) {
+      const identity = identities[index].identity;
+      const differentClient =
+        (entry.clientId !== null && previous.client_id !== entry.clientId) ||
+        (refreshExisting &&
+          previous.client_id !== null &&
+          identity.state === "linked" &&
+          previous.client_id !== identity.clientId);
+      const changed = previous.evidence_hash !== entry.evidenceHash;
       if (
-        previous.evidence_hash !== entry.evidenceHash ||
-        (entry.clientId !== null && previous.client_id !== entry.clientId)
-      )
+        refreshExisting &&
+        changed &&
+        !differentClient &&
+        entry.disposition !== "blocked"
+      ) {
+        entry.id = previous.id;
+        entry.previousEvidenceHash = previous.evidence_hash;
+        if (previous.client_id !== null && entry.clientId === null) {
+          entry.clientId = previous.client_id;
+          entry.clientVersion = previous.client_version;
+          entry.client = {
+            id: previous.client_id,
+            name: previous.client_name,
+            version: previous.client_version,
+          };
+          entry.issues = entry.issues.filter(
+            (i) => i.code !== "client_unlinked",
+          );
+        }
+      } else if (differentClient || (!refreshExisting && changed)) {
         add(
           entry,
           "archive_conflict",
           "sourceAppointmentRef",
-          previous.evidence_hash === entry.evidenceHash &&
-            previous.client_id === null &&
-            entry.clientId !== null
+          !changed && previous.client_id === null && entry.clientId !== null
             ? "This source row is already saved without a client link. Link the saved history separately; importing again cannot change its identity."
             : "This source key is already represented with different evidence or a different client. Nothing will be overwritten.",
         );
-      else if (entry.disposition !== "blocked") {
+      } else if (!changed && entry.disposition !== "blocked") {
         entry.disposition = "duplicate";
         entry.id = previous.id;
       }
@@ -523,6 +571,7 @@ async function review(db, user, body) {
     therapistName: e.record.sourceTherapistLabel,
     completionState: e.completionState,
     disposition: e.disposition,
+    ...(e.previousEvidenceHash ? { refreshExisting: true } : {}),
     blockReason:
       e.disposition !== "blocked"
         ? null
@@ -548,7 +597,12 @@ async function review(db, user, body) {
   }));
   const counts = {
     selected: rows.length,
-    importable: rows.filter((e) => e.disposition === "import").length,
+    importable: rows.filter(
+      (e) => e.disposition === "import" && !e.refreshExisting,
+    ).length,
+    ...(refreshExisting
+      ? { updated: rows.filter((e) => e.refreshExisting).length }
+      : {}),
     linked: rows.filter(
       (e) => e.disposition === "import" && e.clientLinkState === "linked",
     ).length,
@@ -731,10 +785,24 @@ async function confirm(db, user, body) {
     ),
     stmt(
       db,
-      `INSERT INTO history_archive(id,import_id,source,ref_hash,line_key,client_id,evidence_hash,source_status,completion_state,date,start_minute,duration,record_json,imported_at) SELECT json_extract(p.value,'$.id'),?,?,json_extract(p.value,'$.refHash'),json_extract(p.value,'$.lineKey'),json_extract(p.value,'$.clientId'),json_extract(p.value,'$.evidenceHash'),json_extract(x.record_json,'$.sourceStatus'),json_extract(p.value,'$.completionState'),json_extract(x.record_json,'$.scheduledLocalDate'),json_extract(x.record_json,'$.startMinute'),json_extract(x.record_json,'$.durationMinutes'),x.record_json,? FROM json_each(?) p JOIN history_preview_rows x ON x.preview_id=? AND x.row_num=json_extract(p.value,'$.row') WHERE json_extract(p.value,'$.disposition')='import' AND ${guard}`,
+      `INSERT INTO history_archive(id,import_id,source,ref_hash,line_key,client_id,evidence_hash,source_status,completion_state,date,start_minute,duration,record_json,imported_at) SELECT json_extract(p.value,'$.id'),?,?,json_extract(p.value,'$.refHash'),json_extract(p.value,'$.lineKey'),json_extract(p.value,'$.clientId'),json_extract(p.value,'$.evidenceHash'),json_extract(x.record_json,'$.sourceStatus'),json_extract(p.value,'$.completionState'),json_extract(x.record_json,'$.scheduledLocalDate'),json_extract(x.record_json,'$.startMinute'),json_extract(x.record_json,'$.durationMinutes'),json_remove(x.record_json,'$.sourceDetails'),? FROM json_each(?) p JOIN history_preview_rows x ON x.preview_id=? AND x.row_num=json_extract(p.value,'$.row') WHERE json_extract(p.value,'$.disposition')='import' AND ${guard}`,
       importId,
       r.source,
       importedAt,
+      packed,
+      r.preview_id,
+      importId,
+      commitToken,
+    ),
+    historySourceDetailsStatement(
+      db,
+      importId,
+      importedAt,
+      `SELECT json_extract(p.value,'$.id') AS archive_id,json_extract(p.value,'$.source') AS source,
+        json_extract(p.value,'$.refHash') AS ref_hash,json_extract(p.value,'$.lineKey') AS line_key,
+        json_extract(p.value,'$.evidenceHash') AS evidence_hash,x.row_num,x.record_json
+       FROM json_each(?) p JOIN history_preview_rows x ON x.preview_id=? AND x.row_num=json_extract(p.value,'$.row')
+       WHERE json_extract(p.value,'$.disposition') IN ('import','duplicate') AND ${guard}`,
       packed,
       r.preview_id,
       importId,
@@ -770,6 +838,7 @@ async function confirm(db, user, body) {
 
 async function clientHistory(db, user, clientId, url) {
   requireRole(user, "owner", "reception");
+  await ensureHistoryAppointmentCorrectionSchema(db);
   const pageText = url.searchParams.get("page") ?? "0";
   if (!/^\d{1,7}$/.test(pageText)) fail(400, "Choose a valid history page.");
   const page = Number(pageText);
@@ -778,7 +847,8 @@ async function clientHistory(db, user, clientId, url) {
   if (user.role === "owner") {
     const size = await stmt(
       db,
-      "SELECT COALESCE(SUM(n),0) AS bytes FROM (SELECT length(CAST(record_json AS BLOB)) AS n FROM history_archive_effective WHERE client_id=? ORDER BY date DESC,start_minute DESC,id LIMIT 25 OFFSET ?)",
+      `${clientHistoryCandidates}
+       SELECT COALESCE(SUM(n),0) AS bytes FROM (SELECT length(CAST(record_json AS BLOB)) AS n FROM client_history ORDER BY date DESC,start_minute DESC,id LIMIT 25 OFFSET ?)`,
       clientId,
       page * 25,
     ).first();
@@ -791,17 +861,28 @@ async function clientHistory(db, user, clientId, url) {
   const [count, groups, data, clock] = await db.batch([
     stmt(
       db,
-      "SELECT COUNT(*) AS total FROM history_archive_effective WHERE client_id=?",
+      `${clientHistoryCandidates} SELECT COUNT(*) AS total FROM client_history`,
       clientId,
     ),
     stmt(
       db,
-      "SELECT source_status AS status,COUNT(*) AS count FROM history_archive_effective WHERE client_id=? GROUP BY source_status ORDER BY source_status LIMIT 201",
+      `${clientHistoryCandidates} SELECT status_label AS status,COUNT(*) AS count FROM client_history GROUP BY status_label ORDER BY status_label LIMIT 201`,
       clientId,
     ),
     stmt(
       db,
-      `SELECT ${user.role === "owner" ? "*" : "id,date,start_minute,duration,source_status,completion_state,imported_at,json_extract(record_json,'$.sourceServiceLabel') AS service_name,json_extract(record_json,'$.sourceTherapistLabel') AS therapist_name,json_extract(record_json,'$.sourceRoomLabel') AS room_name,json_extract(record_json,'$.requestState') AS request_state"} FROM history_archive_effective WHERE client_id=? ORDER BY date DESC,start_minute DESC,id LIMIT 25 OFFSET ?`,
+      `${clientHistoryCandidates}
+      SELECT h.id,h.date,h.start_minute,h.duration,h.source_status,h.status_label,h.correction_status,h.completion_state,h.imported_at,
+        COALESCE(s.name,json_extract(h.record_json,'$.sourceServiceLabel')) AS service_name,
+        COALESCE(t.name,json_extract(h.record_json,'$.sourceTherapistLabel')) AS therapist_name,
+        CASE WHEN h.correction_room_overridden THEN r.name ELSE json_extract(h.record_json,'$.sourceRoomLabel') END AS room_name,
+        COALESCE(h.correction_request_state,json_extract(h.record_json,'$.requestState')) AS request_state
+        ${user.role === "owner" ? ",h.record_json,h.source,h.revision_import_id,h.import_id" : ""}
+      FROM client_history h
+      LEFT JOIN services s ON s.id=h.correction_service_id
+      LEFT JOIN therapists t ON t.id=h.correction_therapist_id
+      LEFT JOIN rooms r ON r.id=h.correction_room_id
+      ORDER BY h.date DESC,h.start_minute DESC,h.id LIMIT 25 OFFSET ?`,
       clientId,
       page * 25,
     ),
@@ -812,17 +893,29 @@ async function clientHistory(db, user, clientId, url) {
   if (groups.results.length > 200)
     fail(
       422,
-      "This client has unusually many distinct source statuses. No status counts were truncated.",
+      "This client has unusually many distinct appointment statuses. No status counts were truncated.",
     );
   if (page > 0 && page >= totalPages) fail(400, "Choose a valid history page.");
+  const sourceDetails =
+    user.role === "owner"
+      ? await readHistorySourceDetails(
+          db,
+          data.results.map((row) => row.id),
+          data.results.reduce(
+            (total, row) => total + Buffer.byteLength(row.record_json),
+            0,
+          ),
+        )
+      : null;
   const includedStatuses = groups.results
     .filter((g) => countsAsVisit(g.status) === true)
     .map((g) => g.status);
   const visits = await stmt(
     db,
-    `SELECT COUNT(*) AS total, ${archiveClock} AS revision FROM (
-      SELECT source,ref_hash FROM history_archive_effective
-      WHERE client_id=? AND source_status IN (SELECT value FROM json_each(?))
+    `${clientHistoryCandidates}
+    SELECT COUNT(*) AS total, ${archiveClock} AS revision FROM (
+      SELECT source,ref_hash FROM client_history
+      WHERE status_label IN (SELECT value FROM json_each(?))
       GROUP BY source,ref_hash
     )`,
     clientId,
@@ -837,19 +930,26 @@ async function clientHistory(db, user, clientId, url) {
       date: r.date,
       start: r.start_minute,
       duration: r.duration,
-      serviceName: record?.sourceServiceLabel ?? r.service_name ?? null,
-      therapistName: record?.sourceTherapistLabel ?? r.therapist_name ?? null,
-      roomName: record?.sourceRoomLabel ?? r.room_name ?? null,
+      serviceName: r.service_name,
+      therapistName: r.therapist_name,
+      roomName: r.room_name,
       sourceStatus: r.source_status,
-      completionState: r.completion_state,
-      countsAsVisit: countsAsVisit(r.source_status),
-      requestState: record?.requestState ?? r.request_state,
+      ...(r.correction_status ? { statusLabel: r.status_label } : {}),
+      completionState: historicalCompletionState(
+        r.completion_state,
+        r.correction_status,
+      ),
+      countsAsVisit: countsAsVisit(r.status_label),
+      requestState: r.request_state,
       importedAt: r.imported_at,
     };
     return user.role === "owner"
       ? {
           ...safe,
           record,
+          ...(sourceDetails.has(r.id)
+            ? { sourceDetails: sourceDetails.get(r.id) }
+            : {}),
           provenance: {
             source: r.source,
             appointmentRef: record.sourceAppointmentRef,
@@ -857,7 +957,7 @@ async function clientHistory(db, user, clientId, url) {
             fileDigest: record.fileDigest,
             fileDigestVerification: "claimed-original-file",
             sourceRow: record.row,
-            importId: r.import_id,
+            importId: r.revision_import_id ?? r.import_id,
           },
           sourceNetSalesMinor: record.sourceNetSalesMinor,
           currency: record.currency,

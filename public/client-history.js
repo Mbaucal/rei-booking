@@ -1,6 +1,13 @@
-import { HISTORY_COLUMNS, historyTime } from "./history-preview-helpers.js";
+import {
+  HISTORY_COLUMNS,
+  freshaSourceDetailFacts,
+  historyTime,
+  originalHistoryValue,
+} from "./history-preview-helpers.js";
 
 const requestLabels = { yes: "Yes", no: "No", unknown: "Unknown" };
+const currentStatus = (item) =>
+  Object.hasOwn(item, "statusLabel") ? item.statusLabel : item.sourceStatus;
 const count = (value) =>
   Number.isSafeInteger(value) && value >= 0
     ? value.toLocaleString("en-GB")
@@ -26,6 +33,19 @@ export function renderClientHistoryPage(
   const safe = (value) => esc(String(value ?? ""));
   const facts = (pairs) =>
     `<dl class="client-history-facts">${pairs.map(([label, value]) => `<dt>${safe(label)}</dt><dd>${safe(value ?? "Unknown")}</dd>`).join("")}</dl>`;
+  const sourceValues = (item) => {
+    if (!canViewSource) return "";
+    const pairs = [
+      ...Object.entries(item.record?.raw || {}).map(([key, value]) => [
+        HISTORY_COLUMNS[key] || key,
+        originalHistoryValue(value),
+      ]),
+      ...freshaSourceDetailFacts(item.sourceDetails),
+    ];
+    return pairs.length
+      ? `<details class="client-history-source-values"><summary>Original source values</summary>${facts(pairs)}</details>`
+      : "";
+  };
   const statuses = (data.statusCounts || []).map((item) => ({
     status: item.status,
     count: item.count,
@@ -38,15 +58,15 @@ export function renderClientHistoryPage(
     data.totalPages || Math.ceil(data.total / (data.pageSize || 25)),
   );
   return `<section class="client-history-section" aria-label="Imported appointment history">
-    <header><p class="eyebrow">PREVIOUS BOOKING SYSTEMS</p><h3>Imported appointment history</h3><p class="hint">Saved source records. Bookings in Rei are shown separately.</p></header>
-    <div id="client-history-summary"><p class="client-history-total"><strong>${count(data.visitCount)}</strong> imported ${data.visitCount === 1 ? "visit" : "visits"}</p><p class="hint">${count(data.total)} imported ${data.total === 1 ? "record" : "records"}</p><div class="client-history-statuses" aria-label="Original status counts across this client's imported history">${statuses.map((item) => `<span class="client-history-status-count"><strong>${count(item.count)}</strong> ${safe(item.status ?? "Unknown status")}</span>`).join("")}</div></div>
+    <header><p class="eyebrow">PREVIOUS BOOKING SYSTEMS</p><h3>Imported appointment history</h3></header>
+    <div id="client-history-summary"><p class="client-history-total"><strong>${count(data.visitCount)}</strong> imported ${data.visitCount === 1 ? "visit" : "visits"}</p><p class="hint">${count(data.total)} imported ${data.total === 1 ? "record" : "records"}</p><div class="client-history-statuses" aria-label="Status counts across this client's imported history">${statuses.map((item) => `<span class="client-history-status-count"><strong>${count(item.count)}</strong> ${safe(item.status ?? "Unknown status")}</span>`).join("")}</div></div>
     <p id="client-history-loading" class="hint" role="status" hidden>Loading history…</p><div id="client-history-error" class="client-history-error" role="alert" hidden></div>
     <div class="client-history-records">${
       (data.rows || [])
         .map(
           (
             item,
-          ) => `<article class="client-history-record" data-client-history-row="${safe(item.id)}"><div class="client-history-record-top"><div><strong>${safe(item.serviceName || "Treatment unknown")}</strong><p>${safe(item.date || "Date unknown")} · ${safe(historyTime(item.start, item.duration))}</p></div><span class="client-history-source-status">${safe(item.sourceStatus ?? "Unknown status")}</span></div><p class="hint">${safe(item.therapistName || "Therapist unknown")}${item.roomName ? ` · ${safe(item.roomName)}` : ""}</p><details><summary>Appointment details</summary>${facts(
+          ) => `<article class="client-history-record" data-client-history-row="${safe(item.id)}"><div class="client-history-record-top"><div><strong>${safe(item.serviceName || "Treatment unknown")}</strong><p>${safe(item.date || "Date unknown")} · ${safe(historyTime(item.start, item.duration))}</p></div><span class="client-history-source-status">${safe(currentStatus(item) ?? "Unknown status")}</span></div><p class="hint">${safe(item.therapistName || "Therapist unknown")}${item.roomName ? ` · ${safe(item.roomName)}` : ""}</p><details><summary>Appointment details</summary>${facts(
             [
               ["Original status", item.sourceStatus],
               [
@@ -68,13 +88,13 @@ export function renderClientHistoryPage(
               ["Added to history", importedTime(item.importedAt)],
             ],
           )}
-      ${canViewSource && item.record?.raw ? `<details class="client-history-source-values"><summary>Original source values</summary>${facts(Object.entries(item.record.raw).map(([key, value]) => [HISTORY_COLUMNS[key] || key, value == null ? "Not supplied" : value === "" ? "(empty)" : value]))}</details>` : ""}</details></article>`,
+      ${sourceValues(item)}</details></article>`,
         )
         .join("") ||
       `<p class="client-history-empty">No imported appointment history yet.</p>`
     }</div>
     <div class="client-history-pagination"><button class="btn" id="client-history-prev" ${data.page <= 0 ? "disabled" : ""}>Previous</button><span>Page ${Number(data.page || 0) + 1} of ${pages}</span><button class="btn" id="client-history-next" ${Number(data.page || 0) + 1 >= pages ? "disabled" : ""}>Next</button></div>
-    <p class="hint client-history-note">All supplied statuses count as visits except No Show and Cancelled/Canceled. An appointment with several treatments counts once. Missing statuses remain unknown.</p>
+    <p class="hint client-history-note">Visits exclude no-shows, cancellations and unknown statuses. An appointment with several treatments counts once.</p>
   </section>`;
 }
 

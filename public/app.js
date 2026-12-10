@@ -26,11 +26,13 @@ import {
   calendarEventContent,
   calendarEventLabelAttributes,
   fitCalendarClientNames,
+  requestedTherapistHeart,
 } from "./calendar-event.js";
 import {
   isImportedAppointment,
   calendarHistoryTherapists,
   calendarHistoryEventHTML,
+  calendarHistoryDetailsHTML,
   calendarAppointmentCounts,
 } from "./calendar-history.js";
 import {
@@ -49,11 +51,17 @@ import { renderMonthly } from "./monthly.js";
 import { avatar, mountPhotoEditor } from "./photos.js";
 import { openVoucherRedemption } from "./voucher-redemption.js";
 import { renderReports } from "./reports.js";
+import { renderVoucherImport, renderVoucherSales } from "./voucher-sales.js";
 import { renderReportAccess } from "./report-access.js";
 import { renderSales } from "./sales.js";
-import { mountTagEditor, mountTagSummary } from "./tag-editor.js";
+import {
+  loadAppointmentTags,
+  mountTagEditor,
+  mountTagSummary,
+} from "./tag-editor.js";
 import {
   canOpenPage,
+  mainNavigationPage,
   readPageLocation,
   writePageLocation,
 } from "./navigation.js";
@@ -629,11 +637,14 @@ async function setPage(page, initialFilters = null, navigation = {}) {
     calendar: "Calendar",
     dashboard: "Dashboard",
     reports: "Reports",
+    "report-imports": "Imports",
+    "voucher-reports": "Gift voucher sales",
+    "voucher-import": "Import gift voucher sales",
     monthly: "Reports",
     "report-access": "Google Sheets / API",
     sales: "Sales",
     clients: "Clients",
-    "client-transfer": "Clients",
+    "client-transfer": "Client import",
     "history-preview": "Appointment history",
     "history-salon": "Set up from history",
     "history-links": "Link imported clients",
@@ -644,20 +655,7 @@ async function setPage(page, initialFilters = null, navigation = {}) {
   document
     .querySelectorAll("nav [data-page]")
     .forEach((b) =>
-      b.classList.toggle(
-        "active",
-        b.dataset.page ===
-          (["monthly", "report-access"].includes(page)
-            ? "reports"
-            : [
-                  "client-transfer",
-                  "history-preview",
-                  "history-salon",
-                  "history-links",
-                ].includes(page)
-              ? "clients"
-              : page),
-      ),
+      b.classList.toggle("active", b.dataset.page === mainNavigationPage(page)),
     );
   try {
     if (page === "calendar") {
@@ -709,11 +707,41 @@ async function setPage(page, initialFilters = null, navigation = {}) {
           download: downloadReport,
           initialFilters,
           openReports: (filters) => setPage("reports", filters),
+          openVoucherReports: (filters) => setPage("voucher-reports", filters),
+          openImports: () => setPage("report-imports"),
           openMonthly: (filters) => setPage("monthly", filters),
           openReportAccess: () => setPage("report-access"),
         },
         page === "dashboard",
       );
+    } else if (page === "voucher-reports") {
+      const version = state.version;
+      await renderVoucherSales({
+        root: $("page-content"),
+        api,
+        esc,
+        money,
+        stamp,
+        isCurrent: () => state.version === version && owner(),
+        download: (query) =>
+          downloadReport(query, "/api/reports/vouchers.csv?"),
+        initialFilters,
+        openReports: () => setPage("reports"),
+        openImports: () => setPage("report-imports"),
+      });
+    } else if (page === "report-imports") {
+      renderReportImports();
+    } else if (page === "voucher-import") {
+      const version = state.version;
+      renderVoucherImport({
+        root: $("page-content"),
+        api,
+        esc,
+        money,
+        isCurrent: () => state.version === version && owner(),
+        openImports: () => setPage("report-imports"),
+        openVoucherReports: (filters) => setPage("voucher-reports", filters),
+      });
     } else if (page === "sales") {
       const version = state.version;
       await renderSales({
@@ -760,7 +788,7 @@ async function setPage(page, initialFilters = null, navigation = {}) {
         api,
         esc,
         isCurrent: () => state.version === version && owner(),
-        back: () => setPage("clients"),
+        back: () => setPage("report-imports"),
         openProfile: clientProfile,
         openSetup: () => setPage("history-salon"),
         openLinks: () => setPage("history-links"),
@@ -772,7 +800,8 @@ async function setPage(page, initialFilters = null, navigation = {}) {
         api,
         esc,
         isCurrent: () => state.version === version && owner(),
-        back: () => setPage("clients"),
+        back: () => setPage("report-imports"),
+        viewClients: () => setPage("clients"),
         openProfile: clientProfile,
       });
     } else if (page === "clients") await renderClients();
@@ -782,6 +811,15 @@ async function setPage(page, initialFilters = null, navigation = {}) {
   } catch (error) {
     showAppError(error);
   }
+}
+function renderReportImports() {
+  $("page-content").innerHTML =
+    `<div class="toolbar"><a class="btn" id="imports-back" href="#page=reports">← Back to Reports</a></div>
+    <div class="cards report-import-cards">
+      <section class="report-access-panel"><h2>Clients</h2><p class="hint">Bring in client profiles from a CSV.</p><a class="btn" id="client-import" href="#page=client-transfer">Import clients</a></section>
+      <section class="report-access-panel"><h2>Appointment history</h2><p class="hint">Review a CSV of past appointments and match it to clients.</p><a class="btn" id="history-preview-open" href="#page=history-preview">Import appointment history</a></section>
+      <section class="report-access-panel"><h2>Gift voucher sales</h2><p class="hint">Add historical voucher sales to your reports.</p><a class="btn" id="voucher-import-open" href="#page=voucher-import">Import gift voucher sales</a></section>
+    </div>`;
 }
 async function downloadReport(
   query,
@@ -832,16 +870,7 @@ function resources(mode = state.mode) {
   ];
 }
 function updateMobileNavigation() {
-  const activePage = ["monthly", "report-access"].includes(state.page)
-    ? "reports"
-    : [
-          "client-transfer",
-          "history-preview",
-          "history-salon",
-          "history-links",
-        ].includes(state.page)
-      ? "clients"
-      : state.page;
+  const activePage = mainNavigationPage(state.page);
   $("mobile-navigation")
     .querySelectorAll("[data-mobile-page]")
     .forEach((button) => {
@@ -1097,21 +1126,7 @@ function renderCalendarShell() {
     $("calendar-scroll").dataset.restoreMinute = String(previousScroll.minute);
     $("calendar-scroll").dataset.restoreLeft = String(previousScroll.left);
   }
-  const change = async (date) => {
-    if (date !== state.date) {
-      disposeCalendarUI();
-      state.date = date;
-      state.calendarDataDate = null;
-      writePageLocation(state, true);
-    }
-    $("calendar-date").value = date;
-    updateClock();
-    try {
-      await loadCalendar();
-    } catch (error) {
-      showAppError(error);
-    }
-  };
+  const change = (date) => changeCalendarDate(date).catch(showAppError);
   $("calendar-date").onchange = () => {
     if ($("calendar-date").value) change($("calendar-date").value);
   };
@@ -1148,6 +1163,17 @@ function renderCalendarShell() {
       $("calendar-treatment-add").onclick = () =>
         openTreatmentSetup().catch(showAppError);
   }
+}
+async function changeCalendarDate(date) {
+  if (date !== state.date) {
+    disposeCalendarUI();
+    state.date = date;
+    state.calendarDataDate = null;
+    writePageLocation(state, true);
+  }
+  $("calendar-date").value = date;
+  updateClock();
+  await loadCalendar();
 }
 async function loadCalendar({ preserveEventFocus = false } = {}) {
   if (calendarReschedule?.isActive()) return;
@@ -1284,12 +1310,15 @@ function renderCalendar() {
   );
   $("calendar-summary").textContent =
     `${prettyDate(state.date)} · ${counts.appointments} appointments${counts.imported ? ` · ${counts.imported} imported` : ""}`;
-  if (state.mode === "rooms" && state.history.appointments.length) {
+  if (
+    state.mode === "rooms" &&
+    state.history.appointments.some((a) => !a.roomId)
+  ) {
     $("calendar-scroll")
       .closest(".calendar-card")
       .insertAdjacentHTML(
         "beforebegin",
-        '<div id="calendar-history-notice" class="calendar-history-notice" role="status"><span>Imported appointments are shown by therapist.</span><button type="button" class="btn" id="calendar-history-view-therapists">View therapists</button></div>',
+        '<div id="calendar-history-notice" class="calendar-history-notice" role="status"><span>Imported appointments without a room are shown by therapist.</span><button type="button" class="btn" id="calendar-history-view-therapists">View therapists</button></div>',
       );
     $("calendar-history-view-therapists").onclick = () =>
       selectCalendarMode("therapists");
@@ -1444,6 +1473,9 @@ function renderCalendar() {
     role: state.user.role,
     catalogue: state.catalogue,
     loadClientContext: operator() ? loadClientCalendarContext : undefined,
+    loadTags: operator()
+      ? ({ id, clientId }) => loadAppointmentTags(api, id, clientId)
+      : undefined,
     showClientNames: showCalendarClientNames,
     isCurrent: current,
     isBusy: () =>
@@ -1466,6 +1498,7 @@ function renderCalendar() {
     el.onclick = (event) => {
       event.stopPropagation();
       if (!current() || calendarReschedule?.shouldSuppressClick(event)) return;
+      if (appointmentPreview?.handleTagClick(el, event)) return;
       appointmentDetails(a);
     };
     el.onkeydown = (event) => {
@@ -1523,10 +1556,8 @@ function eventHTML(a, r, layout = null) {
       showClientNames,
     ),
     markers = [
-      hasTags ? appointmentTagIndicator() : "",
-      a.requestedTherapistId
-        ? '<span class="request-heart" title="Requested therapist" aria-hidden="true">♥</span>'
-        : "",
+      hasTags ? appointmentTagIndicator({ trigger: true }) : "",
+      a.requestedTherapistId ? requestedTherapistHeart() : "",
       canSeeClient ? '<span class="drag-grip" aria-hidden="true">⠿</span>' : "",
     ].join(""),
     resource =
@@ -2173,18 +2204,274 @@ function calendarBlockDialog(existing = null, defaults = {}) {
     "Save calendar entry",
   );
 }
+function importedAppointmentOptions(items, id, currentLabel, emptyLabel) {
+  const available = items.map((item) =>
+    item.active === false ? { ...item, name: `${item.name} (archived)` } : item,
+  );
+  if (id && !available.some((item) => item.id === id))
+    available.unshift({ id, name: currentLabel });
+  return opts(available, id, esc(emptyLabel));
+}
+
+async function importedAppointmentDialog(a) {
+  if (
+    !operator() ||
+    state.preview ||
+    a.readOnly === true ||
+    !a.id.startsWith("history:")
+  )
+    return;
+  const endpoint = `/history/appointments/${encodeURIComponent(a.id.slice("history:".length))}`;
+  showDrawer(
+    "Edit imported appointment",
+    prettyDate(a.date),
+    '<p class="hint" role="status">Loading imported appointment…</p>',
+  );
+  $("drawer-footer").innerHTML =
+    '<button class="btn" id="form-cancel" type="button">Cancel</button>';
+  $("form-cancel").onclick = closeDrawer;
+  const pageVersion = state.version,
+    session = sessionEpoch,
+    editScope = () =>
+      state.version === pageVersion &&
+      sessionEpoch === session &&
+      state.page === "calendar" &&
+      operator() &&
+      !state.preview;
+  const openingEpoch = drawerEpoch;
+  let version, values;
+  try {
+    ({ version, values } = await api(endpoint));
+  } catch (error) {
+    if (!editScope() || openingEpoch !== drawerEpoch || !$("drawer").open)
+      return;
+    $("drawer-content").innerHTML =
+      `${errorBox(error.message)}<button class="btn" id="imported-appointment-retry" type="button">Try again</button>`;
+    $("imported-appointment-retry").onclick = () =>
+      void importedAppointmentDialog(a);
+    return;
+  }
+  if (!editScope() || openingEpoch !== drawerEpoch || !$("drawer").open) return;
+
+  const currentClient = values.clientId
+    ? [{ id: values.clientId, name: values.clientName }]
+    : [];
+  const sourceValue = "history:source";
+  const keepSource = (name, items) => [
+    { id: sourceValue, name: `Keep source: ${name}` },
+    ...items,
+  ];
+  const clientValue =
+    !values.clientId && values.clientName && values.clientName !== "Walk-in"
+      ? sourceValue
+      : values.clientId;
+  const roomValue =
+    !values.roomId && values.roomName ? sourceValue : values.roomId;
+  const clientOptions = (items, id) =>
+    opts(
+      clientValue === sourceValue
+        ? keepSource(values.clientName, items)
+        : items,
+      id,
+      "Walk-in · no linked client",
+    );
+  const rooms =
+    roomValue === sourceValue
+      ? keepSource(values.roomName, state.catalogue.rooms)
+      : state.catalogue.rooms;
+  const treatments = state.catalogue.services.map((item) => ({
+    ...item,
+    name: `${item.name} · ${item.duration} min`,
+  }));
+  const sourceOption = (name, empty) => (name ? `Keep source: ${name}` : empty);
+  const statuses = ["booked", "confirmed", "done", "cancelled", "no_show"].map(
+    (id) => ({ id, name: statusName(id) }),
+  );
+  statuses.unshift({
+    id: "unknown",
+    name:
+      values.status === "unknown" && values.statusLabel
+        ? values.statusLabel
+        : "Unknown",
+  });
+  showDrawer(
+    "Edit imported appointment",
+    prettyDate(values.date),
+    `<form id="imported-appointment-form" class="booking-form">
+      <p class="hint">Correct this imported record. Its original Fresha values stay on file.</p>
+      <section class="booking-form-section" aria-labelledby="imported-client-heading">
+        <h3 id="imported-client-heading" class="booking-section-heading">Client</h3>
+        <div class="fields booking-section-fields">
+          <label><span>Find a client</span><input id="imported-appointment-client-search" type="search" placeholder="Search name, phone, email or Instagram" autocomplete="off"></label>
+          <label><span>Selected client</span><select name="clientId">${clientOptions(currentClient, clientValue)}</select></label>
+        </div>
+        <p id="imported-appointment-client-error" class="error" role="alert" hidden></p>
+      </section>
+      <section class="booking-form-section" aria-labelledby="imported-treatment-heading">
+        <h3 id="imported-treatment-heading" class="booking-section-heading">Treatment &amp; time</h3>
+        <div class="fields booking-section-fields">
+          <label class="wide"><span>Treatment</span><select name="serviceId">${importedAppointmentOptions(treatments, values.serviceId, values.serviceName, values.serviceId ? "Use source treatment" : sourceOption(values.serviceName, "Treatment not recorded"))}</select></label>
+          ${input("date", "Date", values.date, "date", "required")}
+          ${input("start", "Start time", clock(values.start), "time", 'step="60" required')}
+          ${input("duration", "Duration (minutes)", values.duration, "number", 'min="1" max="1440" step="1" required')}
+          <label><span>Status</span><select name="status">${opts(statuses, values.status)}</select></label>
+        </div>
+      </section>
+      <section class="booking-form-section" aria-labelledby="imported-resources-heading">
+        <h3 id="imported-resources-heading" class="booking-section-heading">Therapist &amp; room</h3>
+        <div class="fields booking-section-fields">
+          <label class="wide"><span>Therapist</span><select name="therapistId">${importedAppointmentOptions(state.catalogue.therapists, values.therapistId, values.therapistName, values.therapistId ? "Use source therapist" : sourceOption(values.therapistName, "Therapist not recorded"))}</select></label>
+          <label><span>Room</span><select name="roomId">${importedAppointmentOptions(rooms, roomValue, values.roomName, "No assigned room")}</select></label>
+          <label><span>Table · optional</span><select name="bed"></select></label>
+        </div>
+      </section>
+      <section class="booking-form-section" aria-labelledby="imported-notes-heading">
+        <h3 id="imported-notes-heading" class="booking-section-heading">Requests &amp; notes</h3>
+        <div class="fields booking-section-fields">
+          <label><span>Requested therapist</span><select name="requestState">${opts(
+            [
+              { id: "unknown", name: "Not recorded" },
+              { id: "yes", name: "Requested" },
+              { id: "no", name: "No specific request" },
+            ],
+            values.requestState,
+          )}</select></label>
+          <label class="wide"><span>Appointment note</span><textarea name="note" rows="3" maxlength="2000">${esc(values.note)}</textarea></label>
+        </div>
+      </section>
+      ${errorBox()}
+    </form>`,
+  );
+  const form = $("imported-appointment-form"),
+    formEpoch = drawerEpoch,
+    formCurrent = () =>
+      editScope() &&
+      form.isConnected &&
+      $("drawer").open &&
+      drawerEpoch === formEpoch;
+  const { roomId, bed, clientId } = form.elements;
+  const baseline = {
+    ...values,
+    clientId: clientValue,
+    roomId: roomValue,
+    note: form.elements.note.value,
+  };
+  function updateTables() {
+    const selected = roomId.value === values.roomId ? values.bed : null;
+    const tables = Array.from(
+      { length: room(roomId.value)?.capacity ?? 0 },
+      (_, number) => ({ id: number, name: `Table ${number + 1}` }),
+    );
+    if (selected !== null && !tables.some((table) => table.id === selected))
+      tables.push({ id: selected, name: `Table ${selected + 1}` });
+    bed.innerHTML = opts(tables, selected, "No table assigned");
+    bed.disabled = !roomId.value || roomId.value === sourceValue;
+  }
+  roomId.onchange = updateTables;
+  updateTables();
+
+  const search = $("imported-appointment-client-search");
+  const clientError = $("imported-appointment-client-error");
+  let searchSequence = 0;
+  async function searchClients() {
+    const sequence = ++searchSequence;
+    clientError.hidden = true;
+    try {
+      const { clients } = await api(
+        `/clients?q=${encodeURIComponent(search.value)}`,
+      );
+      if (!formCurrent() || sequence !== searchSequence) return;
+      const selected = clientId.value;
+      const current =
+        selected && selected !== sourceValue
+          ? [{ id: selected, name: clientId.selectedOptions[0].textContent }]
+          : [];
+      const choices = clients.some((client) => client.id === selected)
+        ? clients
+        : [...current, ...clients];
+      clientId.innerHTML = clientOptions(choices, selected);
+    } catch (error) {
+      if (!formCurrent() || sequence !== searchSequence) return;
+      clientError.textContent = error.message;
+      clientError.hidden = false;
+    }
+  }
+  search.oninput = searchClients;
+  void searchClients();
+
+  bindForm(
+    "imported-appointment-form",
+    async (data, current) => {
+      if (!current() || !formCurrent()) return;
+      const selected = {
+        date: data.get("date"),
+        start: minutes(data.get("start")),
+        duration: Number(data.get("duration")),
+        status: data.get("status"),
+        clientId: data.get("clientId") || null,
+        serviceId: data.get("serviceId") || null,
+        therapistId: data.get("therapistId") || null,
+        roomId: data.get("roomId") || null,
+        bed: data.get("bed") ? Number(data.get("bed")) : null,
+        requestState: data.get("requestState"),
+        note: data.get("note"),
+      };
+      if (selected.start + selected.duration > 1440)
+        throw new Error(
+          "Choose a start time and duration that end on the same day.",
+        );
+      const changes = Object.fromEntries(
+        Object.entries(selected).filter(
+          ([key, value]) => value !== baseline[key],
+        ),
+      );
+      if (!Object.keys(changes).length) {
+        closeDrawer();
+        toast("No changes to save.");
+        return;
+      }
+      const result = await api(endpoint, {
+        method: "PATCH",
+        body: { version, changes },
+      });
+      if (!current() || !formCurrent()) return;
+      closeDrawer();
+      try {
+        if (state.date === result.date)
+          await loadCalendar({ preserveEventFocus: true });
+        else {
+          await changeCalendarDate(result.date);
+          if (editScope() && state.date === result.date && !$("drawer").open)
+            $("calendar-date").focus({ preventScroll: true });
+        }
+        if (editScope()) toast("Imported appointment saved.");
+      } catch {
+        if (editScope())
+          toast("Imported appointment saved. Refresh the calendar to see it.");
+      }
+    },
+    "Save imported appointment",
+  );
+}
+
 function appointmentDetails(a) {
   if (!a) return;
+  const imported = isImportedAppointment(a);
   showDrawer(
-    isImportedAppointment(a) ? "Imported appointment" : "Appointment",
+    imported ? "Imported appointment" : "Appointment",
     prettyDate(a.date),
-    appointmentDetailsHTML(a, {
-      role: state.user.role,
-      catalogue: state.catalogue,
-      variant: "summary",
-    }),
+    imported
+      ? calendarHistoryDetailsHTML(a, {
+          role: state.user.role,
+          canEdit: operator() && !state.preview && a.readOnly !== true,
+        })
+      : appointmentDetailsHTML(a, {
+          role: state.user.role,
+          catalogue: state.catalogue,
+          variant: "summary",
+        }),
   );
-  if (operator() && !isImportedAppointment(a)) {
+  if (operator() && !imported) {
     const client = $("drawer-content").querySelector(
         ".appointment-summary-client",
       ),
@@ -2232,6 +2519,9 @@ function appointmentDetails(a) {
   if ($("appointment-summary-edit"))
     $("appointment-summary-edit").onclick = () =>
       appointmentDialog(a).catch(showAppError);
+  if ($("appointment-summary-edit-imported"))
+    $("appointment-summary-edit-imported").onclick = () =>
+      importedAppointmentDialog(a).catch(showAppError);
   if ($("appointment-summary-client"))
     $("appointment-summary-client").onclick = () =>
       clientProfile(a.clientId, () => appointmentDetails(a));
@@ -2249,10 +2539,8 @@ async function renderClients() {
   if (owner()) {
     $("client-add").insertAdjacentHTML(
       "beforebegin",
-      '<button class="btn" id="client-import">Import clients</button><button class="btn" id="history-preview-open">Import history</button><button class="btn" id="client-export">Export CSV</button>',
+      '<button class="btn" id="client-export">Export CSV</button>',
     );
-    $("client-import").onclick = () => setPage("client-transfer");
-    $("history-preview-open").onclick = () => setPage("history-preview");
     $("client-export").onclick = () => {
       showDrawer(
         "Export clients",

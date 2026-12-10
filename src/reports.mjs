@@ -27,7 +27,7 @@ export const belgradeToday = (now = new Date()) =>
   }).format(now);
 const monthStart = (date) => date.slice(0, 7) + "-01";
 
-export function reportOptions(params, today = belgradeToday()) {
+export function reportOptions(params, today = belgradeToday(), maxDays = 366) {
   const preset = params.get("preset") || "last_month";
   let from, to, previousFrom, previousTo;
   if (preset === "last7" || preset === "last30") {
@@ -42,8 +42,8 @@ export function reportOptions(params, today = belgradeToday()) {
     from = isoDate(params.get("from"));
     to = isoDate(params.get("to"));
   } else fail(400, "Choose a report period.");
-  if (from > to || days(from, to) > 366)
-    fail(400, "Choose a period of 1–366 days.");
+  if (from > to || days(from, to) > maxDays)
+    fail(400, `Choose a period of 1–${maxDays} days.`);
   previousTo ||= shiftDate(from, -1);
   previousFrom ||= shiftDate(from, -days(from, to));
   const group = params.get("group") || "therapist";
@@ -135,7 +135,11 @@ function historicalDetail(row) {
     sourceCreatedAt: row.source_created_at || null,
     sourceCancelledAt: row.source_cancelled_at || null,
     status: row.status,
+    statusLabel: Object.hasOwn(row, "status_label")
+      ? row.status_label
+      : row.source_status,
     sourceStatus: row.source_status,
+    sourceCompletionState: row.source_completion_state ?? row.completion_state,
     completionState: row.completion_state,
     countsAsVisit: row.counts_as_visit,
     nativeOverlap: !!row.native_overlap,
@@ -588,7 +592,7 @@ export function reportCSV(report, view = "summary", bonuses = true) {
       yesNo(r.requestFulfilled),
       r.rowSource === "history" ? "Imported history" : "Rei booking",
       r.sourceStatus,
-      r.completionState,
+      r.sourceCompletionState ?? r.completionState,
       yesNo(r.included ?? r.status === "done"),
       sourceAmount(r.sourceNetSalesMinor, r.minorUnitDigits),
       r.currency,

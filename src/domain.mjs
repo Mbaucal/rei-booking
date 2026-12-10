@@ -35,23 +35,42 @@ export function phoneKey(value) {
   else if (digits.startsWith("0")) digits = "381" + digits.slice(1);
   return digits || null;
 }
+export function clientPhone(value) {
+  return text(value ?? "", 250, "phone", true);
+}
+export function clientPhoneKey(value, { partial = false } = {}) {
+  const phone = value
+    .normalize("NFKC")
+    .replace(/\p{Cf}/gu, "")
+    .replace(/[\p{Pd}\u2212]/gu, "-")
+    .trim()
+    .replace(/^\(\s*(?=\+)/, "");
+  if (!/^\+?[\d\s().-]+$/.test(phone)) return null;
+  const digits = phone.replace(/\D/g, ""),
+    hasPlus = phone.startsWith("+"),
+    numberDigits =
+      !hasPlus && digits.startsWith("00") ? digits.slice(2) : digits,
+    key = hasPlus ? numberDigits : phoneKey(phone);
+  if (!key) return null;
+  // Only use unambiguous digit strings for duplicate detection. Short inputs
+  // can still narrow a search, and other contact text is stored as entered.
+  if (
+    !partial &&
+    (numberDigits.length < 7 || key.length > 15 || key.startsWith("0"))
+  )
+    return null;
+  return key;
+}
 export const defaultWeek = () =>
   Array.from({ length: 7 }, () => ({ enabled: true, start: 600, end: 1320 }));
 export function clientInput(input) {
   const name = text(input.name, 100, "client name"),
-    phone = text(input.phone || "", 30, "phone", true),
+    phone = clientPhone(input.phone),
     mail = email(input.email);
-  if (
-    phone &&
-    (!/^[+\d\s().-]+$/.test(phone) ||
-      phone.replace(/\D/g, "").length < 7 ||
-      phone.replace(/\D/g, "").length > 15)
-  )
-    fail(400, "Enter a valid phone number.");
   return {
     name,
     phone,
-    phone_key: phoneKey(phone),
+    phone_key: clientPhoneKey(phone),
     email: mail,
     email_key: mail || null,
     note: text(input.note || "", 2000, "note", true),

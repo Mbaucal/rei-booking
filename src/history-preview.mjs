@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { digest, fail, readJSON, requireRole } from "./security.mjs";
-import { email, phoneKey } from "./domain.mjs";
+import { clientPhoneKey, email, phoneKey } from "./domain.mjs";
 import { ensureClientContacts, instagramHandle } from "./client-contacts.mjs";
 import { ensureClientTransferSchema } from "./client-transfer-schema.mjs";
 import { ensureHistoryPreviewSchema } from "./history-preview-schema.mjs";
@@ -50,8 +50,35 @@ const clientProjection = (c) =>
         version: c.version,
       }
     : null;
-const clientSelect = `SELECT c.id,c.name,c.phone,c.email,c.version,COALESCE(i.instagram,'') AS instagram FROM clients c LEFT JOIN client_instagram i ON i.client_id=c.id`;
+const clientSelect = `SELECT c.id,c.name,c.phone,c.phone_key,c.email,c.version,COALESCE(i.instagram,'') AS instagram FROM clients c LEFT JOIN client_instagram i ON i.client_id=c.id`;
 const clock = `(SELECT revision FROM client_transfer_state WHERE id=1)`;
+
+function freshaSourceDetailColumns(headers) {
+  const columns = new Map();
+  headers.forEach((header, index) => {
+    const name = header.trim();
+    columns.set(name, columns.has(name) ? -1 : index);
+  });
+  const uniqueColumn = (name) => (columns.get(name) ?? -1) >= 0;
+  const signature = [
+    "Appt. ref.",
+    "Scheduled date",
+    "Duration (mins)",
+    "Appt. slot",
+  ];
+  if (!signature.every(uniqueColumn)) return [];
+  return [
+    "Category",
+    "Created by",
+    "Cancelled by",
+    "Location",
+    "Cancellation reason",
+    "Fees charged",
+    "Prepayments",
+  ]
+    .filter(uniqueColumn)
+    .map((name) => [name, columns.get(name)]);
+}
 
 function contact(field, value) {
   try {
@@ -136,6 +163,11 @@ function configInput(body) {
   } catch (e) {
     fail(400, e.message);
   }
+  if (
+    body.preserveSourceDetails === true &&
+    freshaSourceDetailColumns(config.headers).length
+  )
+    config.preserveSourceDetails = true;
   return config;
 }
 async function start(db, user, body) {
@@ -253,10 +285,23 @@ async function upload(db, user, r, body) {
     rows: records,
     referenceMode: config.referenceMode,
   });
+  const detailColumns = config.preserveSourceDetails
+    ? freshaSourceDetailColumns(config.headers)
+    : [];
   const packed = JSON.stringify(
-    planned.rows.map((e) => ({
+    planned.rows.map((e, index) => ({
       row: e.record.row,
-      record: e.record,
+      record: detailColumns.length
+        ? {
+            ...e.record,
+            sourceDetails: Object.fromEntries(
+              detailColumns.map(([label, column]) => [
+                label,
+                body.rows[index][column],
+              ]),
+            ),
+          }
+        : e.record,
       key: e.sourceKey,
       hash: e.payloadDigest,
       invalid: e.disposition === "invalid" ? 1 : 0,
@@ -390,7 +435,7 @@ async function finalize(db, user, r) {
     clients.map((c) => ({
       id: c.id,
       name: fold(c.name),
-      phone: contact("phone", c.phone),
+      phone: c.phone_key,
       email: contact("email", c.email),
       instagram: contact("instagram", c.instagram),
     })),
@@ -688,7 +733,7 @@ async function searchClients(db, r, url) {
       `${clientSelect} WHERE c.id IN(SELECT client_id FROM history_preview_clients WHERE preview_id=? AND (name_key LIKE ? ESCAPE '\\' OR phone_key LIKE ? ESCAPE '\\' OR email_key LIKE ? ESCAPE '\\' OR instagram_key LIKE ? ESCAPE '\\')) ORDER BY c.name,c.id LIMIT 51 OFFSET ?`,
       r.id,
       like,
-      `%${contact("phone", q) ?? escaped}%`,
+      `%${clientPhoneKey(q, { partial: true }) ?? escaped}%`,
       like,
       like,
       index * 50,

@@ -38,6 +38,38 @@ const freshaHeaders = {
   status: "Status",
   netSales: "Net sales",
 };
+const freshaDetailLabels = [
+  "Category",
+  "Created by",
+  "Cancelled by",
+  "Location",
+  "Cancellation reason",
+  "Fees charged",
+  "Prepayments",
+];
+
+export function freshaSourceDetailColumns(headers) {
+  const columns = new Map();
+  headers.forEach((header, index) => {
+    const name = header.trim();
+    columns.set(name, columns.has(name) ? -1 : index);
+  });
+  const uniqueColumn = (name) => (columns.get(name) ?? -1) >= 0;
+  const signature = ["appointmentRef", "scheduledDate", "duration", "slot"];
+  if (!signature.every((key) => uniqueColumn(freshaHeaders[key]))) return [];
+  return freshaDetailLabels
+    .filter(uniqueColumn)
+    .map((name) => [name, columns.get(name)]);
+}
+
+export const originalHistoryValue = (value) =>
+  value == null ? "Not supplied" : value === "" ? "(empty)" : value;
+
+export function freshaSourceDetailFacts(details) {
+  return freshaDetailLabels
+    .filter((name) => typeof details?.[name] === "string")
+    .map((name) => [name, originalHistoryValue(details[name])]);
+}
 const encoder = new TextEncoder();
 const fail = (message) => {
   throw new Error(message);
@@ -187,21 +219,23 @@ export async function historyFileDigest(bytes) {
 }
 
 export function historyChunk(
-  parsed,
+  { headers, rows: parsedRows, preserveSourceDetails = false },
   mapping,
   offset,
   maxRows = 100,
   maxBytes = 700000,
 ) {
   const used = new Set(Object.values(mapping));
+  if (preserveSourceDetails)
+    for (const [, index] of freshaSourceDetailColumns(headers)) used.add(index);
   const rows = [];
   let bytes = 2;
   for (
     let index = offset;
-    index < Math.min(offset + maxRows, parsed.rows.length);
+    index < Math.min(offset + maxRows, parsedRows.length);
     index++
   ) {
-    const row = parsed.rows[index].map((value, column) =>
+    const row = parsedRows[index].map((value, column) =>
       used.has(column) ? value : "",
     );
     const size = encoder.encode(JSON.stringify(row)).byteLength + 1;

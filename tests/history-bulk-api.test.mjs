@@ -5,6 +5,10 @@ import { mkdtemp, rm, readFile, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve, join } from "node:path";
 import { Miniflare, Log, LogLevel, convertV4MiniflareOptions } from "miniflare";
+import {
+  freshaHistoryPreset,
+  historyChunk,
+} from "../public/history-preview-helpers.js";
 import { token, digest } from "../src/security.mjs";
 import { defaultWeek } from "../src/domain.mjs";
 import { HISTORY_BULK_SCHEMA } from "../src/history-bulk-schema.mjs";
@@ -489,6 +493,430 @@ test("Whole-report history jobs: complete review, durable progress and exactly-o
     },
   );
   await t.test(
+    "Fresha source details preserve exact evidence and supplement existing records without duplication",
+    async () => {
+      const sourceHeaders = [
+        "Appt. ref.",
+        "Client",
+        "Team member",
+        "Resource",
+        "Status",
+        "Created date",
+        "Scheduled date",
+        "Cancelled date",
+        "Category",
+        "Service",
+        "Duration (mins)",
+        "Appt. slot",
+        "Created by",
+        "Cancelled by",
+        "Location",
+        "Net sales",
+        "Cancellation reason",
+        "Fees charged",
+        "Prepayments",
+      ];
+      const sourceDetails = {
+        Category: "Fictional massage category",
+        "Created by": "Fictional booking operator",
+        "Cancelled by": "  Fictional cancellation operator  ",
+        Location: "Fictional salon",
+        "Cancellation reason": "Fictional café cancellation",
+        "Fees charged": "0.00",
+        Prepayments: "",
+      };
+      const record = (reference, status, changes = {}) => ({
+        "Appt. ref.": reference,
+        Client: "Synthetic One",
+        "Team member": "Synthetic team",
+        Resource: "No resource",
+        Status: status,
+        "Created date": "21 Nov 2026, 9:00am",
+        "Scheduled date": "1 Dec 2026, 10:00am",
+        "Cancelled date": status === "Cancelled" ? "30 Nov 2026, 9:00am" : "",
+        Service: "Fictional treatment",
+        "Duration (mins)": "1h 0min",
+        "Appt. slot": "10:00:00-11:00:00",
+        "Net sales": "0",
+        ...sourceDetails,
+        ...changes,
+      });
+      const cancelled = record("fresha-detail-cancelled", "Cancelled");
+      const noShow = record("fresha-detail-no-show", "No Show", {
+        "Cancelled by": "",
+        "Cancellation reason": "Fictional no-show reason",
+      });
+      const block = record("fresha-detail-block", "New", {
+        Service: "Block",
+        "Cancelled by": "",
+        "Cancellation reason": "",
+      });
+      const prepare = (records, preserveSourceDetails = true) => {
+        const preset = freshaHistoryPreset(sourceHeaders);
+        const data = {
+          headers: sourceHeaders,
+          preserveSourceDetails,
+          rows: records.map((entry) => sourceHeaders.map((key) => entry[key])),
+        };
+        return {
+          config: {
+            headers: sourceHeaders,
+            ...preset,
+            ...(preserveSourceDetails ? { preserveSourceDetails: true } : {}),
+          },
+          rows: historyChunk(data, preset.mapping, 0),
+        };
+      };
+      const legacy = prepare([cancelled], false);
+      const legacyJob = await readyJob(
+        await preview(legacy.rows, legacy.config),
+      );
+      assert.equal((await finish(await accept(legacyJob))).created, 1);
+      const archived = (reference) =>
+        sql(
+          "SELECT id,evidence_hash,record_json FROM history_archive WHERE json_extract(record_json,'$.sourceAppointmentRef')=?",
+          reference,
+        ).first();
+      const original = await archived(cancelled["Appt. ref."]);
+      const before = await count("history_archive");
+      const nativeBefore = await count("appointments");
+      const findOwnerRecord = async (entry) =>
+        (await expect("/clients/c1/history", "GET")).rows.find(
+          (item) => item.provenance.appointmentRef === entry["Appt. ref."],
+        );
+      assert.equal(
+        Object.hasOwn(await findOwnerRecord(cancelled), "sourceDetails"),
+        false,
+      );
+
+      const complete = prepare([cancelled, noShow, block]);
+      complete.config.fileDigest = digest("fictional source details report");
+      for (const [key, value] of Object.entries(sourceDetails))
+        assert.equal(complete.rows[0][sourceHeaders.indexOf(key)], value);
+      const review = await readyJob(
+        await preview(complete.rows, complete.config),
+      );
+      assert.equal(review.canConfirm, true);
+      assert.equal(review.counts.importable, 2);
+      assert.equal(review.counts.duplicates, 1);
+      assert.equal(review.counts.blocked, 0);
+      assert.equal(await count("history_archive"), before);
+      assert.equal(
+        Object.hasOwn(await findOwnerRecord(cancelled), "sourceDetails"),
+        false,
+      );
+      const confirmId = randomUUID();
+      const applied = await finish(
+        await accept(review, { requestId: confirmId }),
+      );
+      assert.equal(applied.created, 2);
+      assert.equal(applied.duplicates, 1);
+      assert.equal(
+        (await accept(review, { requestId: confirmId })).phase,
+        "completed",
+      );
+      assert.equal(await count("history_archive"), before + 2);
+      assert.deepEqual(await archived(cancelled["Appt. ref."]), original);
+
+      const history = await expect("/clients/c1/history", "GET");
+      const affected = history.rows.filter((item) =>
+        item.provenance.appointmentRef.startsWith("fresha-detail-"),
+      );
+      assert.deepEqual(affected.map((item) => item.sourceStatus).sort(), [
+        "Cancelled",
+        "New",
+        "No Show",
+      ]);
+      const getSource = (entry) =>
+        affected.find(
+          (item) => item.provenance.appointmentRef === entry["Appt. ref."],
+        );
+      for (const entry of [cancelled, noShow, block]) {
+        const item = getSource(entry);
+        assert.deepEqual(
+          item.sourceDetails,
+          Object.fromEntries(
+            Object.keys(sourceDetails).map((key) => [key, entry[key]]),
+          ),
+        );
+        assert.equal(item.record.raw.cancelledAt, entry["Cancelled date"]);
+      }
+      assert.equal(getSource(cancelled).countsAsVisit, false);
+      assert.equal(getSource(noShow).countsAsVisit, false);
+      assert.equal(getSource(block).serviceName, "Block");
+      const reception = await expect(
+        "/clients/c1/history",
+        "GET",
+        undefined,
+        200,
+        "reception",
+      );
+      for (const item of reception.rows) {
+        assert.equal(Object.hasOwn(item, "sourceDetails"), false);
+        assert.equal(Object.hasOwn(item, "record"), false);
+      }
+      await expect("/clients/c1/history", "GET", undefined, 403, "therapist");
+      await expect(
+        `/history/jobs/${review.id}`,
+        "GET",
+        undefined,
+        403,
+        "reception",
+      );
+
+      const retry = await readyJob(
+        await preview(complete.rows, complete.config),
+      );
+      assert.equal(retry.counts.duplicates, 3);
+      const supplementCount = await count("history_archive_source_details");
+      assert.equal((await finish(await accept(retry))).created, 0);
+      assert.equal(
+        await count("history_archive_source_details"),
+        supplementCount,
+      );
+      const changed = prepare([{ ...noShow, Status: "Confirmed" }]);
+      const conflict = await readyJob(
+        await preview(changed.rows, changed.config),
+      );
+      assert.equal(conflict.canConfirm, false);
+      assert.equal(conflict.counts.conflicts, 1);
+      const conflictDetails = await expect(
+        `/history/jobs/${conflict.id}`,
+        "GET",
+      );
+      assert.ok(
+        conflictDetails.rows[0].issues.some(
+          (issue) => issue.code === "archive_conflict",
+        ),
+      );
+      await cancelJob(conflict);
+      assert.equal(await count("history_archive"), before + 2);
+      assert.equal(await count("appointments"), nativeBefore);
+    },
+  );
+  await t.test(
+    "an explicitly authorized Fresha refresh preserves archive identity and imports only new references",
+    async () => {
+      const sourceHeaders = [
+        "Appt. ref.",
+        "Client",
+        "Team member",
+        "Resource",
+        "Status",
+        "Created date",
+        "Scheduled date",
+        "Cancelled date",
+        "Service",
+        "Duration (mins)",
+        "Appt. slot",
+        "Net sales",
+        "Cancellation reason",
+      ];
+      const { mapping: sourceMapping, format: sourceFormat } =
+        freshaHistoryPreset(sourceHeaders);
+      const config = {
+        headers: sourceHeaders,
+        mapping: sourceMapping,
+        format: {
+          ...sourceFormat,
+          completionMap: {
+            New: "unknown",
+            Confirmed: "unknown",
+            "No Show": "not_completed",
+            Cancelled: "not_completed",
+          },
+        },
+        preserveSourceDetails: true,
+      };
+      const sourceRow = (ref, status, reason = "") => [
+        ref,
+        "Synthetic One",
+        "Synthetic team",
+        "No resource",
+        status,
+        "20 Nov 2026, 9:00am",
+        "21 Nov 2026, 10:00am",
+        status === "Cancelled" ? "20 Nov 2026, 11:00am" : "",
+        "Fictional massage",
+        "1h 0min",
+        "10:00:00-11:00:00",
+        "0",
+        reason,
+      ];
+      const refs = {
+        noShow: "final-fresha-no-show",
+        cancelled: "final-fresha-cancelled",
+        unchanged: "final-fresha-unchanged",
+        added: "final-fresha-added",
+      };
+      const oldRows = [
+        sourceRow(refs.noShow, "New"),
+        sourceRow(refs.cancelled, "Confirmed"),
+        sourceRow(refs.unchanged, "Confirmed"),
+      ];
+      const unlinked = { allowUnlinkedClients: true };
+      const acknowledge = { acknowledgeUnlinkedClients: true };
+      const seed = await readyJob(
+        await preview(oldRows, config, false),
+        unlinked,
+      );
+      assert.equal((await finish(await accept(seed, acknowledge))).created, 3);
+      const archived = (ref) =>
+        sql(
+          "SELECT * FROM history_archive WHERE source='fresha' AND ref_hash=? AND line_key=''",
+          digest(ref),
+        ).first();
+      const original = await Promise.all(oldRows.map(([ref]) => archived(ref)));
+      const oldLink = {
+        archiveId: original[1].id,
+        clientId: "c1",
+        createdAt: new Date().toISOString(),
+      };
+      await sql(
+        "INSERT INTO history_archive_client_links(archive_id,client_id,created_by,created_at) VALUES(?,?,'owner',?)",
+        oldLink.archiveId,
+        oldLink.clientId,
+        oldLink.createdAt,
+      ).run();
+      await sql(
+        `INSERT INTO appointments(id,client_id,therapist_id,service_id,service_name,date,start_minute,duration,room_id,bed,status,gross_cents,net_cents,created_at,updated_at,updated_by,mutation_id)
+         VALUES('fresha-native-fixture','c1','therapist','service','Current treatment','2026-11-23',600,60,'r1',0,'done',500000,500000,?,?,'owner','fixture-mutation')`,
+        ts,
+        ts,
+      ).run();
+      const native = () =>
+        sql(
+          "SELECT * FROM appointments WHERE id='fresha-native-fixture'",
+        ).first();
+      const nativeBefore = await native();
+      const archiveBefore = await count("history_archive");
+      const latestRows = [
+        sourceRow(refs.noShow, "No Show", "Fictional missed appointment"),
+        sourceRow(refs.cancelled, "Cancelled", "Fictional client cancellation"),
+        oldRows[2],
+        sourceRow(refs.added, "New"),
+      ];
+      const latestConfig = {
+        ...config,
+        fileDigest: digest("fictional final Fresha export"),
+      };
+      const latest = await preview(latestRows, latestConfig, false);
+      const strict = await readyJob(latest, unlinked);
+      assert.equal(strict.refreshExisting, false);
+      assert.equal(strict.canConfirm, false);
+      assert.equal(strict.counts.conflicts, 2);
+      assert.equal(strict.counts.duplicates, 1);
+      await cancelJob(strict);
+
+      const refresh = { ...unlinked, refreshExisting: true };
+      const reviewed = await readyJob(latest, refresh);
+      const competing = await readyJob(latest, refresh);
+      assert.equal(reviewed.refreshExisting, true);
+      assert.equal(reviewed.updated, 0);
+      assert.equal(reviewed.canConfirm, true);
+      assert.equal(reviewed.counts.updated, 2);
+      assert.equal(reviewed.counts.importable, 1);
+      assert.equal(reviewed.counts.duplicates, 1);
+      assert.equal(reviewed.counts.blocked, 0);
+      assert.equal(await count("history_archive"), archiveBefore);
+      assert.equal(await count("history_archive_revisions"), 0);
+      const confirmId = randomUUID();
+      const confirmed = await accept(reviewed, {
+        ...acknowledge,
+        requestId: confirmId,
+      });
+      const competingConfirmed = await accept(competing, acknowledge);
+      const completed = await finish(confirmed);
+      assert.equal(completed.created, 1);
+      assert.equal(completed.updated, 2);
+      assert.equal(completed.duplicates, 1);
+      assert.equal(completed.processed, 4);
+      assert.equal(
+        (await accept(reviewed, { ...acknowledge, requestId: confirmId }))
+          .updated,
+        2,
+      );
+      const paused = await advance(competingConfirmed);
+      assert.equal(paused.phase, "paused");
+      assert.equal(paused.updated, 0);
+      assert.equal(await count("history_archive"), archiveBefore + 1);
+      assert.deepEqual(
+        await Promise.all(oldRows.map(([ref]) => archived(ref))),
+        original,
+      );
+      assert.deepEqual(await native(), nativeBefore);
+
+      const savedJob = await expect(`/history/jobs/${completed.id}`, "GET");
+      assert.deepEqual(
+        savedJob.rows.map(({ result }) => result.disposition),
+        ["updated", "updated", "duplicate", "imported"],
+      );
+      const profile = await expect("/clients/c1/history", "GET");
+      const linked = profile.rows.find((item) => item.id === oldLink.archiveId);
+      assert.equal(linked.sourceStatus, "Cancelled");
+      assert.equal(linked.countsAsVisit, false);
+      assert.equal(
+        linked.sourceDetails["Cancellation reason"],
+        "Fictional client cancellation",
+      );
+      const effective = await sql(
+        "SELECT id,client_id,source_status FROM history_archive_effective WHERE id IN (?,?) ORDER BY source_status",
+        original[0].id,
+        original[1].id,
+      ).all();
+      assert.deepEqual(effective.results, [
+        { id: original[1].id, client_id: "c1", source_status: "Cancelled" },
+        { id: original[0].id, client_id: null, source_status: "No Show" },
+      ]);
+      const revisions = await sql(
+        "SELECT archive_id,prior_evidence_hash FROM history_archive_revisions WHERE archive_id IN (?,?) ORDER BY source_status",
+        original[0].id,
+        original[1].id,
+      ).all();
+      assert.deepEqual(
+        revisions.results,
+        [original[1], original[0]].map((item) => ({
+          archive_id: item.id,
+          prior_evidence_hash: item.evidence_hash,
+        })),
+      );
+      assert.equal(await count("history_archive_revisions"), 2);
+      const repeated = await readyJob(
+        await preview(latestRows, latestConfig, false),
+        refresh,
+      );
+      assert.equal(repeated.counts.duplicates, 4);
+      assert.equal(repeated.counts.updated, 0);
+      assert.equal(repeated.counts.importable, 0);
+      const replay = await finish(await accept(repeated));
+      assert.equal(replay.duplicates, 4);
+      assert.equal(replay.updated, 0);
+      assert.equal(await count("history_archive_revisions"), 2);
+      for (const guardedPreview of [
+        await preview(
+          latestRows,
+          { ...latestConfig, source: "other-salon", keep: true },
+          false,
+        ),
+        await preview([row("fake-fresha-format")], { keep: true }, false),
+      ])
+        await expect(
+          "/history/jobs",
+          "POST",
+          {
+            previewId: guardedPreview.id,
+            version: guardedPreview.version,
+            requestId: randomUUID(),
+            ...refresh,
+          },
+          400,
+        );
+      await sql(
+        "DELETE FROM appointments WHERE id='fresha-native-fixture'",
+      ).run();
+    },
+  );
+  await t.test(
     "unlinked bulk import is opt-in, reviewed once, durable and duplicate-safe across chunks",
     async () => {
       const data = Array.from({ length: 63 }, (_, i) => row(`unlinked-${i}`));
@@ -669,6 +1097,105 @@ test("Whole-report history jobs: complete review, durable progress and exactly-o
       j = await readyJob(p, { allowUnlinkedClients: true });
       assert.equal(j.counts.conflicts, 1);
       await cancelJob(j);
+    },
+  );
+  await t.test(
+    "client phone formatting and free-text phones do not block historical preview or archive review",
+    async () => {
+      const formatted = await expect(
+        "/clients",
+        "POST",
+        {
+          name: "Fictional pasted-phone client",
+          phone: "\u200e+31 6 0000–0000\u200f",
+        },
+        201,
+      );
+      const freeText = "Reception note: +32 490 000 000 ext. 42";
+      const unstructured = await expect(
+        "/clients",
+        "POST",
+        {
+          name: "Fictional free-text-phone client",
+          phone: freeText,
+        },
+        201,
+      );
+      const formattedRef = "client-snapshot-formatted-phone";
+      const textRef = "client-snapshot-text-phone";
+      let p = await preview(
+        [
+          row(formattedRef, "New", {
+            1: "Different fictional source spelling",
+            14: "0031 (6) 0000-0000",
+          }),
+          row(textRef, "New", {
+            1: "Fictional free-text-phone client",
+            14: "0032 490 000 000 42",
+          }),
+        ],
+        {},
+        false,
+      );
+      const { rows } = await expect(`/history/previews/${p.id}/page`, "GET");
+      assert.equal(rows[0].identity.method, "contact");
+      assert.deepEqual(
+        rows[0].candidates.map(({ id }) => id),
+        [formatted.id],
+      );
+      assert.equal(rows[1].identity.method, "name");
+      assert.deepEqual(
+        rows[1].candidates.map(({ id }) => id),
+        [unstructured.id],
+      );
+      assert.equal(rows[1].draftChoice, null);
+      p = await expect(`/history/previews/${p.id}/choices`, "POST", {
+        version: p.version,
+        requestId: randomUUID(),
+        choices: [
+          {
+            row: 2,
+            clientId: formatted.id,
+            clientVersion: rows[0].candidates[0].version,
+          },
+        ],
+      });
+      const unlinked = { allowUnlinkedClients: true };
+      const review = await readyJob(p, unlinked);
+      assert.equal(review.canConfirm, true);
+      assert.equal(review.counts.linked, 1);
+      assert.equal(review.counts.unlinked, 1);
+      assert.equal(review.counts.blocked, 0);
+      const saved = await finish(
+        await accept(review, { acknowledgeUnlinkedClients: true }),
+      );
+      assert.equal(saved.created, 2);
+      const archived = await sql(
+        "SELECT client_id FROM history_archive WHERE ref_hash IN (?,?) ORDER BY client_id",
+        digest(formattedRef),
+        digest(textRef),
+      ).all();
+      assert.deepEqual(
+        archived.results.map(({ client_id }) => client_id),
+        [null, formatted.id],
+      );
+
+      const badSource = await preview(
+        [row("invalid-source-contact-phone", "New", { 14: freeText })],
+        {},
+        false,
+      );
+      const invalid = await readyJob(badSource, unlinked);
+      assert.equal(invalid.canConfirm, false);
+      assert.equal(invalid.counts.invalid, 1);
+      const rejected = await expect(
+        `/history/jobs/${invalid.id}?filter=blocked`,
+        "GET",
+      );
+      assert.ok(
+        rejected.rows[0].issues.some(({ code }) => code === "invalid_contact"),
+      );
+      await cancelJob(invalid);
     },
   );
   await t.test(

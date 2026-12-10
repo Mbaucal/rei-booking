@@ -393,6 +393,164 @@ test("Client records Worker + D1: Instagram, named duplicates and a single large
     },
   );
   await t.test(
+    "calendar inline clients keep pasted international phones and match equivalent prefixes",
+    async () => {
+      const display = "\u200e+31 6 0000–0000\u200f";
+      const international = "0031 (6) 0000-0000";
+      const booking = {
+        therapistId: "therapist",
+        serviceId: service,
+        roomId: room,
+        bed: 0,
+        date: "2026-10-07",
+        start: 660,
+        duration: 60,
+        status: "booked",
+      };
+      const { appointment } = await accepted(
+        "/appointments",
+        "POST",
+        {
+          ...booking,
+          newClient: {
+            name: "Fictional international client",
+            phone: ` ${display} `,
+          },
+        },
+        "reception",
+        201,
+      );
+      const client = await profile(appointment.clientId);
+      assert.equal(client.phone, display);
+      const stored = await sql(
+        "SELECT phone,phone_key FROM clients WHERE id=?",
+        client.id,
+      ).first();
+      assert.deepEqual(stored, { phone: display, phone_key: "31600000000" });
+      for (const query of [display, international, "(+31) 6 0000 0000"]) {
+        const matches = (
+          await accepted(
+            "/clients/matches?" + new URLSearchParams({ phone: query }),
+          )
+        ).matches;
+        assert.deepEqual(
+          matches.map(({ id, matchedOn }) => ({ id, matchedOn })),
+          [{ id: client.id, matchedOn: ["phone"] }],
+        );
+        const search = (
+          await accepted("/clients?" + new URLSearchParams({ q: query }))
+        ).clients;
+        assert.deepEqual(
+          search.map(({ id }) => id),
+          [client.id],
+        );
+      }
+      const duplicate = await request(
+        "/appointments",
+        "POST",
+        {
+          ...booking,
+          start: 735,
+          newClient: {
+            name: "Fictional duplicate international client",
+            phone: international,
+          },
+        },
+        "reception",
+      );
+      assert.equal(duplicate.status, 409);
+      assert.equal(duplicate.data.matches[0].id, client.id);
+      assert.equal(
+        (
+          await sql(
+            "SELECT COUNT(*) AS n FROM appointments WHERE date=? AND start_minute=735",
+            booking.date,
+          ).first()
+        ).n,
+        0,
+      );
+      assert.equal(
+        (
+          await sql(
+            "SELECT COUNT(*) AS n FROM clients WHERE name='Fictional duplicate international client'",
+          ).first()
+        ).n,
+        0,
+      );
+
+      const blank = await accepted(
+        "/appointments",
+        "POST",
+        {
+          ...booking,
+          start: 810,
+          newClient: { name: "Fictional client without a phone", phone: "   " },
+        },
+        "reception",
+        201,
+      );
+      assert.deepEqual(
+        await sql(
+          "SELECT phone,phone_key FROM clients WHERE id=?",
+          blank.appointment.clientId,
+        ).first(),
+        { phone: "", phone_key: null },
+      );
+    },
+  );
+  await t.test(
+    "free-text phone details remain searchable without creating a duplicate identity",
+    async () => {
+      const description = "Text this fictional guest: 061 123 4567, ext. 42";
+      const updatedDescription = "+381 61 123 4567 ext. 42 · fictional note";
+      const { id } = await create({
+        name: "Fictional client with a phone note",
+        phone: ` ${description} `,
+      });
+      const stored = () =>
+        sql("SELECT phone,phone_key FROM clients WHERE id=?", id).first();
+      assert.deepEqual(await stored(), { phone: description, phone_key: null });
+      await accepted("/clients/" + id, "PUT", {
+        ...(await profile(id)),
+        phone: updatedDescription,
+      });
+      assert.deepEqual(await stored(), {
+        phone: updatedDescription,
+        phone_key: null,
+      });
+      const byText = (
+        await accepted(
+          "/clients?" + new URLSearchParams({ q: "ext. 42 · fictional" }),
+        )
+      ).clients;
+      assert.deepEqual(
+        byText.map(({ id }) => id),
+        [id],
+      );
+      const byContact = (
+        await accepted(
+          "/clients/matches?" +
+            new URLSearchParams({ phone: updatedDescription }),
+        )
+      ).matches;
+      assert.deepEqual(byContact, []);
+      const byLocalNumber = (
+        await accepted(
+          "/clients/matches?" + new URLSearchParams({ phone: "+381611234567" }),
+        )
+      ).matches;
+      assert.deepEqual(
+        byLocalNumber.map(({ id }) => id),
+        [ana],
+      );
+      await accepted("/clients/" + id, "PUT", {
+        ...(await profile(id)),
+        phone: "  ",
+      });
+      assert.deepEqual(await stored(), { phone: "", phone_key: null });
+    },
+  );
+  await t.test(
     "buyer creation uses the same named duplicate check and preserves notes/Instagram",
     async () => {
       const body = {

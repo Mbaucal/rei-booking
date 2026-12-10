@@ -146,7 +146,7 @@ async function preview(db, user, url) {
   ).first();
   const summary = await stmt(
     db,
-    "SELECT COUNT(*) AS rows,MIN(date) AS from_date,MAX(date) AS to_date FROM history_archive",
+    "SELECT COUNT(*) AS rows,MIN(date) AS from_date,MAX(date) AS to_date FROM history_archive_effective",
   ).first();
   if (summary.rows > HISTORY_SALON_LIMITS.rows)
     fail(
@@ -159,9 +159,9 @@ async function preview(db, user, url) {
     await stmt(
       db,
       `WITH labels AS (
-    SELECT 'therapist' AS kind,source,json_extract(record_json,'$.sourceTherapistLabel') AS label,0 AS duration,COUNT(*) AS count FROM history_archive GROUP BY source,label
+    SELECT 'therapist' AS kind,source,json_extract(record_json,'$.sourceTherapistLabel') AS label,0 AS duration,COUNT(*) AS count FROM history_archive_effective GROUP BY source,label
     UNION ALL
-    SELECT 'service',source,json_extract(record_json,'$.sourceServiceLabel') AS label,duration,COUNT(*) AS count FROM history_archive GROUP BY source,label,duration
+    SELECT 'service',source,json_extract(record_json,'$.sourceServiceLabel') AS label,duration,COUNT(*) AS count FROM history_archive_effective GROUP BY source,label,duration
   ) SELECT * FROM labels WHERE label IS NOT NULL AND trim(label)!='' ORDER BY kind,source,label,duration LIMIT 1001`,
     ).all()
   ).results;
@@ -240,7 +240,7 @@ async function preview(db, user, url) {
       json_extract(record_json,'$.sourceNetSalesMinor') AS amount,
       json_extract(record_json,'$.currency') AS currency,
       json_extract(record_json,'$.interpretation.money') AS money
-    FROM history_archive WHERE json_extract(record_json,'$.raw.netSales') IS NOT NULL AND trim(json_extract(record_json,'$.raw.netSales'))!=''
+    FROM history_archive_effective WHERE json_extract(record_json,'$.raw.netSales') IS NOT NULL AND trim(json_extract(record_json,'$.raw.netSales'))!=''
   ), ranked AS (SELECT *,ROW_NUMBER() OVER(PARTITION BY source,label,duration ORDER BY date DESC,start_minute DESC,id DESC) AS rank FROM projected)
   SELECT source,label,duration,date,start_minute,id,raw,amount,currency,money FROM ranked WHERE rank=1 LIMIT 1001`,
         ).all()
