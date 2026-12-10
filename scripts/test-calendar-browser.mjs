@@ -1964,7 +1964,7 @@ try {
         const first = soldPackage(
           "p-nora-1",
           "PKG-QA-41001",
-          "Dubinska masaža",
+          "Probni paket A",
           "c-nora",
           nora,
           ["2026-09-17", "2026-09-24"],
@@ -2075,7 +2075,7 @@ try {
         await checkDetail(first, buyerSearch);
         await checkDetail(second, buyerSearch);
         assert.deepEqual(detailRequests, [first.id, second.id]);
-        await filter.fill("  DUBINSKA MASAZA ");
+        await filter.fill("  PROBNI PAKET A ");
         assert.deepEqual(await visibleIds(), [first.id]);
         const codeSearch = other.code.toLowerCase();
         await filter.fill(codeSearch);
@@ -2357,13 +2357,32 @@ try {
         await page.locator("#sales-massage-packages").click();
         await page.locator("#package-issue").click();
         const issue = page.locator("#package-form");
+        const packageNameInput = issue.locator('[name="name"]');
+        assert.equal(await packageNameInput.inputValue(), "");
+        assert.equal(await packageNameInput.getAttribute("placeholder"), null);
+        await capture(page, `${device.name}-issue-package-blank-name`);
         await issue.locator("#package-buyer-search").fill(buyer.name);
         await issue.locator('[data-package-client="c1"]').click();
-        const packageName = "Fictional Thai Massage Plan";
-        await issue.locator('[name="name"]').fill(packageName);
         await issue.locator('[name="serviceId"][value="s60"]').check();
         await issue.locator('[name="amount"]').fill("42000.50");
         await issue.locator('[name="paymentMethod"]').selectOption("card");
+        await page.locator("#package-save").click();
+        assert.equal(
+          await packageNameInput.evaluate(
+            (input) => input.validity.valueMissing,
+          ),
+          true,
+        );
+        assert.equal(writes.length, 0);
+        await packageNameInput.fill("   ");
+        await page.locator("#package-save").click();
+        await page
+          .locator("#package-form-error")
+          .filter({ hasText: "Enter a package name." })
+          .waitFor();
+        assert.equal(writes.length, 0);
+        const packageName = "Fictional Thai Massage Plan";
+        await packageNameInput.fill(packageName);
         await page.locator("#package-save").click();
         await page
           .locator("#package-form-error")
@@ -2373,6 +2392,7 @@ try {
         await page.locator("#package-back-vouchers").click();
         await page.locator("#sales-massage-packages").click();
         await page.locator("#package-issue").click();
+        assert.equal(await packageNameInput.inputValue(), packageName);
         await page
           .locator("#package-save")
           .filter({ hasText: "Retry issuance" })

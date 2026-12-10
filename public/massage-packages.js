@@ -236,7 +236,7 @@ ${
     ? ""
     : `${searchHTML("buyer", "Search client name")}
 <p id="package-buyer-selected" aria-live="polite">${buyer ? `Selected: ${esc(buyer.name)}` : "Choose the client the package belongs to."}</p>
-<label>Package name<input id="package-sale-name" type="text" name="name" value="${esc(captured?.name ?? DEFAULT_NAME)}" maxlength="100" required></label>
+<label>Package name<input id="package-sale-name" type="text" name="name" value="${esc(captured?.name ?? "")}" autocomplete="off" maxlength="100" required></label>
 <fieldset><legend>Eligible treatment variants</legend>${active.length ? active.map((service) => `<label class="sales-check"><input type="checkbox" name="serviceId" value="${esc(service.id)}"${captured?.serviceIds.includes(service.id) ? " checked" : ""}>${esc(service.name)} · ${esc(service.duration)} min</label>`).join("") : '<p class="hint">Add an active treatment in Treatments before issuing a package.</p>'}</fieldset>
 <fieldset><legend>Sale</legend><div class="form-grid"><label>Sale amount (RSD)<input type="number" name="amount" min="0.01" max="1000000" step="0.01" inputmode="decimal" value="${captured ? (captured.amountCents / 100).toFixed(2) : ""}" required></label><label>Payment method<select name="paymentMethod" required><option value="">Choose payment method</option>${Object.entries(
         paymentMethods,
