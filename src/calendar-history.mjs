@@ -6,6 +6,7 @@ import {
 } from "./history-salon.mjs";
 import { historicalReportStatus } from "./history-reports.mjs";
 import { ensureHistoryAppointmentCorrectionSchema } from "./history-appointment-correction-schema.mjs";
+import { suggestedTreatmentColour } from "./treatment-colours.mjs";
 
 export const CALENDAR_HISTORY_LIMIT = 5000;
 const stmt = (db, query, ...args) => db.prepare(query).bind(...args);
@@ -145,7 +146,9 @@ export async function loadCalendarHistory(db, { from, to = from }, role) {
       requestState: ["yes", "no"].includes(row.request_state)
         ? row.request_state
         : "unknown",
-      color: /^#[a-f\d]{6}$/i.test(color || "") ? color : "#a8863d",
+      color: /^#[a-f\d]{6}$/i.test(color || "")
+        ? color
+        : suggestedTreatmentColour(row.service_label, "#a8863d"),
       ...(operator
         ? {
             clientId: row.client_id,

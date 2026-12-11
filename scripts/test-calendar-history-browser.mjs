@@ -536,8 +536,9 @@ try {
             "Foot",
             "Head & Facial",
             "Back & Neck",
+            "Custom treatment",
           ],
-          colours = TREATMENT_COLOURS.slice(0, 6);
+          colours = [...TREATMENT_COLOURS.slice(0, 6), { color: "#161c50" }];
         f.catalogue.therapists = f.catalogue.therapists.slice(0, 3);
         f.catalogue.services = colours.map((colour, index) => ({
           id: "palette-" + index,
@@ -558,8 +559,8 @@ try {
         f.appointments = colours.slice(3).map((colour, index) =>
           native({
             id: "palette-" + (index + 3),
-            therapistId: "t" + "ABC"[index],
-            start: 660,
+            therapistId: "t" + "ABC"[index % 3],
+            start: index < 3 ? 660 : 780,
             color: colour.color,
             serviceName: names[index + 3],
             clientName: "Fictional guest " + (index + 4),
@@ -650,11 +651,12 @@ try {
             });
           });
         const active = measurements.filter((m) => !m.released),
-          released = measurements.filter((m) => m.released);
+          cancelled = measurements.find((m) => m.id === "history:cancelled"),
+          noShow = measurements.find((m) => m.id === "history:no-show");
         assert.equal(
           new Set(active.map((m) => m.background.join(","))).size,
-          6,
-          "Each treatment family has a distinct rendered background",
+          colours.length,
+          "Each treatment family and dark custom colour has a distinct rendered background",
         );
         assert.ok(
           measurements.every((m) => m.contrast >= 4.5),
@@ -664,11 +666,17 @@ try {
           active.every((m) => m.clockFits && names.includes(m.service)),
           "Times fit the columns and treatment labels remain present",
         );
+        assert.ok(cancelled.released && noShow.released);
         assert.ok(
-          released.every(
-            (m) => Math.max(...m.background) - Math.min(...m.background) < 15,
-          ),
-          "Cancelled and no-show remain neutral with their status labels",
+          Math.max(...cancelled.background) -
+            Math.min(...cancelled.background) <
+            15,
+          "Cancelled appointments use a neutral background",
+        );
+        const [red, green, blue] = noShow.background;
+        assert.ok(
+          red - Math.max(green, blue) >= 30,
+          "No show has a red background",
         );
         assert.match(
           await card(page, "history:cancelled").innerText(),

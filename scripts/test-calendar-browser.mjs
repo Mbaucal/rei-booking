@@ -5044,6 +5044,150 @@ try {
   };
   for (const device of [desktop, tablet, compactCalendarPhone]) {
     await scenario(
+      "readable calendar colours and complete emoji across bookings and notes",
+      device,
+      async ({ page, f, open }) => {
+        const therapistEmoji = "👩🏽‍🔧";
+        f.catalogue.therapists[0].name = `${therapistEmoji} Anja`;
+        f.catalogue.therapists[1].name = "🐈 Bojana";
+        f.catalogue.therapists[2].name = "🐦 Cara";
+        const appointments = [
+          {
+            ...booking("colour-combination", "tA", "r1", 0, 600),
+            clientName: "🌟 Dana",
+            serviceName: "Rei Combination 60 min",
+            color: "#3aa6bf",
+            hasTags: true,
+            requestedTherapistId: "tA",
+            note: "🎵 Play the guest’s playlist",
+          },
+          {
+            ...booking("colour-rose", "tB", "r1", 1, 600),
+            clientName: "✨ Eva",
+            serviceName: "Aroma Oil 60 min",
+            color: "#d982ab",
+          },
+          {
+            ...booking("colour-custom", "tC", "r2", 0, 615),
+            clientName: "🪷 Mira",
+            serviceName: "Back & Shoulders 60 min",
+            color: "#161c50",
+          },
+          {
+            ...booking("colour-amber", "tA", "r1", 0, 690, 90),
+            clientName: "⭐ Isa",
+            serviceName: "Traditional Thai 90 min",
+            color: "#e7a346",
+          },
+        ];
+        const imported = {
+          ...booking("history:colour-foot", "tC", "r2", 0, 705),
+          imported: true,
+          sourceStatus: "Confirmed",
+          clientName: "🏳️‍🌈 Nika",
+          serviceName: "Foot Massage 60 min",
+          color: "#76b896",
+        };
+        const noShow = {
+          ...booking("history:colour-no-show", "tB", "r1", 1, 750),
+          imported: true,
+          status: "no_show",
+          sourceStatus: "No Show",
+          clientName: "⭐ Vila",
+          serviceName: "Rei Combination 60 min",
+          color: "#3aa6bf",
+        };
+        f.appointments = appointments;
+        f.calendarHistory = [imported, noShow];
+        f.catalogue.services = [...appointments, imported].map((a) => ({
+          id: a.id,
+          name: a.serviceName,
+          color: a.color,
+          duration: a.duration,
+          active: true,
+        }));
+        f.blocks = [
+          calendarBlock("colour-block", {
+            resourceType: "therapist",
+            resourceId: "tB",
+            bed: null,
+            start: 675,
+            title: "⏸️ Break",
+            note: "🍲 Lunch break",
+          }),
+          calendarBlock("colour-note", {
+            resourceType: "therapist",
+            resourceId: "tA",
+            bed: null,
+            start: 795,
+            title: "📌 Set up hot towels",
+            note: "🧺 Check the supplies",
+            blocksAvailability: false,
+          }),
+        ];
+
+        await open();
+        await blockMoveView(page, device === desktop ? "all" : "therapists");
+        const header = page
+          .locator('#calendar-headers [data-kind="therapist"]')
+          .first();
+        assert.match(await header.innerText(), /👩🏽‍🔧 Anja/u);
+        assert.ok(
+          (await header.locator(".avatar").textContent()).startsWith(
+            therapistEmoji,
+          ),
+        );
+
+        const therapistCard = (a) =>
+          page.locator(
+            `[data-resource="${a.therapistId}"] [data-appointment="${a.id}"]`,
+          );
+        const native = therapistCard(appointments[0]);
+        const endFits = await native.locator(".event-end").evaluate((end) => {
+          const range = document.createRange();
+          range.selectNodeContents(end);
+          const text = range.getBoundingClientRect();
+          return (
+            end.checkVisibility() &&
+            text.right <=
+              end.closest(".event-time").getBoundingClientRect().right + 1
+          );
+        });
+        assert.ok(
+          endFits,
+          "End time fits on a full-width card with a tag and heart",
+        );
+        assert.equal(
+          await native.locator("[data-appointment-tags]").isVisible(),
+          true,
+        );
+        await capture(page, `${device.name}-calendar-colours-emoji`);
+
+        if (device === desktop) {
+          await native.hover();
+          const tooltip = page.getByRole("tooltip");
+          await tooltip
+            .getByText(appointments[0].clientName, { exact: true })
+            .waitFor();
+          assert.equal(
+            await tooltip.locator(".appointment-client-symbol").textContent(),
+            "🌟",
+          );
+          await page.keyboard.press("Escape");
+        }
+        await therapistCard(imported).click();
+        const summary = page.locator("#drawer .appointment-summary");
+        await summary.getByText(imported.clientName, { exact: true }).waitFor();
+        assert.equal(
+          await summary.locator(".appointment-client-symbol").textContent(),
+          "🏳️‍🌈",
+        );
+        assert.equal(f.writes.length + f.blockWrites.length, 0);
+      },
+    );
+  }
+  for (const device of [desktop, tablet, compactCalendarPhone]) {
+    await scenario(
       "calendar cards give treatment priority when names and time compete for space",
       device,
       async ({ page, f, open }) => {
@@ -5148,13 +5292,13 @@ try {
         if (device.mobile) f.role = "reception";
         const native = {
           ...booking("native-name", "tA", "r1", 0),
-          clientName: "Fictional Native Calendar Guest",
+          clientName: "👩🏽‍🔧 Fictional Native Calendar Guest",
         };
         const imported = {
           ...booking("history:imported-name", "tB", "r1", 0, 660, 90),
           imported: true,
           sourceStatus: "Confirmed",
-          clientName: "Fictional Imported Calendar Guest",
+          clientName: "🏳️‍🌈 Fictional Imported Calendar Guest",
           serviceName: "Fictional Imported Treatment",
         };
         f.appointments = [native];
