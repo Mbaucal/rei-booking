@@ -7,10 +7,12 @@ import {
   clientCalendarContextHTML,
 } from "./client-calendar-context.js";
 import {
+  calendarTreatmentColour,
   isAppointmentTagPress,
   requestedTherapistHeart,
 } from "./calendar-event.js";
 import { renderTagSummary } from "./tag-editor.js";
+import { leadingGraphemes } from "./display-text.js";
 
 const escape = (value) =>
   String(value ?? "").replace(
@@ -88,7 +90,9 @@ export function appointmentDetailsHTML(
     "Requested therapist";
   const requested = Boolean(a.requestedTherapistId);
   const fulfilled = a.requestedTherapistId === a.therapistId;
-  const color = /^#[\da-f]{6}$/i.test(a.color || "") ? a.color : "#a8863d";
+  const color = /^#[\da-f]{6}$/i.test(a.color || "")
+    ? calendarTreatmentColour(a.color)
+    : "#a8863d";
   const status = statuses[a.status] || "Appointment";
   const clientName =
     a.clientName || (a.clientId ? "Client name unavailable" : "Walk-in");
@@ -104,7 +108,7 @@ export function appointmentDetailsHTML(
     `<div><dt>${escape(name)}</dt><dd>${escape(value)}</dd></div>`;
   return `<article class="appointment-summary${preview ? " is-preview" : ""}" style="--service:${color}">
     <header class="appointment-summary-heading"><p class="appointment-summary-date">${escape(dateLabel(a.date))}</p><div><h2>${escape(clock(a.start))}<span>–</span>${escape(clock(a.start + a.duration))}</h2><span class="appointment-status status-${Object.hasOwn(statuses, a.status) ? a.status : "unknown"}">${escape(status)}</span></div></header>
-    ${operator && showClientName ? `<section class="appointment-summary-client"><span class="appointment-client-symbol" aria-hidden="true">${a.clientId ? escape(clientName.trim().slice(0, 1).toUpperCase()) : "◇"}</span><div><span class="appointment-detail-label">Client</span><h3>${escape(clientName)}${preview && a.hasTags === true ? appointmentTagIndicator({ accessible: true }) : ""}</h3></div></section>` : ""}
+    ${operator && showClientName ? `<section class="appointment-summary-client"><span class="appointment-client-symbol" aria-hidden="true">${a.clientId ? escape(leadingGraphemes(clientName.trim(), 1).toUpperCase()) : "◇"}</span><div><span class="appointment-detail-label">Client</span><h3>${escape(clientName)}${preview && a.hasTags === true ? appointmentTagIndicator({ accessible: true }) : ""}</h3></div></section>` : ""}
     ${preview && operator && showTags && a.hasTags === true ? tagsRegion : ""}
     ${operator && a.clientId ? `<div${preview ? "" : ' id="summary-client-context"'} class="appointment-client-context" aria-live="polite"${context ? "" : " hidden"}>${context || ""}</div>` : ""}
     <section class="appointment-summary-treatment"><span class="appointment-detail-label">Treatment</span><h3>${escape(a.serviceName)}</h3><div class="appointment-treatment-meta"><span>${escape(a.duration)} minutes</span>${price ? `<span class="appointment-treatment-price">${escape(money(a.netCents))}${fullPrice ? `<small>Full price ${escape(money(a.grossCents))}</small>` : ""}</span>` : ""}</div></section>

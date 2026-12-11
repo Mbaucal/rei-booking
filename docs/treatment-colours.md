@@ -1,18 +1,18 @@
 # Treatment colours — 0.18.2
 
-The calendar uses stronger pastel fills, a coloured edge and dark time/name text. Both native and imported cards use the persisted treatment colour. Cancelled and no-show history stays neutral with its status label; blocked time stays grey. Names and statuses remain visible so colour is not the only cue.
+The calendar uses pastel fills, a coloured edge and dark text. Both native and imported cards use the configured treatment colour. The previous amber preset (`#e7a346`) displays as honey yellow in the calendar and its preview. No Show has a pale background, dark text and a red badge, while Cancelled stays neutral. Blocked time is lavender and notes use a cool grey.
 
 ## Palette
 
-| Family                 | Colour    | Hex       |
-| ---------------------- | --------- | --------- |
-| Rei Combination        | Turquoise | `#3aa6bf` |
-| NUAD Thai              | Amber     | `#e7a346` |
-| Relaxing Aroma Oil     | Rose      | `#d982ab` |
-| Foot                   | Sage      | `#76b896` |
-| Head & Facial          | Lavender  | `#9c8cd4` |
-| Back, Neck & Shoulders | Coral     | `#de967c` |
-| Other treatments       | Blue      | `#729cc7` |
+| Family                 | Colour       | Hex       |
+| ---------------------- | ------------ | --------- |
+| Rei Combination        | Turquoise    | `#3aa6bf` |
+| NUAD Thai              | Honey yellow | `#e3c675` |
+| Relaxing Aroma Oil     | Rose         | `#d982ab` |
+| Foot                   | Sage         | `#76b896` |
+| Head & Facial          | Lavender     | `#9c8cd4` |
+| Back, Neck & Shoulders | Coral        | `#de967c` |
+| Other treatments       | Blue         | `#729cc7` |
 
 Duration variants use the same family. The owner can select a suggested swatch or any custom colour under **Treatments → Edit → Calendar colour**. The preview changes immediately; only Save persists the edit. Existing appointments retain their recorded name and price.
 
@@ -36,6 +36,6 @@ The requested external Claude review has not been performed by this implementati
 - `src/history-salon.mjs` and `src/worker.mjs`: persisted colours on creation, owner-only legacy initialization, catalogue palette output.
 - `public/app.js` and `public/app.css`: native/custom colour editing, preview, Save/Cancel, calendar fill and contrast on phone and desktop.
 - `tests/treatment-colours.test.mjs`: actual Worker/D1 upgrade and preservation cases.
-- Existing calendar browser scripts: populated fictional desktop/phone calendars, neutral statuses/blocks, text contrast, swatch save and cancel.
+- Existing calendar browser scripts: populated fictional desktop/phone calendars, status badges, text contrast, swatch save and cancel.
 
 The three-column phone layout, 15-minute empty-slot selection and 5-minute movement are unchanged. Browser emulation does not replace checking a physical iPhone/Safari. Live salon data should not be copied into review fixtures.

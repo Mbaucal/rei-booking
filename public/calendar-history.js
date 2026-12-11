@@ -6,8 +6,10 @@ import {
 import {
   calendarEventContent,
   calendarEventLabelAttributes,
+  calendarTreatmentColour,
   requestedTherapistHeart,
 } from "./calendar-event.js";
+import { leadingGraphemes } from "./display-text.js";
 
 const esc = (value) =>
   String(value ?? "").replace(
@@ -19,7 +21,9 @@ const esc = (value) =>
   );
 const operator = (role) => ["owner", "reception"].includes(role);
 const color = (value) =>
-  /^#[\da-f]{6}$/i.test(value || "") ? value : "#708f89";
+  /^#[\da-f]{6}$/i.test(value || "")
+    ? calendarTreatmentColour(value)
+    : "#708f89";
 const released = (a) => ["cancelled", "no_show"].includes(a.status);
 const statusLabel = (a) =>
   (Object.hasOwn(a, "statusLabel") ? a.statusLabel : a.sourceStatus) ||
@@ -76,7 +80,7 @@ export function calendarHistoryEventHTML(
     ),
     markers = a.requestState === "yes" ? requestedTherapistHeart() : "",
     meta = `${released(a) ? `<span class="event-history-status">${esc(status)}</span>` : ""}<span class="event-origin" title="Imported history">Imported</span>`;
-  return `<div class="calendar-event is-imported ${released(a) ? "is-released" : ""} ${width < 100 ? "is-overlapping" : ""} ${a.duration <= 30 ? "short" : ""} ${a.duration <= 15 ? "very-short" : ""}" role="button" tabindex="0" data-appointment="${esc(a.id)}" data-imported="true" style="top:${calendarTop(a.start)}px;height:${Math.max(4, calendarHeight(a.duration, 3))}px;left:calc(${left}% + 3px);width:calc(${width}% - 6px);--service:${color(a.color)}" ${label}>${calendarEventContent(a, { client, markers, meta })}</div>`;
+  return `<div class="calendar-event is-imported ${released(a) ? "is-released" : ""} ${a.status === "no_show" ? "is-no-show" : ""} ${width < 100 ? "is-overlapping" : ""} ${a.duration <= 30 ? "short" : ""} ${a.duration <= 15 ? "very-short" : ""}" role="button" tabindex="0" data-appointment="${esc(a.id)}" data-imported="true" style="top:${calendarTop(a.start)}px;height:${Math.max(4, calendarHeight(a.duration, 3))}px;left:calc(${left}% + 3px);width:calc(${width}% - 6px);--service:${color(a.color)}" ${label}>${calendarEventContent(a, { client, markers, meta })}</div>`;
 }
 
 export function calendarHistoryDetailsHTML(
@@ -119,7 +123,7 @@ export function calendarHistoryDetailsHTML(
   return `<article class="appointment-summary is-imported-summary${preview ? " is-preview" : ""}" style="--service:${color(a.color)}">
     <header class="appointment-summary-heading"><p class="appointment-summary-date">${esc(dateLabel)}</p><div><h2>${calendarTime(a.start)}<span>–</span>${calendarTime(a.start + a.duration)}</h2><span class="appointment-status status-${statusClass}">${esc(status)}</span></div></header>
     <p class="history-calendar-label">Imported history${!preview && !editable ? " · read-only" : ""}</p>
-    ${operator(role) && showClientName ? `<section class="appointment-summary-client"><span class="appointment-client-symbol" aria-hidden="true">${esc(clientName.trim().slice(0, 1).toUpperCase())}</span><div><span class="appointment-detail-label">Client</span><h3>${esc(clientName)}</h3></div></section>` : ""}
+    ${operator(role) && showClientName ? `<section class="appointment-summary-client"><span class="appointment-client-symbol" aria-hidden="true">${esc(leadingGraphemes(clientName.trim(), 1).toUpperCase())}</span><div><span class="appointment-detail-label">Client</span><h3>${esc(clientName)}</h3></div></section>` : ""}
     <section class="appointment-summary-treatment"><span class="appointment-detail-label">Treatment</span><h3>${esc(a.serviceName || "Treatment not recorded")}</h3><div class="appointment-treatment-meta"><span>${esc(a.duration)} minutes</span></div></section>
     <dl class="appointment-summary-resources">${field("Therapist", a.therapistName || "Not recorded")}${field(a.roomId ? "Room" : "Room (source)", room)}</dl>
     ${request}
