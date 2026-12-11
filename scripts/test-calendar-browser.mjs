@@ -7093,7 +7093,7 @@ try {
   );
   for (const device of [desktop, phone, tablet])
     await scenario(
-      "grey full-day entries support selected-table create, edit, remove and reload",
+      "coloured full-day entries support selected-table create, edit, remove and reload",
       device,
       async ({ page, f, open }) => {
         if (device.name === "tablet") f.role = "reception";
@@ -7160,13 +7160,15 @@ try {
         assert.equal(await entry.locator("img,script").count(), 0);
         assert.equal(await page.evaluate(() => window.qaInjected), undefined);
         assert.match(await entry.getAttribute("class"), /is-blocking/);
-        const grey = await entry.evaluate(
+        const blockFill = await entry.evaluate(
           (el) => getComputedStyle(el).backgroundColor,
         );
-        const rgb = grey.match(/\d+/g).slice(0, 3).map(Number);
-        assert.ok(
-          Math.max(...rgb) - Math.min(...rgb) < 28,
-          "Blocked-time card has a neutral grey surface",
+        assert.equal(
+          blockFill,
+          await page
+            .locator(".calendar-block-swatch")
+            .evaluate((el) => getComputedStyle(el).backgroundColor),
+          "The blocked-time card matches its calendar key",
         );
         const box = await entry.boundingBox(),
           column = await page.locator('[data-resource="r1"]').boundingBox();
@@ -7176,7 +7178,7 @@ try {
             Math.abs(box.width - (column.width - 6)) <= 1,
           "A lone table-specific block uses the whole room width",
         );
-        await capture(page, `${device.name}-early-grey-block`);
+        await capture(page, `${device.name}-early-calendar-block`);
         await entry.click();
         assert.equal(
           await page.locator("#calendar-slot-menu").isVisible(),
@@ -7210,6 +7212,16 @@ try {
         await entry.waitFor();
         assert.match(await entry.textContent(), /QA edited reminder/);
         assert.match(await entry.getAttribute("class"), /is-note-only/);
+        const noteFill = await entry.evaluate(
+          (el) => getComputedStyle(el).backgroundColor,
+        );
+        assert.notEqual(noteFill, blockFill);
+        assert.equal(
+          noteFill,
+          await page
+            .locator(".calendar-note-swatch")
+            .evaluate((el) => getComputedStyle(el).backgroundColor),
+        );
         await entry.click();
         page.once("dialog", (dialog) => dialog.accept());
         await page.locator("#calendar-block-remove").click();
