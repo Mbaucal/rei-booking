@@ -9,6 +9,11 @@ const escape = (value) =>
       ],
   );
 
+export function calendarTreatmentColour(value) {
+  // Existing amber presets keep their saved value and use the honey swatch.
+  return /^#e7a346$/i.test(value) ? "#e3c675" : value;
+}
+
 export function calendarEventLabelAttributes(parts, client, showClientNames) {
   const withoutClient = escape(parts.join(" · "));
   if (!client) return `aria-label="${withoutClient}"`;

@@ -25,6 +25,7 @@ import { mountCalendarReschedule } from "./calendar-reschedule.js";
 import {
   calendarEventContent,
   calendarEventLabelAttributes,
+  calendarTreatmentColour,
   fitCalendarClientNames,
   requestedTherapistHeart,
 } from "./calendar-event.js";
@@ -956,7 +957,7 @@ function calendarLegendHTML() {
       .filter((s) => s.active)
       .map(
         (s) =>
-          `<span><i class="calendar-treatment-swatch" aria-hidden="true" style="--service:${esc(s.color)}"></i>${esc(s.name)} · ${s.duration} min</span>`,
+          `<span><i class="calendar-treatment-swatch" aria-hidden="true" style="--service:${esc(calendarTreatmentColour(s.color))}"></i>${esc(s.name)} · ${s.duration} min</span>`,
       )
       .join("") +
     '<span>♥ Requested therapist</span><span><i class="calendar-block-swatch" aria-hidden="true"></i>Blocked time</span><span><i class="calendar-note-swatch" aria-hidden="true"></i>Note only</span><span><i class="calendar-no-show-swatch" aria-hidden="true"></i>No show</span>'
@@ -1559,7 +1560,7 @@ function eventHTML(a, r, layout = null) {
       r.kind === "room"
         ? therapist(a.therapistId)?.name
         : `${room(a.roomId)?.name} · table ${a.bed + 1}`;
-  return `<div class="calendar-event is-native${width < 100 ? " is-overlapping" : ""}${a.duration <= 30 ? " short" : ""}${a.duration <= 15 ? " very-short" : ""}" role="button" tabindex="0" data-appointment="${esc(a.id)}" style="top:${calendarTop(a.start)}px;height:${calendarHeight(a.duration, 3)}px;left:calc(${left}% + 3px);width:calc(${width}% - 6px);--service:${esc(a.color)}" ${label}>${calendarEventContent(a, { client, markers, meta: `<span class="event-room">${esc(resource)}</span>` })}</div>`;
+  return `<div class="calendar-event is-native${width < 100 ? " is-overlapping" : ""}${a.duration <= 30 ? " short" : ""}${a.duration <= 15 ? " very-short" : ""}" role="button" tabindex="0" data-appointment="${esc(a.id)}" style="top:${calendarTop(a.start)}px;height:${calendarHeight(a.duration, 3)}px;left:calc(${left}% + 3px);width:calc(${width}% - 6px);--service:${esc(calendarTreatmentColour(a.color))}" ${label}>${calendarEventContent(a, { client, markers, meta: `<span class="event-room">${esc(resource)}</span>` })}</div>`;
 }
 function updateClock() {
   const p = dateParts();
@@ -2931,7 +2932,10 @@ function serviceDialog(s = null) {
       );
     });
     if (preview) {
-      preview.style.setProperty("--service", colour.value);
+      preview.style.setProperty(
+        "--service",
+        calendarTreatmentColour(colour.value),
+      );
       preview.querySelector("strong").textContent =
         `${form.elements.name.value || "Treatment"} · ${form.elements.duration.value || 60} min`;
     }

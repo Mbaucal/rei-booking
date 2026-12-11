@@ -7,6 +7,7 @@ import {
   clientCalendarContextHTML,
 } from "./client-calendar-context.js";
 import {
+  calendarTreatmentColour,
   isAppointmentTagPress,
   requestedTherapistHeart,
 } from "./calendar-event.js";
@@ -89,7 +90,9 @@ export function appointmentDetailsHTML(
     "Requested therapist";
   const requested = Boolean(a.requestedTherapistId);
   const fulfilled = a.requestedTherapistId === a.therapistId;
-  const color = /^#[\da-f]{6}$/i.test(a.color || "") ? a.color : "#a8863d";
+  const color = /^#[\da-f]{6}$/i.test(a.color || "")
+    ? calendarTreatmentColour(a.color)
+    : "#a8863d";
   const status = statuses[a.status] || "Appointment";
   const clientName =
     a.clientName || (a.clientId ? "Client name unavailable" : "Walk-in");

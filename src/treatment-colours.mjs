@@ -3,7 +3,7 @@
 export const TREATMENT_COLOURS = Object.freeze(
   [
     { key: "combination", label: "Combination · turquoise", color: "#3aa6bf" },
-    { key: "thai", label: "Thai · amber", color: "#e7a346" },
+    { key: "thai", label: "Thai · honey yellow", color: "#e3c675" },
     { key: "aroma", label: "Aroma oil · rose", color: "#d982ab" },
     { key: "foot", label: "Foot · sage", color: "#76b896" },
     { key: "facial", label: "Head & facial · lavender", color: "#9c8cd4" },

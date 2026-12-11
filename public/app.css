@@ -13,8 +13,8 @@
   --calendar-block-edge: #8565a5;
   --calendar-note-fill: #e2e8eb;
   --calendar-note-edge: #6f8189;
-  --calendar-no-show-fill: #f6cbd2;
-  --calendar-no-show-edge: #b63751;
+  --calendar-no-show-fill: #fcf0ed;
+  --calendar-no-show-edge: #a32740;
   --time-axis-width: 60px;
   --mobile-nav-height: 56px;
   --mobile-nav-space: calc(
@@ -763,12 +763,20 @@ main {
 .calendar-event.is-no-show {
   background: var(--calendar-no-show-fill);
   border-color: var(--calendar-no-show-edge);
-  color: #62172b;
+  color: #142620;
 }
 .calendar-event.is-no-show:hover {
   box-shadow:
     inset 0 0 0 1px var(--calendar-no-show-edge),
     0 3px 10px #16302a12;
+}
+.is-no-show .event-history-status {
+  flex-shrink: 0;
+  max-inline-size: 100%;
+  padding-inline: 4px;
+  border-radius: 3px;
+  background: var(--calendar-no-show-edge);
+  color: var(--panel);
 }
 .history-calendar-label {
   color: var(--muted);

@@ -524,7 +524,11 @@ async function scenario(name, device, run) {
   }
 }
 try {
-  for (const device of [desktop, phone])
+  const compactPalettePhone = {
+    ...phone,
+    viewport: { ...phone.viewport, width: 375 },
+  };
+  for (const device of [desktop, compactPalettePhone])
     await scenario(
       "treatment colours distinguish native and imported cards with readable text",
       device,
@@ -567,6 +571,11 @@ try {
           }),
         );
         f.history.push(
+          historical("palette-legacy-amber", "tB", {
+            start: 780,
+            color: "#e7a346",
+            serviceName: names[1],
+          }),
           historical("cancelled", "tA", {
             start: 720,
             status: "cancelled",
@@ -628,22 +637,45 @@ try {
                   (sum, x, i) => sum + x * [0.2126, 0.7152, 0.0722][i],
                   0,
                 );
+            const contrast = (background, foreground) => {
+              const a = luminance(background),
+                b = luminance(foreground);
+              return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+            };
             return cards.map((el) => {
               const style = getComputedStyle(el),
                 background = rgb(style.backgroundColor),
-                foreground = rgb(style.color),
-                a = luminance(background),
-                b = luminance(foreground);
+                foreground = rgb(style.color);
               const clock = el.querySelector(".event-time"),
                 range = document.createRange();
               range.selectNodeContents(clock);
               const time = range.getBoundingClientRect(),
                 bounds = el.getBoundingClientRect();
+              const badge = el.querySelector(
+                ".is-no-show .event-history-status",
+              );
+              let status = null;
+              if (badge) {
+                const style = getComputedStyle(badge),
+                  background = rgb(style.backgroundColor);
+                range.selectNodeContents(badge);
+                const textWidth = range.getBoundingClientRect().width;
+                const badgeWidth =
+                  badge.getBoundingClientRect().width -
+                  parseFloat(style.paddingLeft) -
+                  parseFloat(style.paddingRight);
+                status = {
+                  fits: badge.checkVisibility() && textWidth <= badgeWidth,
+                  background,
+                  contrast: contrast(background, rgb(style.color)),
+                };
+              }
               return {
                 id: el.dataset.appointment,
                 background,
                 released: el.classList.contains("is-released"),
-                contrast: (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05),
+                contrast: contrast(background, foreground),
+                status,
                 clockFits:
                   time.left >= bounds.left && time.right <= bounds.right + 1,
                 service: el.querySelector(".event-service")?.textContent,
@@ -657,6 +689,12 @@ try {
           new Set(active.map((m) => m.background.join(","))).size,
           colours.length,
           "Each treatment family and dark custom colour has a distinct rendered background",
+        );
+        assert.deepEqual(
+          active.find((m) => m.id === "history:palette-legacy-amber")
+            .background,
+          active.find((m) => m.id === "history:palette-1").background,
+          "Legacy Thai amber renders as the current Thai preset",
         );
         assert.ok(
           measurements.every((m) => m.contrast >= 4.5),
@@ -673,10 +711,14 @@ try {
             15,
           "Cancelled appointments use a neutral background",
         );
-        const [red, green, blue] = noShow.background;
         assert.ok(
-          red - Math.max(green, blue) >= 30,
-          "No show has a red background",
+          noShow.status?.fits,
+          "The whole No Show label fits in its badge",
+        );
+        const [red, green, blue] = noShow.status.background;
+        assert.ok(
+          red - Math.max(green, blue) >= 30 && noShow.status.contrast >= 4.5,
+          "No Show has a red badge with readable text",
         );
         assert.match(
           await card(page, "history:cancelled").innerText(),

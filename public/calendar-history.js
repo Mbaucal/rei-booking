@@ -6,6 +6,7 @@ import {
 import {
   calendarEventContent,
   calendarEventLabelAttributes,
+  calendarTreatmentColour,
   requestedTherapistHeart,
 } from "./calendar-event.js";
 import { leadingGraphemes } from "./display-text.js";
@@ -20,7 +21,9 @@ const esc = (value) =>
   );
 const operator = (role) => ["owner", "reception"].includes(role);
 const color = (value) =>
-  /^#[\da-f]{6}$/i.test(value || "") ? value : "#708f89";
+  /^#[\da-f]{6}$/i.test(value || "")
+    ? calendarTreatmentColour(value)
+    : "#708f89";
 const released = (a) => ["cancelled", "no_show"].includes(a.status);
 const statusLabel = (a) =>
   (Object.hasOwn(a, "statusLabel") ? a.statusLabel : a.sourceStatus) ||

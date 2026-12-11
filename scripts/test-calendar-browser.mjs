@@ -5068,15 +5068,16 @@ try {
             color: "#d982ab",
           },
           {
-            ...booking("colour-custom", "tC", "r2", 0, 615),
+            ...booking("colour-back", "tC", "r2", 0, 615),
             clientName: "🪷 Mira",
             serviceName: "Back & Shoulders 60 min",
-            color: "#161c50",
+            color: TREATMENT_COLOURS.find(({ key }) => key === "back").color,
           },
           {
             ...booking("colour-amber", "tA", "r1", 0, 690, 90),
             clientName: "⭐ Isa",
             serviceName: "Traditional Thai 90 min",
+            // An existing Thai treatment can still carry the legacy preset.
             color: "#e7a346",
           },
         ];
