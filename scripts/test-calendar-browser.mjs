@@ -1911,7 +1911,824 @@ async function secretAbsent(page, secret) {
   );
 }
 
+async function mockEmptyGiftVoucherRegister(page) {
+  await page.route("**/api/sales/settings", (route) =>
+    route.fulfill({ json: { design: {} } }),
+  );
+  await page.route(/\/api\/sales\/vouchers\?/, (route) =>
+    route.fulfill({
+      json: {
+        count: 0,
+        totalCents: 0,
+        originalCents: 0,
+        voidedCents: 0,
+        refundedCents: 0,
+        vouchers: [],
+      },
+    }),
+  );
+}
+
 try {
+  for (const device of [desktop, phone]) {
+    await scenario(
+      "package register finds clients and opens each package's own visits",
+      device,
+      async ({ page, open }) => {
+        function soldPackage(id, code, name, buyerClientId, buyerName, dates) {
+          return {
+            id,
+            code,
+            name,
+            buyerClientId,
+            buyerName,
+            total: 10,
+            remaining: 10 - dates.length,
+            serviceIds: ["s60"],
+            services: [{ id: "s60", duration: 60 }],
+            shared: [],
+            sale: { amountCents: 3900000, paymentMethod: "cash", date },
+            uses: dates.map((date, index) => ({
+              id: id + "-visit-" + index,
+              clientId: buyerClientId,
+              clientName: buyerName,
+              date,
+              source: "manual",
+              status: "recorded",
+              consumesUse: true,
+            })),
+            version: 1,
+          };
+        }
+        const nora = "Fictional Nora Jurić";
+        const first = soldPackage(
+          "p-nora-1",
+          "PKG-QA-41001",
+          "Probni paket A",
+          "c-nora",
+          nora,
+          ["2026-09-17", "2026-09-24"],
+        );
+        const second = soldPackage(
+          "p-nora-2",
+          "PKG-QA-41002",
+          "Energetska obnova",
+          "c-nora",
+          nora,
+          ["2026-10-07"],
+        );
+        const other = soldPackage(
+          "p-petra",
+          "PKG-04AB7C91DE38F2645590ACBD",
+          "Relaxing Thai massage",
+          "c-petra",
+          "Fictional Petra Petrović",
+          [],
+        );
+        const packages = [first, second, other];
+        const detailRequests = [];
+        await mockEmptyGiftVoucherRegister(page);
+        await page.route(/\/api\/packages(?:\/[^/?]+)?$/, (route) => {
+          const request = route.request();
+          assert.equal(request.method(), "GET");
+          const id = new URL(request.url()).pathname.split("/")[3];
+          if (!id)
+            return route.fulfill({
+              json: {
+                packages: packages.map(({ uses, ...summary }) => summary),
+              },
+            });
+          detailRequests.push(id);
+          return route.fulfill({
+            json: { package: packages.find((item) => item.id === id) },
+          });
+        });
+
+        await open();
+        await navigate(page, "sales");
+        await page.locator("#sales-massage-packages").click();
+        const register = page.locator("#package-register");
+        const filter = page.locator("#package-filter");
+        const drawer = page.locator("#drawer");
+        const button = (item) =>
+          register.locator(`[data-package-id="${item.id}"]`);
+        const visibleIds = () =>
+          register
+            .locator("[data-package-id]")
+            .evaluateAll((buttons) =>
+              buttons.map((el) => el.dataset.packageId),
+            );
+        await button(other).waitFor();
+        assert.deepEqual(
+          await visibleIds(),
+          packages.map(({ id }) => id),
+        );
+        for (const item of packages) {
+          await register.getByText(item.name, { exact: true }).waitFor();
+          assert.match(await button(item).innerText(), new RegExp(item.code));
+        }
+        assert.equal(
+          await register.getByText(nora, { exact: true }).count(),
+          2,
+        );
+        assert.deepEqual(detailRequests, []);
+        await noPageOverflow(page, "Package register");
+        await capture(page, `${device.name}-massage-package-register`);
+
+        const buyerSearch = "  JuRiC  ";
+        await filter.fill(buyerSearch);
+        assert.deepEqual(await visibleIds(), [first.id, second.id]);
+        assert.deepEqual(detailRequests, []);
+        await capture(page, `${device.name}-massage-package-buyer-search`);
+        async function checkDetail(item, search) {
+          if (device.mobile) await button(item).tap();
+          else await button(item).click();
+          const checklist = drawer.locator("#package-checklist-rows");
+          await checklist.locator("[data-package-use-slot]").last().waitFor();
+          const dates = await checklist
+            .locator("time[datetime]")
+            .evaluateAll((times) =>
+              times.map((time) => time.getAttribute("datetime")),
+            );
+          assert.deepEqual(
+            dates,
+            item.uses.map(({ date }) => date),
+          );
+          const detailText = await drawer.innerText();
+          assert.ok(detailText.includes(item.buyerName));
+          assert.ok(detailText.includes(item.name));
+          assert.ok(detailText.includes(item.code));
+          assert.match(
+            await drawer.locator("#package-balance").innerText(),
+            new RegExp(`${item.remaining} of 10`),
+          );
+          if (item === first)
+            await capture(page, `${device.name}-massage-package-detail`);
+          await page.locator("#package-cancel").click();
+          await drawer.waitFor({ state: "hidden" });
+          assert.equal(await filter.inputValue(), search);
+          assert.equal(
+            await button(item).evaluate((el) => el === document.activeElement),
+            true,
+          );
+        }
+        await checkDetail(first, buyerSearch);
+        await checkDetail(second, buyerSearch);
+        assert.deepEqual(detailRequests, [first.id, second.id]);
+        await filter.fill("  PROBNI PAKET A ");
+        assert.deepEqual(await visibleIds(), [first.id]);
+        const codeSearch = other.code.toLowerCase();
+        await filter.fill(codeSearch);
+        assert.deepEqual(await visibleIds(), [other.id]);
+        await checkDetail(other, codeSearch);
+        await filter.fill("  PETROVIC  ");
+        assert.deepEqual(await visibleIds(), [other.id]);
+        await filter.fill("no matching fictional package");
+        await register.getByText("No matching packages").waitFor();
+        await filter.clear();
+        assert.deepEqual(
+          await visibleIds(),
+          packages.map(({ id }) => id),
+        );
+        assert.deepEqual(detailRequests, [first.id, second.id, other.id]);
+      },
+    );
+  }
+  for (const device of [desktop, phone]) {
+    await scenario(
+      "package rename preserves its ID and prepares a private purchase confirmation",
+      device,
+      async ({ page, f, open }) => {
+        const buyer = f.clients[0];
+        buyer.email = "package.buyer@example.test";
+        const lastVisitDate = "2026-10-23";
+        const sharedBuyer = "Private QA Shared Recipient";
+        const originalName = "Fictional original massage package";
+        const newName = "Terapija za leđa & vrat";
+        let saved = {
+          id: "p-confirmation",
+          code: "PKG-QA-CONF-64001",
+          name: originalName,
+          buyerClientId: buyer.id,
+          buyerName: buyer.name,
+          total: 10,
+          remaining: 9,
+          serviceIds: ["s60"],
+          services: [{ id: "s60", duration: 60 }],
+          sale: { amountCents: 3900000, paymentMethod: "cash", date },
+          shared: [{ clientId: "c2", name: sharedBuyer, limit: 2, used: 1 }],
+          uses: [
+            {
+              id: "restricted-visit",
+              clientId: "c2",
+              clientName: sharedBuyer,
+              date: lastVisitDate,
+              source: "manual",
+              status: "recorded",
+              consumesUse: true,
+            },
+          ],
+          version: 7,
+        };
+        const updates = [],
+          unexpectedRequests = [];
+        await page.addInitScript(() => {
+          Object.defineProperty(navigator, "clipboard", {
+            configurable: true,
+            value: {
+              writeText: async (value) => {
+                window.qaPackageConfirmationClipboard = value;
+              },
+            },
+          });
+        });
+        await page.route("**/*", (route) => {
+          const request = route.request(),
+            url = new URL(request.url());
+          if (
+            url.origin !== origin ||
+            (url.pathname.startsWith("/api/") && request.method() !== "GET")
+          ) {
+            unexpectedRequests.push(`${request.method()} ${url.pathname}`);
+            return route.abort();
+          }
+          return route.fallback();
+        });
+        await mockEmptyGiftVoucherRegister(page);
+        await page.route(/\/api\/packages(?:\/[^/?]+)?$/, (route) => {
+          const request = route.request();
+          const id = new URL(request.url()).pathname.split("/")[3];
+          if (!id) {
+            const { uses, ...summary } = saved;
+            assert.equal(request.method(), "GET");
+            return route.fulfill({ json: { packages: [summary] } });
+          }
+          assert.equal(id, saved.id);
+          if (request.method() === "PUT") {
+            assert.equal(request.headers()["x-csrf-token"], "fixture-csrf");
+            const body = request.postDataJSON();
+            assert.deepEqual(body, { version: 7, name: newName });
+            updates.push(body);
+            saved = { ...saved, name: body.name, version: saved.version + 1 };
+          } else assert.equal(request.method(), "GET");
+          return route.fulfill({ json: { package: saved } });
+        });
+        const buyerReads = () =>
+          f.requests.filter(({ path }) => path === "/api/clients/" + buyer.id);
+        await open();
+        await navigate(page, "sales");
+        await page.locator("#sales-massage-packages").click();
+        const row = page.locator('[data-package-id="p-confirmation"]');
+        await row.click();
+        const drawer = page.locator("#drawer");
+        const name = drawer.locator("#package-manage-name");
+        await name.waitFor();
+        assert.equal(await name.inputValue(), originalName);
+        await name.fill(newName);
+        await page.locator("#package-save").click();
+        await drawer.waitFor({ state: "hidden" });
+        await row.getByText(newName, { exact: true }).waitFor();
+        assert.match(await row.innerText(), /PKG-QA-CONF-64001[\s\S]*9 of 10/);
+        assert.equal(updates.length, 1);
+        await row.click();
+        await drawer.getByText(newName, { exact: true }).waitFor();
+        await drawer.locator(`time[datetime="${lastVisitDate}"]`).waitFor();
+        assert.equal(await name.inputValue(), newName);
+        assert.equal(buyerReads().length, 0);
+
+        const panel = drawer.locator("[data-package-confirmation]");
+        const disclosure = panel.locator("summary", {
+          hasText: "Purchase confirmation",
+        });
+        const message = panel.locator("#package-confirmation-message");
+        assert.equal(await message.isVisible(), false);
+        await disclosure.click();
+        await page.waitForFunction(
+          (value) =>
+            document.querySelector("#package-confirmation-email")?.value ===
+            value,
+          buyer.email,
+        );
+        assert.equal(buyerReads().length, 1);
+        assert.equal(await message.evaluate((node) => node.readOnly), true);
+        const prepared = await message.inputValue();
+        assert.ok(prepared.includes(newName));
+        assert.ok(prepared.includes(saved.code));
+        assert.match(prepared, /\b10 masaža\b/u);
+        assert.match(prepared, /Datum kupovine · 1\. oktobar 2026\./);
+        assert.match(prepared, /Plaćeno 39\.000\s+RSD/);
+        assert.doesNotMatch(
+          prepared,
+          /Private QA Shared Recipient|23\. oktobar 2026|2026-10-23|9 of 10|restricted-visit/,
+        );
+        await message.scrollIntoViewIfNeeded();
+        await capture(page, `${device.name}-massage-package-confirmation`);
+
+        const recipient = panel.locator("#package-confirmation-email");
+        const draftLink = panel.locator("#package-confirmation-mail");
+        async function checkDraft(destination) {
+          const draft = new URL(await draftLink.getAttribute("href"));
+          assert.equal(draft.protocol, "mailto:");
+          assert.equal(decodeURIComponent(draft.pathname), destination);
+          assert.equal(
+            draft.searchParams.get("subject"),
+            `Potvrda kupovine paketa · ${newName}`,
+          );
+          assert.equal(
+            draft.searchParams.get("body")?.replace(/\r\n/g, "\n"),
+            prepared,
+          );
+        }
+        await checkDraft(buyer.email);
+        await recipient.fill("not-an-email");
+        assert.equal(await draftLink.getAttribute("href"), null);
+        const alternate = "package.receipts+review@example.test";
+        await recipient.fill(alternate);
+        await checkDraft(alternate);
+        await panel.locator("#package-confirmation-copy").click();
+        await page.waitForFunction(
+          (value) => window.qaPackageConfirmationClipboard === value,
+          prepared,
+        );
+        assert.equal(updates.length, 1);
+        assert.deepEqual(unexpectedRequests, []);
+      },
+    );
+  }
+  for (const device of [desktop, phone]) {
+    await scenario(
+      "package sales keep the calendar use and record a dated manual use in the same checklist",
+      device,
+      async ({ page, f, open }) => {
+        const buyer = f.clients[0];
+        const guest = { id: "c2", name: "Fictional Shared Client" };
+        f.clients.push(guest);
+        const session = {
+          id: "qa-booking",
+          clientId: buyer.id,
+          clientName: buyer.name,
+          date,
+          source: "appointment",
+          status: "booked",
+          consumesUse: true,
+        };
+        const packages = [
+          {
+            id: "p1",
+            code: "PKG-QA-FIRST",
+            name: "Fictional starter package",
+            buyerClientId: buyer.id,
+            buyerName: buyer.name,
+            total: 10,
+            remaining: 9,
+            serviceIds: ["s60"],
+            services: [{ id: "s60", duration: 60 }],
+            shared: [
+              { clientId: guest.id, name: guest.name, limit: 2, used: 0 },
+            ],
+            sale: { amountCents: 3900000, paymentMethod: "cash", date },
+            uses: [session],
+            version: 1,
+          },
+        ];
+        const writes = [];
+        await mockEmptyGiftVoucherRegister(page);
+        await page.route(/\/api\/packages(?:\/.*)?$/, async (route) => {
+          const request = route.request();
+          const [id, resource, useId] = new URL(request.url()).pathname
+            .split("/")
+            .slice(3);
+          const item = packages.find((value) => value.id === id);
+          if (request.method() === "GET")
+            return route.fulfill({
+              json: id ? { package: item } : { packages },
+            });
+          assert.equal(request.headers()["x-csrf-token"], "fixture-csrf");
+          if (!id) {
+            const body = request.postDataJSON();
+            writes.push(body);
+            if (packages.length === 2) {
+              assert.deepEqual(body, writes[0]);
+              return route.fulfill({ json: { package: packages[1] } });
+            }
+            const issued = {
+              ...packages[0],
+              id: "p2",
+              code: "PKG-QA-SOLD",
+              name: body.name,
+              remaining: 10,
+              uses: [],
+              shared: [],
+              sale: {
+                amountCents: body.amountCents,
+                paymentMethod: body.paymentMethod,
+                date,
+              },
+            };
+            packages.push(issued);
+            return route.fulfill({
+              status: 503,
+              json: { error: "Sale response interrupted" },
+            });
+          }
+          assert.equal(resource, "uses");
+          if (request.method() === "POST") {
+            const body = request.postDataJSON();
+            writes.push(body);
+            item.uses.push({
+              ...body,
+              id: "manual-1",
+              clientName: guest.name,
+              source: "manual",
+              status: "recorded",
+              consumesUse: true,
+            });
+          } else {
+            assert.equal(request.method(), "DELETE");
+            assert.equal(useId, "manual-1");
+            item.uses = item.uses.filter((use) => use.id !== useId);
+          }
+          item.remaining = item.total - item.uses.length;
+          item.shared[0].used = item.uses.length - 1;
+          return route.fulfill({ json: { package: item } });
+        });
+        await open();
+        await navigate(page, "sales");
+        await page.locator("#sales-massage-packages").click();
+        await page.locator("#package-issue").click();
+        const issue = page.locator("#package-form");
+        const packageNameInput = issue.locator('[name="name"]');
+        assert.equal(await packageNameInput.inputValue(), "");
+        assert.equal(await packageNameInput.getAttribute("placeholder"), null);
+        await capture(page, `${device.name}-issue-package-blank-name`);
+        await issue.locator("#package-buyer-search").fill(buyer.name);
+        await issue.locator('[data-package-client="c1"]').click();
+        await issue.locator('[name="serviceId"][value="s60"]').check();
+        await issue.locator('[name="amount"]').fill("42000.50");
+        await issue.locator('[name="paymentMethod"]').selectOption("card");
+        await page.locator("#package-save").click();
+        assert.equal(
+          await packageNameInput.evaluate(
+            (input) => input.validity.valueMissing,
+          ),
+          true,
+        );
+        assert.equal(writes.length, 0);
+        await packageNameInput.fill("   ");
+        await page.locator("#package-save").click();
+        await page
+          .locator("#package-form-error")
+          .filter({ hasText: "Enter a package name." })
+          .waitFor();
+        assert.equal(writes.length, 0);
+        const packageName = "Fictional Thai Massage Plan";
+        await packageNameInput.fill(packageName);
+        await page.locator("#package-save").click();
+        await page
+          .locator("#package-form-error")
+          .filter({ hasText: "Sale response interrupted" })
+          .waitFor();
+        await page.locator("#package-cancel").click();
+        await page.locator("#package-back-vouchers").click();
+        await page.locator("#sales-massage-packages").click();
+        await page.locator("#package-issue").click();
+        assert.equal(await packageNameInput.inputValue(), packageName);
+        await page
+          .locator("#package-save")
+          .filter({ hasText: "Retry issuance" })
+          .click();
+        await page.locator("#drawer").waitFor({ state: "hidden" });
+        await page.locator('[data-package-id="p2"]').waitFor();
+        await page
+          .locator("#package-register")
+          .getByText(packageName, { exact: true })
+          .waitFor();
+        assert.equal(writes[0].name, packageName);
+        assert.equal(writes[0].amountCents, 4200050);
+        assert.equal(writes[0].paymentMethod, "card");
+        assert.deepEqual(writes[0], writes[1]);
+        assert.match(
+          await page.locator("#package-sales-total").innerText(),
+          /81,000\.50/,
+        );
+
+        await page.locator('[data-package-id="p1"]').click();
+        const rows = page.locator("[data-package-use-slot]");
+        await rows.last().waitFor();
+        assert.equal(await rows.count(), 10);
+        assert.match(await rows.first().innerText(), /Fictional QA Client/);
+        assert.match(await rows.first().innerText(), /Booked/i);
+        assert.equal(
+          await rows.first().getByRole("checkbox").isDisabled(),
+          true,
+        );
+        await page.locator("#package-record-use").click();
+        const form = page.locator("#package-use-form");
+        await form.locator('[name="clientId"]').selectOption(guest.id);
+        await form.locator('[name="date"]').fill(nextDate);
+        await page.locator("#package-use-submit").click();
+        const reverse = page.locator("[data-package-reverse-use]");
+        await reverse.waitFor();
+        assert.equal(writes[2].date, nextDate);
+        assert.equal(writes[2].clientId, guest.id);
+        assert.ok(writes[2].requestId);
+        assert.equal(await rows.count(), 10);
+        assert.match(
+          await page.locator("#package-checklist").innerText(),
+          /Fictional Shared Client/,
+        );
+        assert.match(
+          await page.locator("#package-balance").innerText(),
+          /8 of 10/,
+        );
+        assert.match(
+          await rows.filter({ hasText: guest.name }).innerText(),
+          /2 Oct 2026/,
+        );
+        await capture(page, `${device.name}-massage-package-checklist`);
+        await reverse.click();
+        await reverse.waitFor({ state: "detached" });
+        assert.match(await rows.first().innerText(), /Fictional QA Client/);
+        assert.equal(await rows.count(), 10);
+        assert.match(
+          await page.locator("#package-balance").innerText(),
+          /9 of 10/,
+        );
+      },
+    );
+  }
+  await scenario(
+    "booking packages follow the selected client and exact treatment duration and ignore stale lookups",
+    phone,
+    async ({ page, f, open }) => {
+      f.role = "reception";
+      f.clients.push({ id: "c2", name: "Second fictional client" });
+      const optionName = "Fictional Mobility Plan";
+      const requests = [],
+        firstLookup = deferred();
+      const firstClientRequest = (address) => {
+        const url = new URL(address);
+        return (
+          url.pathname === "/api/packages/eligible" &&
+          url.searchParams.get("clientId") === "c1"
+        );
+      };
+      await page.route(/\/api\/packages\/eligible\?/, async (route) => {
+        const criteria = Object.fromEntries(
+          new URL(route.request().url()).searchParams,
+        );
+        requests.push(criteria);
+        if (criteria.clientId === "c1") await firstLookup.promise;
+        if (criteria.clientId === "c2" && requests.length === 2) {
+          await route.fulfill({
+            status: 503,
+            json: { error: "Fictional package outage" },
+          });
+          return;
+        }
+        const id = `${criteria.clientId}-${criteria.serviceId}${criteria.duration === "75" ? "-75" : ""}`;
+        await route.fulfill({
+          json: {
+            packages: [
+              {
+                id,
+                code: id.toUpperCase(),
+                name: optionName,
+                remaining: 3,
+                total: 10,
+              },
+            ],
+          },
+        });
+      });
+      await open();
+      await add(page);
+      const method = page.locator("#booking-payment-method"),
+        picker = page.locator("#booking-package"),
+        status = page.locator("#booking-package-status");
+      assert.equal(await method.inputValue(), "");
+      assert.equal(requests.length, 0);
+      await method.selectOption("package");
+      await status.filter({ hasText: "Select an existing client" }).waitFor();
+      assert.equal(requests.length, 0);
+
+      try {
+        await Promise.all([
+          page.waitForRequest((request) => firstClientRequest(request.url())),
+          page.locator("#booking-client").selectOption("c1"),
+        ]);
+        await status.filter({ hasText: "Loading eligible packages" }).waitFor();
+        await page.locator("#booking-client").selectOption("c2");
+        await page
+          .locator("#booking-package-error")
+          .filter({ hasText: "Packages could not be loaded" })
+          .waitFor();
+        assert.equal(await picker.isDisabled(), true);
+        await page.locator("#booking-package-retry").click();
+        await picker
+          .locator('option[value="c2-s60"]')
+          .waitFor({ state: "attached" });
+        assert.equal(
+          await picker.locator('option[value="c2-s60"]').textContent(),
+          `${optionName} · C2-S60 · 3 of 10 remaining`,
+        );
+        assert.equal(
+          await page.locator("#booking-package-error").isVisible(),
+          false,
+        );
+        await noPageOverflow(page, "Package payment fields");
+        const stale = page.waitForResponse((response) =>
+          firstClientRequest(response.url()),
+        );
+        firstLookup.release();
+        await stale;
+        await renderedFrames(page);
+        assert.equal(await picker.locator('option[value="c1-s60"]').count(), 0);
+        assert.equal(await picker.inputValue(), "");
+      } finally {
+        firstLookup.release();
+      }
+      await picker.selectOption("c2-s60");
+      const duration = page.locator('#appointment-form [name="duration"]');
+      await duration.fill("76");
+      await status.filter({ hasText: "5-minute steps" }).waitFor();
+      assert.equal(await picker.isDisabled(), true);
+      assert.equal(requests.length, 3);
+      await duration.fill("75");
+      await picker
+        .locator('option[value="c2-s60-75"]')
+        .waitFor({ state: "attached" });
+      assert.deepEqual(requests.at(-1), {
+        clientId: "c2",
+        serviceId: "s60",
+        duration: "75",
+      });
+      await page.locator("#booking-service").selectOption("s90");
+      await picker
+        .locator('option[value="c2-s90"]')
+        .waitFor({ state: "attached" });
+      assert.deepEqual(requests.at(-1), {
+        clientId: "c2",
+        serviceId: "s90",
+        duration: "90",
+      });
+      assert.equal(await method.inputValue(), "package");
+      assert.equal(await picker.inputValue(), "");
+      await page.locator("#form-save").click();
+      await page
+        .locator("#form-error")
+        .filter({ hasText: "Choose an eligible package" })
+        .waitFor();
+      assert.equal(f.writes.length, 0);
+      await picker.selectOption("c2-s90");
+      const attempts = [];
+      await page.route(/\/api\/appointments$/, async (route) => {
+        if (route.request().method() !== "POST" || attempts.length === 2) {
+          await route.fallback();
+          return;
+        }
+        attempts.push(route.request().postDataJSON().payment);
+        await route.fulfill({
+          status: 503,
+          json: { error: "Fictional uncertain save" },
+        });
+      });
+      for (let retry = 0; retry < 2; retry++) {
+        const missed = page.waitForResponse(
+          (response) =>
+            response.request().method() === "POST" &&
+            response.url().endsWith("/api/appointments") &&
+            response.status() === 503,
+        );
+        await page.locator("#form-save").click();
+        await missed;
+      }
+      assert.match(attempts[0].requestId, /^[a-f0-9-]{36}$/i);
+      assert.deepEqual(attempts[1], attempts[0]);
+      await page
+        .locator('#appointment-form [name="note"]')
+        .fill("Changed booking note");
+      await page.locator("#form-save").click();
+      await page.locator("#drawer").waitFor({ state: "hidden" });
+      assert.equal(f.writes.length, 1);
+      const {
+        method: paymentMethod,
+        packageId,
+        requestId,
+      } = f.writes[0].body.payment;
+      assert.equal(paymentMethod, "package");
+      assert.equal(packageId, "c2-s90");
+      assert.match(requestId, /^[a-f0-9-]{36}$/i);
+      assert.notEqual(requestId, attempts[0].requestId);
+      assert.equal(f.writes[0].body.duration, 90);
+    },
+  );
+  await scenario(
+    "choosing Cash for a walk-in saves once without requesting package eligibility",
+    desktop,
+    async ({ page, f, open }) => {
+      await open();
+      await add(page);
+      await page.locator("#booking-payment-method").selectOption("cash");
+      const hold = deferred();
+      f.writeWait = hold;
+      try {
+        const started = page.waitForRequest(
+          (request) =>
+            request.method() === "POST" &&
+            request.url().endsWith("/api/appointments"),
+        );
+        await page.locator("#form-save").click();
+        await started;
+        assert.equal(await page.locator("#form-save").isDisabled(), true);
+        await page.locator("#appointment-form").dispatchEvent("submit");
+        hold.release();
+        await page.locator("#drawer").waitFor({ state: "hidden" });
+        assert.equal(f.writes.length, 1);
+        assert.equal(f.writes[0].body.clientId, null);
+        assert.deepEqual(f.writes[0].body.payment, { method: "cash" });
+        assert.equal(
+          f.requests.filter(({ path }) => path === "/api/packages/eligible")
+            .length,
+          0,
+        );
+      } finally {
+        hold.release();
+      }
+    },
+  );
+  await scenario(
+    "a depleted saved package remains selected without resubmitting it on edit or drag",
+    desktop,
+    async ({ page, f, open }) => {
+      const current = {
+        method: "package",
+        packageId: "depleted",
+        code: "QA-DEPLETED",
+        name: "Fictional Used Package",
+        applied: true,
+      };
+      f.appointments = [
+        { ...booking("package-booking", "tA", "r1", 0), payment: current },
+      ];
+      await page.route(/\/api\/packages\/eligible\?/, (route) =>
+        route.fulfill({ json: { packages: [] } }),
+      );
+      await open();
+      await selectMode(page, "rooms");
+      const appointment = page.locator('[data-appointment="package-booking"]');
+      await appointment.click();
+      await page.locator("#appointment-summary-edit").click();
+      await page
+        .locator("#booking-package-status")
+        .filter({ hasText: "No other eligible packages" })
+        .waitFor();
+      assert.equal(
+        await page.locator("#booking-payment-method").inputValue(),
+        "package",
+      );
+      assert.equal(
+        await page.locator("#booking-package").inputValue(),
+        "depleted",
+      );
+      assert.match(
+        await page
+          .locator('#booking-package option[value="depleted"]')
+          .textContent(),
+        /QA-DEPLETED/,
+      );
+      await page.locator('#appointment-form [name="start"]').fill("10:05");
+      await page.locator("#form-save").click();
+      await appointment
+        .locator(".event-time")
+        .filter({ hasText: "10:05–11:05" })
+        .waitFor();
+      assert.equal(f.writes.length, 1);
+      assert.equal("payment" in f.writes[0].body, false);
+
+      const point = await bodyPoint(appointment);
+      const moved = page.waitForResponse(
+        (response) =>
+          response.request().method() === "PUT" &&
+          response.url().endsWith("/api/appointments/package-booking"),
+      );
+      await page.mouse.move(point.x, point.y);
+      await page.mouse.down();
+      await page.mouse.move(point.x, point.y + 10, { steps: 3 });
+      await page.mouse.up();
+      assert.equal((await moved).status(), 200);
+      await page
+        .locator("#calendar-reschedule-bar")
+        .waitFor({ state: "hidden" });
+      await appointment
+        .locator(".event-time")
+        .filter({ hasText: "10:10–11:10" })
+        .waitFor();
+      assert.equal(f.writes.length, 2);
+      assert.equal("payment" in f.writes[1].body, false);
+      assert.deepEqual(f.appointments[0].payment, current);
+    },
+  );
   for (const device of [desktop, phone]) {
     await scenario(
       "report access issues a one-time key and rotates or revokes it without exposing old secrets",

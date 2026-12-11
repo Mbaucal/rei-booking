@@ -1,6 +1,10 @@
 import { mountAccountAccess } from "./team-access.js";
 import { mountClientMatches } from "./client-matches.js";
 import { mountBookingAvailability } from "./calendar-availability.js";
+import {
+  appointmentPaymentFields,
+  mountAppointmentPayment,
+} from "./appointment-package.js";
 import { bookingSummaryHTML } from "./booking-presentation.js";
 import { mountCalendarInteractions } from "./calendar-interactions.js";
 import {
@@ -184,6 +188,7 @@ let historyPreviewCleanup = null,
   clientBookingsCleanup = null,
   accountAccess = null,
   sessionRefreshPromise = null;
+let packageRequests = { issue: null, visits: new Map() };
 const owner = () => state.user?.role === "owner",
   operator = () => ["owner", "reception"].includes(state.user?.role);
 const therapist = (id) => state.catalogue.therapists.find((t) => t.id === id),
@@ -259,6 +264,7 @@ function signOutView() {
   historyPreviewCleanup = null;
   disposeCalendarUI();
   sessionEpoch++;
+  packageRequests = { issue: null, visits: new Map() };
   state = {
     ...state,
     user: null,
@@ -747,6 +753,7 @@ async function setPage(page, initialFilters = null, navigation = {}) {
         money,
         stamp,
         today,
+        packageRequests,
         isCurrent: () => state.version === version && owner(),
         showDrawer,
         closeDrawer,
@@ -1420,12 +1427,14 @@ function renderCalendar() {
       }),
       isCurrent: () => current() && operator(),
       onSave: async (candidate, original, { kind }) => {
+        const body = { ...candidate };
+        delete body.payment;
         const response = await api(
           (kind === "block" ? "/calendar-blocks/" : "/appointments/") +
             encodeURIComponent(candidate.id),
           {
             method: "PUT",
-            body: candidate,
+            body,
           },
         );
         // A resource-view change can replace the controller during the write.
@@ -1637,6 +1646,7 @@ async function appointmentDialog(existing = null, defaults = {}) {
   }
   if (!openingCurrent()) return;
   state.clients = clients;
+  const paymentEnabled = !state.preview;
   const first = state.catalogue.services.find((s) => s.active),
     a = existing || {
       date: openingDate,
@@ -1684,6 +1694,7 @@ async function appointmentDialog(existing = null, defaults = {}) {
           ${input("start", "Start time", clock(a.start), "time", 'step="300" required')}
           ${input("duration", "Duration (minutes)", a.duration, "number", 'min="5" max="720" step="5" required')}
           <label><span>Status</span><select name="status">${["booked", "confirmed", "done", "cancelled", "no_show"].map((s) => `<option value="${s}" ${s === a.status ? "selected" : ""}>${statusName(s)}</option>`).join("")}</select></label>
+          ${paymentEnabled ? appointmentPaymentFields : ""}
         </div>
       </section>
       <section class="booking-form-section" aria-labelledby="booking-resources-heading">
@@ -1914,9 +1925,19 @@ async function appointmentDialog(existing = null, defaults = {}) {
   if (existing?.clientId)
     $("booking-open-profile").onclick = () =>
       clientProfile(existing.clientId, () => appointmentDialog(existing));
+  const appointmentPayment = paymentEnabled
+    ? mountAppointmentPayment({
+        form,
+        existing,
+        api,
+        isCurrent: formCurrent,
+      })
+    : null;
+  let packageSubmission;
   bindForm(
     "appointment-form",
     async (fd, isCurrent) => {
+      const payment = appointmentPayment?.(fd);
       const body = {
         date: fd.get("date"),
         start: minutes(fd.get("start")),
@@ -1929,6 +1950,7 @@ async function appointmentDialog(existing = null, defaults = {}) {
         clientId: fd.get("clientId") || null,
         requestedTherapistId: fd.get("requestedTherapistId") || null,
         note: fd.get("note"),
+        ...(payment ? { payment } : {}),
         ...(existing ? { version: existing.version } : {}),
       };
       if (owner()) {
@@ -1948,6 +1970,12 @@ async function appointmentDialog(existing = null, defaults = {}) {
         newClient: !!body.newClient,
       });
       if (tagChanges) body.tagChanges = tagChanges;
+      if (!existing && payment?.method === "package") {
+        const signature = JSON.stringify(body);
+        if (packageSubmission?.signature !== signature)
+          packageSubmission = { signature, requestId: crypto.randomUUID() };
+        body.payment.requestId = packageSubmission.requestId;
+      }
       availability?.suspend();
       try {
         await api("/appointments" + (existing ? "/" + existing.id : ""), {

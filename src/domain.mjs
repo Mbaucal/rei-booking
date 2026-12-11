@@ -142,8 +142,18 @@ export function projectAppointment(row, role) {
       updatedAt: row.updated_at,
       cancelledAt: row.cancelled_at,
     });
-  if ((role === "owner" || role === "reception") && row.has_tags !== undefined)
-    out.hasTags = Boolean(row.has_tags);
+  if (role === "owner" || role === "reception") {
+    if (row.has_tags !== undefined) out.hasTags = Boolean(row.has_tags);
+    if (row.payment_method === "cash") out.payment = { method: "cash" };
+    if (row.payment_method === "package")
+      out.payment = {
+        method: "package",
+        packageId: row.payment_package_id,
+        code: row.payment_package_code,
+        name: row.payment_package_name,
+        applied: row.payment_package_units === 1,
+      };
+  }
   if (role === "owner")
     Object.assign(out, {
       grossCents: row.gross_cents,

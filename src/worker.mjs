@@ -80,6 +80,13 @@ import { voucherSalesImportRoutes } from "./voucher-sales-import.mjs";
 import { voucherSalesReport } from "./voucher-sales-report.mjs";
 import { appointmentTagStatements, tagRoutes } from "./tags.mjs";
 import { ensureTagSchema } from "./tag-schema.mjs";
+import {
+  appointmentPaymentStatements,
+  DEFAULT_MASSAGE_PACKAGE_NAME,
+  ensureMassagePackageSchema,
+  massagePackageRoutes,
+  massagePackageWriteError,
+} from "./massage-packages.mjs";
 import { emailWebhook } from "./voucher-email.mjs";
 import { bonusInput, reportOptions, reportCSV } from "./reports.mjs";
 
@@ -95,10 +102,20 @@ const APP_COLUMNS = "a.*,s.color,c.name AS client_name";
 const APP_FROM =
   "FROM appointments a JOIN services s ON s.id=a.service_id LEFT JOIN clients c ON c.id=a.client_id";
 const APP_SELECT = `SELECT ${APP_COLUMNS} ${APP_FROM}`;
-const APP_SELECT_WITH_TAGS = `SELECT ${APP_COLUMNS},(
+const APP_PAYMENT_COLUMNS = `${APP_COLUMNS},
+ payment.method AS payment_method,payment.package_id AS payment_package_id,
+ mp.code AS payment_package_code,
+ COALESCE(package_name.name,'${DEFAULT_MASSAGE_PACKAGE_NAME}') AS payment_package_name,
+ payment.units AS payment_package_units`;
+const APP_PAYMENT_FROM = `${APP_FROM}
+ LEFT JOIN appointment_package_payments payment ON payment.appointment_id=a.id
+ LEFT JOIN massage_packages mp ON mp.id=payment.package_id
+ LEFT JOIN massage_package_names package_name ON package_name.package_id=mp.id`;
+const APP_SELECT_WITH_PAYMENT = `SELECT ${APP_PAYMENT_COLUMNS} ${APP_PAYMENT_FROM}`;
+const APP_SELECT_FOR_BOOKING = `SELECT ${APP_PAYMENT_COLUMNS},(
  EXISTS(SELECT 1 FROM appointment_tags WHERE appointment_id=a.id) OR
  EXISTS(SELECT 1 FROM client_tags WHERE client_id=a.client_id)
-) AS has_tags ${APP_FROM}`;
+) AS has_tags ${APP_PAYMENT_FROM}`;
 // Valid scrypt encoding with a fixed salt, used only to equalize missing-account work.
 const DUMMY_HASH =
   "scrypt$32768$8$3$00000000000000000000000000000000$0000000000000000000000000000000000000000000000000000000000000000";
@@ -347,8 +364,42 @@ ON CONFLICT(therapist_id) DO UPDATE SET mode=excluded.mode,regular_rate=excluded
   else await write();
   return json({ id: recordId }, id ? 200 : 201);
 }
+async function appointmentResponse(db, role, id, status) {
+  const row = await one(db, APP_SELECT_FOR_BOOKING + " WHERE a.id=?", id);
+  return json({ appointment: projectAppointment(row, role) }, status);
+}
 async function saveAppointment(db, user, body, id) {
   requireRole(user, "owner", "reception");
+  await ensureMassagePackageSchema(db);
+  await ensureTagSchema(db);
+  const requestId =
+    !id && body.payment?.method === "package"
+      ? text(body.payment.requestId, 36, "booking request ID")
+      : null;
+  if (
+    requestId &&
+    !/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(requestId)
+  )
+    fail(400, "Refresh the booking form and try again.");
+  const requestHash = requestId && digest(JSON.stringify(body));
+  async function replayPackageBooking() {
+    if (!requestId) return null;
+    const receipt = await one(
+      db,
+      "SELECT appointment_id,request_hash FROM massage_package_booking_requests WHERE actor_id=? AND request_id=?",
+      user.id,
+      requestId,
+    );
+    if (!receipt) return null;
+    if (receipt.request_hash !== requestHash)
+      fail(
+        409,
+        "This booking request was already saved with different details.",
+      );
+    return appointmentResponse(db, user.role, receipt.appointment_id, 200);
+  }
+  const alreadySaved = await replayPackageBooking();
+  if (alreadySaved) return alreadySaved;
   const old = id
     ? await one(db, "SELECT * FROM appointments WHERE id=?", id)
     : null;
@@ -473,54 +524,69 @@ ON CONFLICT(appointment_id) DO UPDATE SET mode=excluded.mode,regular_rate=exclud
     recordId,
     values.mutation_id,
   );
-  await ensureTagSchema(db);
-  let saved;
-  if (newClient) {
-    const { instagram, ...clientFields } = newClient;
-    const clientKeys = Object.keys(clientFields);
-    const results = await contactWrite(db, newClient, "", () =>
-      db.batch([
-        stmt(
-          db,
-          `INSERT INTO clients(${clientKeys.join(",")},created_at,updated_at) VALUES(${Array(
-            clientKeys.length + 2,
-          )
-            .fill("?")
-            .join(",")})`,
-          ...Object.values(clientFields),
-          time,
-          time,
-        ),
-        appointmentQuery,
-        ruleQuery,
-        ...tagQueries,
-        stmt(
-          db,
-          "INSERT INTO audit_log(actor_id,action,entity,entity_id,after_json,created_at) VALUES(?,?,?,?,?,?)",
-          user.id,
-          "create",
-          "clients",
-          newClient.id,
-          JSON.stringify(newClient),
-          time,
-        ),
-        ...instagramStatement(db, newClient.id, instagram),
-      ]),
-    );
-    saved = results[1].results[0];
-  } else
-    saved = (await db.batch([appointmentQuery, ruleQuery, ...tagQueries]))[0]
-      .results[0];
-  if (!saved) fail(409, CONFLICT_MESSAGE);
-  return json(
-    {
-      appointment: projectAppointment(
-        await one(db, APP_SELECT_WITH_TAGS + " WHERE a.id=?", recordId),
-        user.role,
+  const paymentQueries = await appointmentPaymentStatements(db, body, {
+    recordId,
+    mutationId: values.mutation_id,
+    clientId: values.client_id,
+  });
+  const queries = [
+    appointmentQuery,
+    ruleQuery,
+    ...tagQueries,
+    ...paymentQueries,
+  ];
+  if (requestId)
+    queries.push(
+      stmt(
+        db,
+        "INSERT INTO massage_package_booking_requests(actor_id,request_id,request_hash,appointment_id) VALUES(?,?,?,?)",
+        user.id,
+        requestId,
+        requestHash,
+        recordId,
       ),
-    },
-    id ? 200 : 201,
-  );
+    );
+  let saved;
+  try {
+    if (newClient) {
+      const { instagram, ...clientFields } = newClient;
+      const clientKeys = Object.keys(clientFields);
+      const results = await contactWrite(db, newClient, "", () =>
+        db.batch([
+          stmt(
+            db,
+            `INSERT INTO clients(${clientKeys.join(",")},created_at,updated_at) VALUES(${Array(
+              clientKeys.length + 2,
+            )
+              .fill("?")
+              .join(",")})`,
+            ...Object.values(clientFields),
+            time,
+            time,
+          ),
+          ...queries,
+          stmt(
+            db,
+            "INSERT INTO audit_log(actor_id,action,entity,entity_id,after_json,created_at) VALUES(?,?,?,?,?,?)",
+            user.id,
+            "create",
+            "clients",
+            newClient.id,
+            JSON.stringify(newClient),
+            time,
+          ),
+          ...instagramStatement(db, newClient.id, instagram),
+        ]),
+      );
+      saved = results[1].results[0];
+    } else saved = (await db.batch(queries))[0].results[0];
+  } catch (error) {
+    const replay = await replayPackageBooking();
+    if (replay) return replay;
+    throw error;
+  }
+  if (!saved) fail(409, CONFLICT_MESSAGE);
+  return appointmentResponse(db, user.role, recordId, id ? 200 : 201);
 }
 async function routes(request, env) {
   const url = new URL(request.url),
@@ -616,7 +682,13 @@ async function routes(request, env) {
   );
   if (photoMatch)
     return photoRoute(request, db, user, photoMatch[1], photoMatch[2]);
-  if (path.startsWith("/api/sales/")) return salesRoutes(request, env, user);
+  if (path.startsWith("/api/sales/")) {
+    requireRole(user, "owner");
+    await ensureMassagePackageSchema(db);
+    return salesRoutes(request, env, user);
+  }
+  const packageResponse = await massagePackageRoutes(request, db, user);
+  if (packageResponse) return packageResponse;
   if (path.startsWith("/api/reports/voucher-import/"))
     return voucherSalesImportRoutes(request, db, user);
   if (
@@ -751,6 +823,7 @@ async function routes(request, env) {
       clientMatch[1],
     );
     if (!client) fail(404, "Client not found.");
+    await ensureMassagePackageSchema(db);
     // The summary covers the whole client history, independently of this page.
     // One batch gives the summary and rows the same database snapshot.
     const [summaryResult, itemsResult] = await db.batch([
@@ -765,7 +838,7 @@ async function routes(request, env) {
       ),
       stmt(
         db,
-        APP_SELECT +
+        APP_SELECT_WITH_PAYMENT +
           " WHERE a.client_id=? ORDER BY a.date DESC,a.start_minute DESC,a.id DESC LIMIT ? OFFSET ?",
         client.id,
         pageSize,
@@ -789,11 +862,14 @@ async function routes(request, env) {
       to = isoDate(url.searchParams.get("to") || from);
     if (from > to || (Date.parse(to) - Date.parse(from)) / 86400000 > 30)
       fail(400, "Choose a range of up to 31 days.");
-    const includeTags = user.role === "owner" || user.role === "reception";
-    if (includeTags) await ensureTagSchema(db);
+    const operator = user.role === "owner" || user.role === "reception";
+    if (operator) {
+      await ensureTagSchema(db);
+      await ensureMassagePackageSchema(db);
+    }
     const rows = await all(
       db,
-      (includeTags ? APP_SELECT_WITH_TAGS : APP_SELECT) +
+      (operator ? APP_SELECT_FOR_BOOKING : APP_SELECT) +
         " WHERE a.date BETWEEN ? AND ? ORDER BY a.date,a.start_minute",
       from,
       to,
@@ -851,7 +927,8 @@ export default {
   async fetch(request, env) {
     try {
       return secureHeaders(await routes(request, env));
-    } catch (error) {
+    } catch (caught) {
+      const error = massagePackageWriteError(caught);
       let status =
           error instanceof HttpError || error instanceof CSVError
             ? error.status
