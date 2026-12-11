@@ -5161,6 +5161,25 @@ try {
           await native.locator("[data-appointment-tags]").isVisible(),
           true,
         );
+        const nameFits = await native
+          .locator(".event-client")
+          .evaluate((name) => {
+            const range = document.createRange();
+            range.selectNodeContents(name);
+            const style = getComputedStyle(name);
+            const width =
+              name.getBoundingClientRect().width -
+              parseFloat(style.paddingLeft) -
+              parseFloat(style.paddingRight);
+            return (
+              name.checkVisibility() &&
+              range.getBoundingClientRect().width <= width
+            );
+          });
+        assert.ok(
+          nameFits,
+          "The full name fits beside time or below the treatment",
+        );
         await capture(page, `${device.name}-calendar-colours-emoji`);
 
         if (device === desktop) {

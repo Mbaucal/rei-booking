@@ -42,9 +42,20 @@ export function calendarEventContent(a, { client, markers = "", meta = "" }) {
 
 export function fitCalendarClientNames(root) {
   // Read each layout before changing it, then measure the wrapped rows as a group.
-  const below = [...root.querySelectorAll(".event-client")].filter(
-    (name) => name.scrollWidth > name.clientWidth,
-  );
+  const text = root.ownerDocument.createRange();
+  const below = [...root.querySelectorAll(".event-client")].filter((name) => {
+    const width = name.clientWidth;
+    if (name.scrollWidth > width) return true;
+    if (!width) return false;
+    // Integer widths miss the fraction of a pixel that can trigger ellipsis.
+    const style = getComputedStyle(name);
+    const available =
+      name.getBoundingClientRect().width -
+      parseFloat(style.paddingLeft) -
+      parseFloat(style.paddingRight);
+    text.selectNodeContents(name);
+    return text.getBoundingClientRect().width > available;
+  });
   for (const name of below)
     name.closest(".calendar-event").classList.add("is-client-below");
   const clipped = below.filter((name) => {
