@@ -5080,6 +5080,18 @@ try {
             // An existing Thai treatment can still carry the legacy preset.
             color: "#e7a346",
           },
+          {
+            ...booking("colour-facial", "tB", "r1", 1, 855, 45),
+            clientName: "🌿 Ana",
+            serviceName: "Head & Facial 45 min",
+            color: TREATMENT_COLOURS.find(({ key }) => key === "facial").color,
+          },
+          {
+            ...booking("colour-afternoon", "tC", "r2", 0, 900, 75),
+            clientName: "🌸 Luka",
+            serviceName: "Aroma Oil 75 min",
+            color: "#d982ab",
+          },
         ];
         const imported = {
           ...booking("history:colour-foot", "tC", "r2", 0, 705),
@@ -5144,20 +5156,23 @@ try {
             `[data-resource="${a.therapistId}"] [data-appointment="${a.id}"]`,
           );
         const native = therapistCard(appointments[0]);
-        const endFits = await native.locator(".event-end").evaluate((end) => {
-          const range = document.createRange();
-          range.selectNodeContents(end);
-          const text = range.getBoundingClientRect();
-          return (
-            end.checkVisibility() &&
-            text.right <=
-              end.closest(".event-time").getBoundingClientRect().right + 1
+        const assertTimeFits = async () => {
+          const fits = await native.locator(".event-end").evaluate((end) => {
+            const range = document.createRange();
+            range.selectNodeContents(end);
+            const text = range.getBoundingClientRect();
+            return (
+              end.checkVisibility() &&
+              text.right <=
+                end.closest(".event-time").getBoundingClientRect().right + 1
+            );
+          });
+          assert.ok(
+            fits,
+            "End time fits on a full-width card with a tag and heart",
           );
-        });
-        assert.ok(
-          endFits,
-          "End time fits on a full-width card with a tag and heart",
-        );
+        };
+        await assertTimeFits();
         assert.equal(
           await native.locator("[data-appointment-tags]").isVisible(),
           true,
@@ -5183,6 +5198,96 @@ try {
         );
         await capture(page, `${device.name}-calendar-colours-emoji`);
 
+        const contrast = () =>
+          page.locator(".calendar-card").evaluate((root) => {
+            const ctx = document.createElement("canvas").getContext("2d");
+            const luminance = (color) => {
+              ctx.clearRect(0, 0, 1, 1);
+              ctx.fillStyle = color;
+              ctx.fillRect(0, 0, 1, 1);
+              return [...ctx.getImageData(0, 0, 1, 1).data]
+                .slice(0, 3)
+                .reduce((sum, v, index) => {
+                  const value = v / 255;
+                  const linear =
+                    value <= 0.04045
+                      ? value / 12.92
+                      : ((value + 0.055) / 1.055) ** 2.4;
+                  return sum + linear * [0.2126, 0.7152, 0.0722][index];
+                }, 0);
+            };
+            const measure = (element) => {
+              const { color, backgroundColor } = getComputedStyle(element);
+              const background = luminance(backgroundColor);
+              const foreground = luminance(color);
+              return {
+                backgroundColor,
+                background,
+                ratio:
+                  (Math.max(background, foreground) + 0.05) /
+                  (Math.min(background, foreground) + 0.05),
+              };
+            };
+            return {
+              header: measure(
+                root.querySelector(".calendar-headers > :first-child"),
+              ),
+              events: [
+                ...root.querySelectorAll(".calendar-event:not(.is-released)"),
+              ].map(measure),
+            };
+          });
+        const cardWeights = () =>
+          native.evaluate((card) =>
+            [".event-time", ".event-service", ".event-client"].map((selector) =>
+              Number(getComputedStyle(card.querySelector(selector)).fontWeight),
+            ),
+          );
+        const weights = await cardWeights();
+        assert.ok(
+          weights[0] === 400 && weights[1] >= 600 && weights[2] <= 500,
+          JSON.stringify(weights),
+        );
+        const light = await contrast();
+        const cardWidth = (await native.boundingBox()).width;
+        const mobileView = device === compactCalendarPhone;
+        if (mobileView) await page.locator("#calendar-view-options").click();
+        const appearance = page.getByRole("checkbox", {
+          name: "Dark calendar",
+          exact: true,
+        });
+        assert.equal(await appearance.isChecked(), false);
+        await appearance.check();
+        if (mobileView) await page.locator("#drawer-close").click();
+        await renderedFrames(page);
+        const dark = await contrast();
+        assert.ok(dark.header.background < light.header.background / 3);
+        assert.ok(
+          dark.header.ratio >= 4.5 &&
+            dark.events.every(({ ratio }) => ratio >= 4.5),
+        );
+        assert.ok(
+          new Set(dark.events.map(({ backgroundColor }) => backgroundColor))
+            .size >= 4,
+        );
+        assert.equal(
+          (await native.boundingBox()).width,
+          cardWidth,
+          "Switching appearance preserves card width",
+        );
+        await assertTimeFits();
+        assert.deepEqual(await cardWeights(), weights);
+        if (mobileView) {
+          const fullTreatment = await native
+            .locator(".event-service")
+            .evaluate((title) => title.scrollHeight <= title.clientHeight + 3);
+          assert.ok(
+            fullTreatment,
+            "The full treatment fits on the compact phone card",
+          );
+        }
+        await capture(page, `${device.name}-calendar-dark`);
+
         if (device === desktop) {
           await native.hover();
           const tooltip = page.getByRole("tooltip");
@@ -5202,6 +5307,22 @@ try {
           await summary.locator(".appointment-client-symbol").textContent(),
           "🏳️‍🌈",
         );
+        if (mobileView) {
+          await page.locator("#drawer-close").click();
+          await page.locator("#calendar-view-options").click();
+          await page
+            .getByRole("checkbox", { name: "Show client names", exact: true })
+            .uncheck();
+          assert.equal(await appearance.isChecked(), true);
+          await capture(page, "phone-calendar-dark-options");
+          await page.locator("#drawer-close").click();
+          await renderedFrames(page);
+          assert.equal(
+            await native.locator(".event-client").isVisible(),
+            false,
+          );
+          await capture(page, "phone-calendar-dark-no-client-names");
+        }
         assert.equal(f.writes.length + f.blockWrites.length, 0);
       },
     );
@@ -5306,7 +5427,7 @@ try {
   }
   for (const device of [desktop, compactCalendarPhone]) {
     await scenario(
-      "calendar client-name preference persists without changing the date or fetching the grid",
+      "calendar client-name preference persists independently of Dark calendar",
       device,
       async ({ page, f, open }) => {
         if (device.mobile) f.role = "reception";
@@ -5325,6 +5446,18 @@ try {
         f.calendarHistory = [imported];
 
         await open();
+        const clientStyles = () =>
+          page.locator("#client-search").evaluate((field) => {
+            const style = getComputedStyle(field);
+            return [
+              style.backgroundColor,
+              style.color,
+              getComputedStyle(document.body).backgroundColor,
+            ];
+          });
+        await navigate(page, "clients");
+        const lightClientStyles = await clientStyles();
+        await navigate(page, "calendar");
         await selectMode(page, "therapists");
         const card = (a) => page.locator(`[data-appointment="${a.id}"]`);
         await card(native).waitFor();
@@ -5360,8 +5493,14 @@ try {
           });
         };
         const closeDrawer = () => page.locator("#drawer-close").click();
+        const appearance = page.getByRole("checkbox", {
+          name: "Dark calendar",
+          exact: true,
+        });
 
         const on = await toggle();
+        assert.equal(await on.isChecked(), true);
+        await appearance.check();
         assert.equal(await on.isChecked(), true);
         await assertNames(true);
         await on.uncheck();
@@ -5410,11 +5549,19 @@ try {
         const restoredReads = reads();
         const off = await toggle();
         assert.equal(await off.isChecked(), false);
+        assert.equal(await appearance.isChecked(), true);
         await off.check();
+        assert.equal(await appearance.isChecked(), true);
         if (device.mobile) await closeDrawer();
         await renderedFrames(page);
         await assertNames(true);
         assert.equal(reads(), restoredReads);
+        await navigate(page, "clients");
+        assert.deepEqual(
+          await clientStyles(),
+          lightClientStyles,
+          "Dark calendar leaves Clients in the original theme",
+        );
         assert.equal(f.writes.length, 0);
       },
     );
