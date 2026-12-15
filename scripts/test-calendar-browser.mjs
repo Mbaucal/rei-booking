@@ -5201,8 +5201,12 @@ try {
         const contrast = () =>
           page.locator(".calendar-card").evaluate((root) => {
             const ctx = document.createElement("canvas").getContext("2d");
-            const luminance = (color) => {
+            const luminance = (color, underneath) => {
               ctx.clearRect(0, 0, 1, 1);
+              if (underneath) {
+                ctx.fillStyle = underneath;
+                ctx.fillRect(0, 0, 1, 1);
+              }
               ctx.fillStyle = color;
               ctx.fillRect(0, 0, 1, 1);
               return [...ctx.getImageData(0, 0, 1, 1).data]
@@ -5216,25 +5220,49 @@ try {
                   return sum + linear * [0.2126, 0.7152, 0.0722][index];
                 }, 0);
             };
-            const measure = (element) => {
-              const { color, backgroundColor } = getComputedStyle(element);
+            const ratio = (a, b) =>
+              (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+            const measure = (element, surface = element) => {
+              const { color, fontWeight } = getComputedStyle(element);
+              const { backgroundColor } = getComputedStyle(surface);
               const background = luminance(backgroundColor);
-              const foreground = luminance(color);
               return {
                 backgroundColor,
                 background,
-                ratio:
-                  (Math.max(background, foreground) + 0.05) /
-                  (Math.min(background, foreground) + 0.05),
+                fontWeight,
+                ratio: ratio(background, luminance(color)),
               };
             };
+            const headers = root.querySelector(".calendar-headers");
+            const timeAxis = root.querySelector(".time-axis");
+            const grid = getComputedStyle(root);
+            const gridBackground = luminance(grid.backgroundColor);
+            const gridContrast = (variable) => {
+              const color = grid.getPropertyValue(variable).trim();
+              return color
+                ? ratio(gridBackground, luminance(color, grid.backgroundColor))
+                : 0;
+            };
             return {
-              header: measure(
-                root.querySelector(".calendar-headers > :first-child"),
+              header: measure(headers.firstElementChild),
+              resourceDetail: measure(headers.querySelector("small"), headers),
+              hour: measure(timeAxis.querySelector(".time-hour"), timeAxis),
+              halfHour: measure(
+                timeAxis.querySelector(".time-half-hour"),
+                timeAxis,
               ),
+              noShow: measure(
+                root.querySelector(".is-no-show .event-history-status"),
+              ),
+              headerAgainstGrid: ratio(
+                luminance(getComputedStyle(headers).backgroundColor),
+                gridBackground,
+              ),
+              quarterLine: gridContrast("--calendar-grid-line"),
+              unavailable: gridContrast("--calendar-inactive-stripe-alt"),
               events: [
                 ...root.querySelectorAll(".calendar-event:not(.is-released)"),
-              ].map(measure),
+              ].map((card) => measure(card)),
             };
           });
         const cardWeights = () =>
@@ -5262,9 +5290,35 @@ try {
         await renderedFrames(page);
         const dark = await contrast();
         assert.ok(dark.header.background < light.header.background / 3);
+        for (const label of [
+          "header",
+          "resourceDetail",
+          "hour",
+          "halfHour",
+          "noShow",
+        ])
+          assert.ok(
+            dark[label].ratio >= 4.5,
+            `${label} contrast ${dark[label].ratio.toFixed(2)}:1`,
+          );
+        for (const time of [dark.hour, dark.halfHour])
+          assert.equal(
+            time.fontWeight,
+            "400",
+            "Hour labels use regular weight",
+          );
+        assert.ok(dark.events.every(({ ratio }) => ratio >= 4.5));
         assert.ok(
-          dark.header.ratio >= 4.5 &&
-            dark.events.every(({ ratio }) => ratio >= 4.5),
+          dark.headerAgainstGrid >= 1.1,
+          "Header is distinct from the open grid",
+        );
+        assert.ok(
+          dark.quarterLine >= 1.5,
+          "Quarter-hour rules are visible on the open grid",
+        );
+        assert.ok(
+          dark.unavailable >= 1.25,
+          "Unavailable stripes are distinct from open time",
         );
         assert.ok(
           new Set(dark.events.map(({ backgroundColor }) => backgroundColor))
@@ -5322,6 +5376,25 @@ try {
             false,
           );
           await capture(page, "phone-calendar-dark-no-client-names");
+        }
+        if (device === desktop) {
+          await page.locator("#drawer-close").click();
+          f.appointments = [];
+          f.calendarHistory = [];
+          f.blocks = [];
+          await refreshCalendar(page);
+          await page
+            .locator(".calendar-event")
+            .first()
+            .waitFor({ state: "detached" });
+          await page.locator("#calendar-scroll").evaluate(
+            (el, top) => {
+              el.scrollTop = top;
+            },
+            await pixelAt(page, 510),
+          );
+          await renderedFrames(page);
+          await capture(page, "desktop-calendar-dark-empty");
         }
         assert.equal(f.writes.length + f.blockWrites.length, 0);
       },
