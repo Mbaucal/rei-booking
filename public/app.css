@@ -3636,41 +3636,60 @@ body:has(.is-rescheduling) .calendar-today-floating {
       .drawer:has(.calendar-mobile-options)
     )
 ) {
-  --bg: #15221e;
-  --panel: #1e2d27;
-  --line: #394e43;
-  --control: #668073;
-  --green: #d9ecde;
-  --green-dark: #eff6ee;
-  --ink: #e9eee6;
-  --muted: #bac8bd;
+  --bg: #303c39;
+  --panel: #3b4845;
+  --line: #566965;
+  --control: #879a94;
+  --green: #f5f9f7;
+  --green-dark: #fff;
+  --ink: #f2f6f4;
+  --muted: #dce6e2;
   --gold: #ebca80;
-  --calendar-primary-fill: #bfd8c1;
-  --calendar-primary-ink: #183024;
-  --calendar-segments-fill: #192821;
-  --calendar-overlay-edge: #647e70;
-  --calendar-hover-fill: #30453b;
+  --calendar-primary-fill: #d0e4d6;
+  --calendar-primary-ink: #23362d;
+  --calendar-segments-fill: #34423e;
+  --calendar-overlay-edge: #7e928b;
+  --calendar-hover-fill: #4d605a;
   color: var(--ink);
   color-scheme: dark;
 }
 .shell[data-page="calendar"][data-calendar-theme="dark"] {
-  --calendar-grid-line: #31443a;
-  --calendar-inactive-stripe: #293c32b8;
-  --calendar-inactive-stripe-alt: #32483bb8;
-  --calendar-inactive-ink: #bfcdc4;
+  --calendar-grid-line: #546863;
+  --calendar-inactive-stripe: #23302de6;
+  --calendar-inactive-stripe-alt: #2b3734e6;
+  --calendar-inactive-ink: #dae4e0;
   --calendar-slot-highlight: #ebca8030;
   --calendar-slot-highlight-edge: #ebca8085;
   background: var(--bg);
 }
 .shell[data-page="calendar"][data-calendar-theme="dark"] > .rail {
-  background: #14251e;
+  background: #293632;
+}
+.shell[data-page="calendar"][data-calendar-theme="dark"]
+  .rail
+  nav
+  button.active {
+  background: var(--calendar-hover-fill);
 }
 .shell[data-page="calendar"][data-calendar-theme="dark"]
   :is(.calendar-headers, .calendar-headers > div:first-child, .time-axis) {
-  background: #26382f;
+  background: #475752;
+}
+.shell[data-page="calendar"][data-calendar-theme="dark"]
+  .calendar-headers
+  > div {
+  color: var(--green-dark);
+}
+.shell[data-page="calendar"][data-calendar-theme="dark"]
+  .calendar-headers
+  small {
+  font-size: 11px;
 }
 .shell[data-page="calendar"][data-calendar-theme="dark"] .calendar-scroll {
   scrollbar-color: var(--control) var(--panel);
+}
+.shell[data-page="calendar"][data-calendar-theme="dark"] .time-axis span {
+  font-size: clamp(11px, 1vw, 12px);
 }
 .shell[data-page="calendar"][data-calendar-theme="dark"] .time-half-hour {
   color: var(--muted);
@@ -3678,7 +3697,7 @@ body:has(.is-rescheduling) .calendar-today-floating {
 .shell[data-page="calendar"][data-calendar-theme="dark"]
   .calendar-headers
   .avatar {
-  background: #365044;
+  background: #596e65;
   color: var(--green-dark);
 }
 .shell[data-page="calendar"][data-calendar-theme="dark"]
