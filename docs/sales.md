@@ -2,19 +2,21 @@
 
 ## Included
 
-Owner navigation: **Sales → Gift vouchers → New sale**. The register searches voucher code, buyer name or recipient display name and filters the sale date in Europe/Belgrade. It has pagination, a filtered total and CSV export. A sale can contain 1–20 independently personalised vouchers. Current active treatment variants supply the exact treatment name, duration and price; an explicit custom RSD amount is also available.
+The owner and reception can issue vouchers from **Sales → Gift vouchers → New sale**. A sale can contain 1–20 independently personalised vouchers. Current active treatment variants supply the exact treatment name, duration and price. Staff can also choose a custom RSD amount.
+
+The owner's register searches voucher code, buyer name or recipient display name and filters by sale date in Europe/Belgrade, with pagination, filtered totals and CSV export. Reception sees **Today’s voucher sales** and can enter a full code in **Find voucher** to open one previously issued Rei voucher. The code opens the voucher and its use records. Original sale details are available to reception for sales made today. Imported Fresha sales are accounting records in the historical report.
 
 The buyer is optional. Choose an existing client or stage a new client in the cart; a new client, the sale, all vouchers and audit records commit together. Duplicate client contacts reject the entire transaction. The buyer never determines the delivery address automatically. After issuance, **Use buyer’s email** is an explicit optional action in the email form; there are no automatic CC/BCC recipients.
 
-Each voucher has a random 96-bit, unique code and an immutable copy of its treatment/amount, price, recipient display name, gift sender, message, validity and design. Treatments are checked again by a database trigger during checkout, preventing issuance using a concurrently changed menu. The owner must choose a validity date or explicitly choose **No expiry date** for each voucher. This does not establish a salon-wide expiry policy.
+Each voucher has a unique code and an immutable copy of its treatment or amount, price, recipient display name, gift sender, message, validity and design. Treatments are checked again by a database trigger during checkout, preventing issuance using a concurrently changed menu. Staff choose a validity date or **No expiry date** for each voucher.
 
-Design controls: ivory/forest brand palette, centred/personal-letter layout, title, terms/instructions, message and optional treatment price. The original logo is used. Saved defaults affect future vouchers only. A server-rendered preview is required by the cart interface before adding a voucher. Issued vouchers can be printed or saved as PDF through the browser’s print dialog; there is no separate generated PDF attachment in this release.
+Design controls cover the ivory or forest brand palette, centred or personal-letter layout, title, terms, message and optional treatment price. The original logo is used. The owner can save defaults for future vouchers. A server-rendered preview is required by the cart interface before adding a voucher. The owner and reception can print or save an issued voucher as PDF through the browser's print dialog.
 
 ## Payments, retries and reports
 
 Checkout records a payment already received externally (cash, card, bank transfer or other, with an optional reference). It does not charge a card or connect to a payment terminal. Completing a sale issues the vouchers in the same D1 transaction. A unique request ID and normalized payload hash ensure concurrent or interrupted retries return the original sale. A changed payload cannot reuse a completed request ID. A browser network failure freezes the submitted cart and offers **Retry same checkout**.
 
-The Sales register measures voucher sales. Existing Dashboard/Reports continue to measure completed treatment performance and do not add gift sales to those figures. Payment, issuance and redemption are distinct events; a combined cash/revenue report is not implemented here.
+The Sales register tracks voucher sales. Reception’s **Reports** screen shows today's voucher and package sales and completed treatment revenue as separate totals. The treatment total uses recorded discounted prices and excludes amounts covered by a voucher or package. Full financial reports, bonuses and exports are available to the owner.
 
 ## Voucher use
 
@@ -22,7 +24,7 @@ The Sales register measures voucher sales. Existing Dashboard/Reports continue t
 
 ## Cancellation, refunds and corrected details
 
-Open a voucher and use **Void erroneous voucher**, **Record refund** or **Correct details**. Net sales excludes voided, replaced and fully refunded codes. All records includes the reasons and adjusted amounts. Partial refunds retain the used amount in net sales. Sale-date filters include later adjustments to those original sales, not cash movement by adjustment date. See [voucher changes](voucher-changes.md) for exact eligibility and owner workflow.
+Open a voucher and use **Void erroneous voucher**, **Record refund** or **Correct details**. Net sales excludes voided, replaced and fully refunded codes. All records includes the reasons and adjusted amounts. Partial refunds retain the used amount in net sales. Sale-date filters include later adjustments to those original sales, not cash movement by adjustment date. See [voucher changes](voucher-changes.md) for eligibility and the workflows available to the owner and reception.
 
 ## Email delivery
 
@@ -36,11 +38,10 @@ Email API errors shown to the browser use generic codes; keys, raw provider erro
 
 ## Deliberate remaining scope
 
-- Sales is owner-only in this slice. Reception retains the approved no-financial-access policy; a narrower permission to sell vouchers needs an explicit decision.
 - [Voucher use and balances](voucher-redemption.md) are implemented in v0.4, including completed appointment links and audited corrections. Voids, refunds already paid outside the app and corrected reissues are implemented in v0.5. Package rules, payment processing, transfers, reservations and treatment substitution remain pending.
 - The final recipient design, expiry/transfer rules and PDF-attachment versus other delivery formats remain reviewable decisions.
 - Browser/device visual acceptance, actual DNS verification, sender secrets and a user-authorized end-to-end delivery test are still required. Automated tests use fictional recipients and a mock provider; no real email has been sent.
 
-`0003_sales.sql` is additive and creates only new tables, indexes and triggers. It is installed automatically when an authenticated owner opens Sales, preserving existing clients, accounts, appointments and reports. The same migration can subsequently be applied by Wrangler without changing records.
+`0003_sales.sql` is additive and creates only new tables, indexes and triggers. It is installed automatically when an authorized user opens Sales, preserving existing clients, accounts, appointments and reports. The same migration can subsequently be applied by Wrangler without changing records.
 
 Official references: [Resend send API](https://resend.com/docs/api-reference/emails/send-email), [idempotency](https://resend.com/docs/dashboard/emails/idempotency-keys), [signed callbacks](https://resend.com/docs/webhooks/verify-webhooks-requests), [Svix manual verification and test vector](https://docs.svix.com/receiving/verifying-payloads/how-manual).

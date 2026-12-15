@@ -1,18 +1,20 @@
 # Voucher cancellation and corrections — release 0.5
 
-## Owner workflow
+## Updating a voucher
 
-Open **Sales → Gift vouchers**, choose a code, then select:
+Open **Sales → Gift vouchers** and select the voucher. Reception can use today's register or enter the full code of an existing Rei voucher in **Find voucher**. The owner can search the full register. Available actions depend on the voucher's balance and status.
 
 - **Void erroneous voucher** for an incorrect or duplicate entry with no separate payment to return. Only an unused voucher qualifies. Give a reason and confirm; its code becomes invalid and its net sale is zero.
 - **Record refund** after returning the money outside this application. Select how it was returned, optionally record a reference, give a reason and confirm. The entire remaining balance is closed. An amount voucher that was partly used keeps its used value in net sales. This button records a refund; it does not send money or operate a card terminal.
 - **Correct details** for recipient/sender names, gift message, design or validity. Only an unused voucher qualifies. Review the preview and confirm. A new code with the same treatment, duration, original price and sale replaces the old code. The original issued copy is retained, and no new payment is recorded. Archived or repriced menu items retain their originally purchased entitlement. Send the corrected voucher separately; correction does not send an email.
 
-To change the treatment or monetary value, void an erroneous sale or record a real refund, then create the correct sale. Fully used vouchers have no remaining balance to refund. If a use was recorded incorrectly, correct that use first. Closed vouchers cannot be reopened by reversing their old use records. Expired but unused value may be refunded or corrected by the owner; the software does not impose a salon refund or expiry policy.
+To change the treatment or monetary value, void an erroneous sale or record a real refund, then create the correct sale. Fully used vouchers have no remaining balance to refund. If a use was recorded incorrectly, correct that use first. Closed vouchers cannot be reopened by reversing their old use records. An eligible voucher with expired, unused value may be refunded or corrected by the owner or reception according to salon policy.
 
 ## Register, totals and exports
 
-**Net sales** is the default register and CSV view. It omits codes with zero net sale value: voided, fully refunded and replaced codes. Partially refunded vouchers remain at their used value. **All records** shows the complete issued-code history, including original and replacement links, reasons, actor, time and recorded refund method/reference. Closing a voucher is an adjustment, not a destructive deletion of its sale.
+**Net sales** is the owner's default register and CSV view. It omits codes with zero net sale value: voided, fully refunded and replaced codes. Partially refunded vouchers remain at their used value. The owner's **All records** view shows the complete issued-code history, including original and replacement links, reasons, actor, time and recorded refund method/reference. Closing a voucher is an adjustment, not a destructive deletion of its sale.
+
+Reception's register is limited to the current Belgrade sale date. A full-code lookup can open an older voucher and its eligible actions. Sale details for earlier dates and CSV export are available to the owner.
 
 For a complete sale or unfiltered sale-date cohort: original voucher value − voids − refunds = net sales. Replacement chains contribute original value once through their final code. Code/recipient searches intentionally narrow totals to only the matching rows. The original payment is retained in sale details alongside the adjusted net total.
 
@@ -22,7 +24,7 @@ Date filters select the **original sale date in Europe/Belgrade**, with all late
 
 One immutable closure per voucher is guarded by the database. Balance, unused-voucher eligibility and remaining refund amount are checked in the same transaction as the closure. Corrected code creation is atomic with invalidating the old code. Simultaneous voucher use and closure cannot both succeed. Identical retried actions return the saved result, while changed payloads cannot reuse that request identifier. The browser offers **Retry same action** after an uncertain response; review the voucher before beginning another action.
 
-Owner session, origin and CSRF checks apply to previews and writes. Reception and therapists cannot call these financial APIs. Audit/history records preserve the original voucher and reason. Additive migration `0005_voucher_changes.sql` can be applied repeatedly; existing records and account access are retained.
+Role, session, origin and CSRF checks apply. The owner and reception can preview and confirm eligible changes. The audit records the original voucher, reason, staff member and time. Additive migration `0005_voucher_changes.sql` can be applied repeatedly and preserves existing records and account access.
 
 Closed codes are rejected by voucher redemption and new email sends. Print previews mark them invalid. Previously accepted emails cannot be recalled, and an email already in flight may still arrive; its closed code remains unusable. The new code has its own independently addressed email preview. No actual email was sent during development.
 
@@ -35,5 +37,6 @@ With fictional test data, open Sales on laptop/tablet/mobile and check:
 3. Correct a name/design: preview, issue, then verify the new code, unchanged sale total and linked old code marked Replaced.
 4. Repeat a save after an interrupted response; the action must not duplicate. Attempt simultaneous use/cancellation from two sessions; only one can succeed.
 5. Reopen closed codes and confirm print invalidation, disabled email/use and preserved history.
+6. As reception, find an older voucher by its complete code, issue an eligible correction and open the new code. Check that reception still sees only today's sales in the register.
 
 Automated Worker/D1 checks cover eligibility, permissions, repeated migrations, concurrent actions, idempotency, CSV/totals, email suppression and immutable history. Hosted visual/device acceptance remains pending.

@@ -6,6 +6,7 @@ import { resolve } from "node:path";
 import { Miniflare, Log, LogLevel, convertV4MiniflareOptions } from "miniflare";
 import { digest, token } from "../src/security.mjs";
 import { SALES_SCHEMA } from "../src/sales-schema.mjs";
+import { belgradeToday } from "../src/reports.mjs";
 import { DEFAULT_DESIGN } from "../src/voucher-render.mjs";
 import { sendDelivery, verifyWebhook } from "../src/voucher-email.mjs";
 
@@ -52,6 +53,7 @@ test("Sales Worker + D1: atomic checkout, immutable gifts and independently addr
     convertV4MiniflareOptions({
       modules: [
         "worker.mjs",
+        "reception-today.mjs",
         "massage-packages.mjs",
         "massage-package-schema.mjs",
         "account-access.mjs",
@@ -467,15 +469,15 @@ test("Sales Worker + D1: atomic checkout, immutable gifts and independently addr
         )
         .bind(therapist.data.id)
         .run();
-      for (const role of ["reception", "therapist"])
-        for (const path of [
-          "/sales/settings",
-          "/sales/vouchers",
-          "/sales/vouchers.csv",
-          `/sales/vouchers/${voucherId}/print`,
-          `/sales/orders/${saleId}`,
-        ])
-          assert.equal((await rawRequest(path, role)).status, 403);
+      for (const path of [
+        "/sales/settings",
+        "/sales/checkout-options",
+        "/sales/vouchers",
+        "/sales/vouchers.csv",
+        `/sales/vouchers/${voucherId}/print`,
+        `/sales/orders/${saleId}`,
+      ])
+        assert.equal((await rawRequest(path, "therapist")).status, 403);
       assert.equal(
         (
           await request("/sales/checkout", "owner", "POST", payload(), {
@@ -483,6 +485,173 @@ test("Sales Worker + D1: atomic checkout, immutable gifts and independently addr
           })
         ).status,
         403,
+      );
+    },
+  );
+  await t.test(
+    "reception sells and prints today's vouchers with scoped receipts and no historical register",
+    async () => {
+      const asReception = (path, method = "GET", body) =>
+        request(path, "reception", method, body);
+      assert.deepEqual((await asReception("/sales/checkout-options")).data, {
+        design: template.design,
+      });
+      assert.equal((await asReception("/sales/vouchers.csv")).status, 403);
+      assert.equal(
+        (await asReception("/sales/settings", "PUT", {})).status,
+        403,
+      );
+
+      const body = payload({
+        items: [item({ kind: "amount", recipientName: "Reception gift" })],
+      });
+      const first = await asReception("/sales/checkout", "POST", body);
+      assert.equal(first.status, 201, JSON.stringify(first.data));
+      const sale = first.data.sale;
+      const voucher = sale.vouchers[0];
+      assert.equal(sale.buyerEmail, undefined);
+      assert.equal(sale.paymentReference, undefined);
+      assert.equal(
+        (await asReception("/sales/checkout", "POST", body)).data.replayed,
+        true,
+      );
+      assert.equal(
+        (await asReception("/sales/orders/" + sale.id)).data.sale.id,
+        sale.id,
+      );
+      assert.equal(
+        (await rawRequest(`/sales/vouchers/${voucher.id}/print`, "reception"))
+          .status,
+        200,
+      );
+      assert.equal(
+        (await request("/sales/orders/" + sale.id)).data.sale.paymentReference,
+        body.paymentReference,
+      );
+      assert.equal(
+        (
+          await db
+            .prepare(
+              "SELECT actor_id FROM audit_log WHERE action='complete_sale' AND entity_id=?",
+            )
+            .bind(sale.id)
+            .first()
+        ).actor_id,
+        "reception",
+      );
+
+      const past = "2000-01-02T10:30:00.000Z";
+      const code = "R-CASH-PAST";
+      await db.batch([
+        db
+          .prepare(
+            `INSERT INTO sales(id,reference,request_id,request_hash,buyer_name,buyer_email,payment_method,payment_reference,total_cents,created_by,created_at)
+        VALUES('old-sale','OLD-REFERENCE','old-checkout','old-hash','Previous buyer','old-buyer@example.test','card','old payment reference',200000,'owner',?)`,
+          )
+          .bind(past),
+        db
+          .prepare(
+            `INSERT INTO gift_vouchers(id,sale_id,code,kind,service_name,price_cents,recipient_name,sender_name,message,design_json,issued_at)
+        VALUES('old-voucher','old-sale',?,'amount','Custom amount',200000,'Previous recipient','','',?,?)`,
+          )
+          .bind(code, JSON.stringify(DEFAULT_DESIGN), past),
+      ]);
+      const register = await asReception(
+        `/sales/vouchers?from=${belgradeToday()}&view=all`,
+      );
+      assert.equal(register.status, 200);
+      assert.ok(
+        register.data.vouchers.some((entry) => entry.id === voucher.id),
+      );
+      assert.ok(
+        register.data.vouchers.every(
+          (entry) => !entry.buyerEmail && !entry.paymentReference,
+        ),
+      );
+      assert.equal(
+        (await asReception("/sales/vouchers?q=" + code)).data.count,
+        0,
+      );
+      assert.equal(
+        (await asReception("/sales/vouchers?from=2000-01-02")).status,
+        403,
+      );
+      assert.equal((await asReception("/sales/orders/old-sale")).status, 404);
+      assert.equal(
+        (await asReception("/sales/vouchers/old-voucher")).status,
+        404,
+      );
+      assert.equal(
+        (await asReception("/sales/vouchers/old-voucher?code=" + voucher.code))
+          .status,
+        404,
+      );
+      assert.equal(
+        (await rawRequest("/sales/vouchers/old-voucher/print", "reception"))
+          .status,
+        404,
+      );
+      const found = await asReception(
+        "/sales/voucher-lookup?code=" + code.toLowerCase(),
+      );
+      assert.equal(found.data.voucher.id, "old-voucher");
+      assert.equal(found.data.voucher.saleId, undefined);
+      const detail = await asReception(
+        "/sales/vouchers/old-voucher?code=" + code,
+      );
+      assert.equal(detail.data.voucher.code, code);
+      assert.equal(detail.data.sale, undefined);
+      assert.deepEqual(detail.data.deliveries, []);
+      const owner = await request("/sales/orders/old-sale");
+      assert.equal(owner.data.sale.buyerEmail, "old-buyer@example.test");
+
+      const correction = {
+        kind: "replaced",
+        requestId: randomUUID(),
+        reason: "Correct recipient spelling",
+        expectedRemainingCents: 200000,
+        confirmed: true,
+        details: {
+          recipientName: "Corrected recipient",
+          expiresOn: null,
+          design: DEFAULT_DESIGN,
+        },
+      };
+      assert.equal(
+        (
+          await asReception(
+            "/sales/vouchers/old-voucher/change",
+            "POST",
+            correction,
+          )
+        ).status,
+        404,
+      );
+      assert.equal(
+        (
+          await asReception(
+            "/sales/vouchers/old-voucher/correction-preview?code=" + code,
+            "POST",
+            correction,
+          )
+        ).status,
+        200,
+      );
+      const fixed = await asReception(
+        "/sales/vouchers/old-voucher/change?code=" + code,
+        "POST",
+        correction,
+      );
+      assert.equal(fixed.status, 201, JSON.stringify(fixed.data));
+      const replacement = await asReception(
+        "/sales/vouchers/" + fixed.data.replacementId,
+      );
+      assert.equal(replacement.data.voucher.code, fixed.data.replacementCode);
+      assert.equal(replacement.data.sale, undefined);
+      assert.equal(
+        (await asReception("/sales/vouchers?q=" + fixed.data.replacementCode))
+          .data.count,
+        0,
       );
     },
   );
