@@ -98,8 +98,7 @@ export function appointmentDetailsHTML(
     a.clientName || (a.clientId ? "Client name unavailable" : "Walk-in");
   const context =
     operator && a.clientId && clientCalendarContextHTML(clientContext, role);
-  const price =
-    role === "owner" && Number.isSafeInteger(a.netCents) && a.netCents >= 0;
+  const price = operator && Number.isSafeInteger(a.netCents) && a.netCents >= 0;
   const fullPrice =
     price && Number.isSafeInteger(a.grossCents) && a.grossCents > a.netCents;
   const packagePayment =

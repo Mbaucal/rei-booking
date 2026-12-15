@@ -119,6 +119,7 @@ export async function changeVoucher(db, user, id, body, validateDesign) {
     kind: entry.kind,
     voucherId: entry.voucher_id,
     replacementId: entry.replacement_id || null,
+    replacementCode: entry.replacement_code || null,
   });
   const existing = await replay();
   if (existing) return response(existing, true);
@@ -128,12 +129,12 @@ export async function changeVoucher(db, user, id, body, validateDesign) {
     kind,
     voucher_id: id,
     replacement_id: kind === "replaced" ? randomUUID() : null,
+    replacement_code:
+      kind === "replaced"
+        ? "REI-" +
+          randomBytes(12).toString("hex").toUpperCase().match(/.{4}/g).join("-")
+        : null,
   };
-  const code =
-    kind === "replaced"
-      ? "REI-" +
-        randomBytes(12).toString("hex").toUpperCase().match(/.{4}/g).join("-")
-      : null;
   try {
     await db
       .prepare(
@@ -151,7 +152,7 @@ export async function changeVoucher(db, user, id, body, validateDesign) {
         input.paymentMethod,
         input.paymentReference,
         entry.replacement_id,
-        code,
+        entry.replacement_code,
         input.details ? JSON.stringify(input.details) : null,
         user.id,
         new Date().toISOString(),

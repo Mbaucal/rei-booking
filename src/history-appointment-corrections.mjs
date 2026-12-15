@@ -7,7 +7,10 @@ import { ensureHistoryArchiveSchema } from "./history-archive-schema.mjs";
 import { ensureHistorySalonSchema } from "./history-salon-schema.mjs";
 import { ensureHistoryAppointmentCorrectionSchema } from "./history-appointment-correction-schema.mjs";
 import { historicalReportStatus } from "./history-reports.mjs";
-import { historySalonLabelKey } from "./history-salon.mjs";
+import {
+  historySalonLabelKey,
+  resolveHistoryNetSales,
+} from "./history-salon.mjs";
 import { digest, fail, readJSON, requireRole } from "./security.mjs";
 
 const conflict = "This imported appointment changed. Reopen it before saving.";
@@ -17,6 +20,9 @@ const choice = (value, values, label) => {
   if (!values.includes(value)) fail(400, `Choose a valid ${label}.`);
   return value;
 };
+const price = (value, label) =>
+  value === null ? null : integer(value, 0, 100000000, label);
+const priceFields = ["grossCents", "netCents"];
 const validators = {
   date: isoDate,
   start: (value) => integer(value, 0, 1439, "start time"),
@@ -34,6 +40,8 @@ const validators = {
   bed: (value) => (value === null ? null : integer(value, 0, 1, "table")),
   requestState: (value) =>
     choice(value, ["yes", "no", "unknown"], "request state"),
+  grossCents: (value) => price(value, "full price"),
+  netCents: (value) => price(value, "price after discount"),
   note: (value) => {
     const note = text(value, 2000, "note", true);
     if (note.includes("\0")) fail(400, "Enter a valid note.");
@@ -54,7 +62,27 @@ const version = (row, correctionId = row.correction_id) =>
 const nonemptyLabel = (...labels) =>
   labels.find((label) => typeof label === "string" && label.trim()) ?? null;
 
-async function readAppointment(db, id) {
+function sourceNetPrice(row) {
+  if (row.reference_lines !== 1) return null;
+  const amount = resolveHistoryNetSales(
+    {
+      currency: row.currency,
+      sourceNetSalesMinor: row.amount_minor,
+      raw: { netSales: row.raw_net_sales },
+      interpretation: { money: JSON.parse(row.money_json ?? "null") },
+    },
+    { currency: row.settings_currency, minorUnitDigits: row.settings_units },
+  );
+  if (amount.currency !== "RSD" || amount.amountMinor === null) return null;
+  const cents =
+    amount.minorUnitDigits > 2
+      ? amount.amountMinor / 10 ** (amount.minorUnitDigits - 2)
+      : amount.amountMinor * 10 ** (2 - amount.minorUnitDigits);
+  return Number.isSafeInteger(cents) && cents >= 0 ? cents : null;
+}
+
+async function readAppointment(db, id, role) {
+  const owner = role === "owner";
   const row = await stmt(
     db,
     `SELECT h.id,h.source,h.date,h.start_minute,h.duration,h.client_id,h.evidence_hash,
@@ -69,6 +97,19 @@ async function readAppointment(db, id) {
       json_extract(h.record_json,'$.requestState') AS source_request_state,
       COALESCE(json_extract(h.record_json,'$.note'),json_extract(h.record_json,'$.notes'),
         json_extract(h.record_json,'$.raw.note'),json_extract(h.record_json,'$.raw.notes')) AS source_note
+      ${
+        owner
+          ? `
+        ,json_extract(h.record_json,'$.sourceNetSalesMinor') AS amount_minor,
+        json_extract(h.record_json,'$.currency') AS currency,
+        json_extract(h.record_json,'$.raw.netSales') AS raw_net_sales,
+        json_extract(h.record_json,'$.interpretation.money') AS money_json,
+        (SELECT currency FROM history_salon_settings WHERE id=1) AS settings_currency,
+        (SELECT minor_unit_digits FROM history_salon_settings WHERE id=1) AS settings_units,
+        (SELECT COUNT(*) FROM history_archive a WHERE a.source=h.source AND a.ref_hash=h.ref_hash) AS reference_lines
+      `
+          : ""
+      }
      FROM history_appointments_effective h
      LEFT JOIN clients c ON c.id=h.client_id
      LEFT JOIN rooms r ON r.id=h.correction_room_id
@@ -77,6 +118,8 @@ async function readAppointment(db, id) {
     id,
   ).first();
   if (!row) fail(404, "Imported appointment not found.");
+  const sourceNetCents = owner ? sourceNetPrice(row) : null;
+  const overrides = JSON.parse(row.override_json ?? "{}");
   const [therapist, treatment] = await db.batch([
     stmt(
       db,
@@ -105,6 +148,8 @@ async function readAppointment(db, id) {
   const requestState = row.correction_request_state ?? row.source_request_state;
   return {
     row,
+    overrides,
+    sourceNetCents,
     values: {
       date: row.date,
       start: row.start_minute,
@@ -137,11 +182,18 @@ async function readAppointment(db, id) {
       note:
         row.correction_note ??
         (typeof row.source_note === "string" ? row.source_note : ""),
+      ...(owner
+        ? {
+            grossCents: overrides.grossCents ?? null,
+            netCents: overrides.netCents ?? sourceNetCents,
+          }
+        : {}),
     },
   };
 }
 
-async function normalizeChanges(db, body, values, previous) {
+async function normalizeChanges(db, body, appointment, role) {
+  const { values, overrides: previous, sourceNetCents } = appointment;
   const { changes } = body;
   if (
     Object.keys(body).some((key) => key !== "version" && key !== "changes") ||
@@ -155,6 +207,8 @@ async function normalizeChanges(db, body, values, previous) {
   for (const [key, value] of Object.entries(changes)) {
     if (!Object.hasOwn(validators, key))
       fail(400, "Only appointment details can be corrected here.");
+    if (priceFields.includes(key) && role !== "owner")
+      fail(403, "Only Owner can correct imported appointment prices.");
     const normalized = validators[key](value);
     if (
       (key === "serviceId" || key === "therapistId") &&
@@ -166,10 +220,19 @@ async function normalizeChanges(db, body, values, previous) {
       (key === "clientId" || key === "roomId") &&
       normalized === null &&
       !Object.hasOwn(previous, key);
+    if (priceFields.includes(key) && normalized === null) {
+      if (Object.hasOwn(previous, key)) edits[key] = null;
+      continue;
+    }
     if (normalized !== values[key] || clearOriginal) edits[key] = normalized;
   }
 
   const merged = { ...values, ...edits };
+  if (priceFields.some((field) => Object.hasOwn(edits, field))) {
+    const net = edits.netCents === null ? sourceNetCents : merged.netCents;
+    if (merged.grossCents !== null && net !== null && net > merged.grossCents)
+      fail(400, "The price after discount cannot exceed the full price.");
+  }
   if (merged.start + merged.duration > 1440)
     fail(400, "Choose a time and duration that end on the same day.");
   if (edits.roomId === null && !Object.hasOwn(edits, "bed")) edits.bed = null;
@@ -206,14 +269,14 @@ async function normalizeChanges(db, body, values, previous) {
   return edits;
 }
 
-async function saveAppointment(db, user, body, { row, values }) {
+async function saveAppointment(db, user, body, appointment) {
+  const { row, values, overrides: previous } = appointment;
   if (body.version !== version(row)) fail(409, conflict);
-  const previous = JSON.parse(row.override_json ?? "{}");
-  const edits = await normalizeChanges(db, body, values, previous);
+  const edits = await normalizeChanges(db, body, appointment, user.role);
   if (!Object.keys(edits).length)
     return Response.json({ date: values.date, version: version(row) });
   const overrides = { ...previous, ...edits };
-  for (const field of ["serviceId", "therapistId"])
+  for (const field of ["serviceId", "therapistId", ...priceFields])
     if (edits[field] === null) delete overrides[field];
   // Keep the edited time span valid even if a later source file changes duration.
   if (Object.hasOwn(edits, "start") || Object.hasOwn(edits, "duration")) {
@@ -282,7 +345,7 @@ export async function historyAppointmentCorrectionRoutes(
   await ensureHistoryAppointmentCorrectionSchema(db);
   await ensureHistorySalonSchema(db);
   const id = text(match[1], 100, "imported appointment");
-  const appointment = await readAppointment(db, id);
+  const appointment = await readAppointment(db, id, user.role);
   if (request.method === "GET")
     return Response.json({
       version: version(appointment.row),
