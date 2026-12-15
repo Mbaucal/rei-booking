@@ -5,6 +5,7 @@ import {
   appointmentPreviewPosition,
   mountAppointmentPreview,
 } from "../public/appointment-preview.js";
+import { avatar } from "../public/photos.js";
 
 const catalogue = {
   therapists: [
@@ -58,6 +59,40 @@ test("owner summary shows real allowed details and only supported actions", () =
   ])
     assert.ok(html.includes(value), value);
   assert.doesNotMatch(html, /Checkout|Repeat appointment|Recurrence/);
+});
+
+test("calendar initials keep whole emoji and combined letters in native and imported summaries", () => {
+  const esc = (value) => value.replaceAll("<", "&lt;");
+  for (const [initial, expected] of [
+    ["👩🏽‍🔧", "👩🏽‍🔧"],
+    ["🇷🇸", "🇷🇸"],
+    ["a\u0301", "A\u0301"],
+    ["f", "F"],
+    ["<", "&lt;"],
+  ]) {
+    const clientName = `${initial}x Fictional`;
+    for (const imported of [false, true]) {
+      const html = appointmentDetailsHTML(
+        { ...appointment, clientName, imported },
+        { role: "owner", catalogue },
+      );
+      assert.ok(
+        html.includes(
+          `class="appointment-client-symbol" aria-hidden="true">${expected}</span>`,
+        ),
+        `${imported ? "imported" : "native"}: ${clientName}`,
+      );
+      assert.ok(html.includes(esc(clientName)));
+    }
+    assert.equal(
+      avatar("clients", { name: clientName }, esc),
+      `<span class="avatar"><span>${esc(initial)}x</span></span>`,
+    );
+  }
+  assert.equal(
+    avatar("clients", {}, esc),
+    '<span class="avatar"><span>?</span></span>',
+  );
 });
 
 test("therapist rendering strips client identity, tag presence, notes, financial values and operator actions even from owner-shaped input", () => {

@@ -7,6 +7,7 @@ import { loadCalendarHistory } from "../src/calendar-history.mjs";
 import { readHistorySalonContext } from "../src/history-salon.mjs";
 import { defaultWeek } from "../src/domain.mjs";
 import { digest, token } from "../src/security.mjs";
+import { TREATMENT_COLOURS } from "../src/treatment-colours.mjs";
 
 function statements(input) {
   const out = [];
@@ -206,7 +207,10 @@ test("Imported calendar projection uses real D1 source evidence, explicit mappin
     },
   });
   await insert("different-duration", { start: 1080, duration: 90 });
-  await insert("other-day", { date: "2026-10-05" });
+  await insert("other-day", {
+    date: "2026-10-05",
+    record: { sourceServiceLabel: "🌿 Relaxing Aroma Oil 60min" },
+  });
 
   await t.test(
     "source appointments appear on their day before catalogue or client linking; no name guessing",
@@ -237,6 +241,14 @@ test("Imported calendar projection uses real D1 source evidence, explicit mappin
         "owner",
       );
       assert.equal(tomorrow.appointments[0].therapistId, unlinked.therapistId);
+      assert.equal(
+        tomorrow.appointments[0].serviceName,
+        "🌿 Relaxing Aroma Oil 60min",
+      );
+      assert.equal(
+        tomorrow.appointments[0].color,
+        TREATMENT_COLOURS.find(({ key }) => key === "aroma").color,
+      );
       assert.deepEqual(
         tomorrow.appointments.map((a) => a.id),
         ["history:other-day"],

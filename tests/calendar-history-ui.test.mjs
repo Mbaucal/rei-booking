@@ -228,18 +228,16 @@ test("source labels and status are escaped and untrusted colors cannot inject ma
     assert.match(html, /&lt;img/);
     assert.match(html, /--service:#708f89/);
   }
-  assert.match(
-    calendarHistoryEventHTML(
-      { ...history, status: "cancelled", sourceStatus: "Canceled" },
-      "owner",
-    ),
-    /is-released/,
+  const cancelled = calendarHistoryEventHTML(
+    { ...history, status: "cancelled", sourceStatus: "Canceled" },
+    "owner",
   );
-  assert.match(
-    calendarHistoryEventHTML(
-      { ...history, status: "no_show", sourceStatus: "No Show" },
-      "owner",
-    ),
-    /No Show/,
+  assert.match(cancelled, /is-released/);
+  assert.doesNotMatch(cancelled, /is-no-show/);
+  const noShow = calendarHistoryEventHTML(
+    { ...history, status: "no_show", sourceStatus: "No Show" },
+    "owner",
   );
+  assert.match(noShow, /is-released is-no-show/);
+  assert.match(noShow, /No Show/);
 });

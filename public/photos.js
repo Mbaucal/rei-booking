@@ -1,3 +1,5 @@
+import { leadingGraphemes } from "./display-text.js";
+
 // Only processed JPEGs leave the browser. Originals are never uploaded.
 const MAX_FILE = 10 * 1024 * 1024;
 export async function processPhoto(file) {
@@ -69,7 +71,7 @@ export function photoURL(kind, record) {
   return `/api/photos/${kind}/${encodeURIComponent(record.id)}?v=${record.photoVersion || 0}`;
 }
 export function avatar(kind, record, esc) {
-  const initials = esc(record.name?.slice(0, 2) || "?");
+  const initials = esc(leadingGraphemes(record.name, 2) || "?");
   return `<span class="avatar"><span>${initials}</span>${record.hasPhoto ? `<img src="${photoURL(kind, record)}" alt="" loading="lazy" decoding="async">` : ""}</span>`;
 }
 // Async image processing must not revive a removed selection or another profile.
@@ -139,7 +141,7 @@ export function mountPhotoEditor(container, record, kind, esc, isCurrent) {
     status = container.querySelector("[data-photo-status]"),
     file = container.querySelector("input");
   const paint = () => {
-    preview.innerHTML = `<span class="avatar"><span>${esc(record?.name?.slice(0, 2) || "?")}</span>${draft.value ? `<img src="${esc(draft.value)}" alt="Selected profile photo">` : ""}</span>`;
+    preview.innerHTML = `<span class="avatar"><span>${esc(leadingGraphemes(record?.name, 2) || "?")}</span>${draft.value ? `<img src="${esc(draft.value)}" alt="Selected profile photo">` : ""}</span>`;
     container.querySelector("[data-remove]").disabled = !draft.value;
     container.querySelector("[data-undo]").disabled =
       !draft.changed && !draft.busy;

@@ -25,6 +25,7 @@ import { mountCalendarReschedule } from "./calendar-reschedule.js";
 import {
   calendarEventContent,
   calendarEventLabelAttributes,
+  calendarTreatmentColour,
   fitCalendarClientNames,
   requestedTherapistHeart,
 } from "./calendar-event.js";
@@ -144,14 +145,18 @@ const calendarLayout = () =>
   mobileCalendarMedia.matches ? "mobile" : "desktop";
 const calendarModes = { mobile: "therapists", desktop: "all" };
 const calendarClientNamesKey = "rei-booking:calendar-show-client-names";
-function readCalendarClientNames() {
+const calendarDarkKey = "rei-booking:calendar-dark";
+function readCalendarPreference(key, defaultValue) {
   try {
-    return localStorage.getItem(calendarClientNamesKey) !== "false";
+    const saved = localStorage.getItem(key);
+    if (saved === "true" || saved === "false") return saved === "true";
   } catch {
-    return true;
+    // Use the default when storage is unavailable.
   }
+  return defaultValue;
 }
-let calendarClientNames = readCalendarClientNames();
+let calendarClientNames = readCalendarPreference(calendarClientNamesKey, true),
+  calendarDark = readCalendarPreference(calendarDarkKey, false);
 const showCalendarClientNames = () => calendarClientNames;
 let calendarLayoutKey = calendarLayout(),
   calendarRenderedWidth = 0,
@@ -956,10 +961,10 @@ function calendarLegendHTML() {
       .filter((s) => s.active)
       .map(
         (s) =>
-          `<span><i style="background:${esc(s.color)}"></i>${esc(s.name)} · ${s.duration} min</span>`,
+          `<span><i class="calendar-treatment-swatch" aria-hidden="true" style="--service:${esc(calendarTreatmentColour(s.color))}"></i>${esc(s.name)} · ${s.duration} min</span>`,
       )
       .join("") +
-    "<span>♥ Requested therapist</span><span>▧ Blocked time</span><span>✎ Note only</span>"
+    '<span>♥ Requested therapist</span><span><i class="calendar-block-swatch" aria-hidden="true"></i>Blocked time</span><span><i class="calendar-note-swatch" aria-hidden="true"></i>Note only</span><span><i class="calendar-no-show-swatch" aria-hidden="true"></i>No show</span>'
   );
 }
 function selectCalendarMode(mode) {
@@ -974,25 +979,43 @@ function selectCalendarMode(mode) {
   renderCalendarShell();
   renderCalendar();
 }
-function calendarClientNamesControl(id) {
-  if (!operator()) return "";
-  return `<label class="calendar-client-names"><input type="checkbox" id="${id}"${showCalendarClientNames() ? " checked" : ""}> Show client names</label>`;
+function calendarDisplayControls(prefix) {
+  const checkbox = (id, label, checked) =>
+    `<label class="calendar-display-option"><input type="checkbox" id="${prefix}-${id}"${checked ? " checked" : ""}> ${label}</label>`;
+  return (
+    (operator()
+      ? checkbox(
+          "show-client-names",
+          "Show client names",
+          showCalendarClientNames(),
+        )
+      : "") + checkbox("dark", "Dark calendar", calendarDark)
+  );
+}
+function saveCalendarPreference(key, control, value) {
+  try {
+    localStorage.setItem(key, String(value));
+  } catch {
+    // The preference still applies to this page when storage is unavailable.
+  }
+  for (const prefix of ["calendar", "mobile-calendar"]) {
+    const input = $(`${prefix}-${control}`);
+    if (input) input.checked = value;
+  }
+}
+function applyCalendarTheme() {
+  $("app").dataset.calendarTheme = calendarDark ? "dark" : "light";
+}
+function setCalendarDark(value) {
+  if (state.page !== "calendar") return;
+  calendarDark = value;
+  applyCalendarTheme();
+  saveCalendarPreference(calendarDarkKey, "dark", value);
 }
 function setCalendarClientNames(value) {
   if (!operator() || state.page !== "calendar") return;
   calendarClientNames = value;
-  try {
-    localStorage.setItem(calendarClientNamesKey, String(value));
-  } catch {
-    // The preference still applies to this page when storage is unavailable.
-  }
-  for (const id of [
-    "calendar-show-client-names",
-    "mobile-calendar-show-client-names",
-  ]) {
-    const input = $(id);
-    if (input) input.checked = value;
-  }
+  saveCalendarPreference(calendarClientNamesKey, "show-client-names", value);
   appointmentPreview?.dismiss();
   const shell = $("calendar-scroll").closest(".calendar-card");
   shell.classList.toggle("hide-client-names", !value);
@@ -1005,9 +1028,12 @@ function setCalendarClientNames(value) {
     );
   }
 }
-function bindCalendarClientNamesControl(id) {
-  $(id)?.addEventListener("change", (event) =>
+function bindCalendarDisplayControls(prefix) {
+  $(`${prefix}-show-client-names`)?.addEventListener("change", (event) =>
     setCalendarClientNames(event.currentTarget.checked),
+  );
+  $(`${prefix}-dark`).addEventListener("change", (event) =>
+    setCalendarDark(event.currentTarget.checked),
   );
 }
 function calendarOptions() {
@@ -1015,7 +1041,7 @@ function calendarOptions() {
   showDrawer(
     "Calendar view",
     "View and options",
-    `<div class="calendar-mobile-options"><div class="mobile-menu-list">${[
+    `<div class="calendar-mobile-options">${calendarDisplayControls("mobile-calendar")}<div class="mobile-menu-list">${[
       ["all", "All resources"],
       ["therapists", "Therapists"],
       ["rooms", "Rooms"],
@@ -1026,9 +1052,9 @@ function calendarOptions() {
       )
       .join(
         "",
-      )}</div>${calendarClientNamesControl("mobile-calendar-show-client-names")}<button type="button" class="btn" id="mobile-calendar-refresh">Refresh calendar</button><h3>Treatments and calendar key</h3><div class="legend calendar-options-legend">${calendarLegendHTML()}</div></div>`,
+      )}</div><button type="button" class="btn" id="mobile-calendar-refresh">Refresh calendar</button><h3>Treatments and calendar key</h3><div class="legend calendar-options-legend">${calendarLegendHTML()}</div></div>`,
   );
-  bindCalendarClientNamesControl("mobile-calendar-show-client-names");
+  bindCalendarDisplayControls("mobile-calendar");
   $("drawer-content")
     .querySelectorAll("[data-mobile-mode]")
     .forEach((button) => {
@@ -1085,6 +1111,7 @@ function calendarTreatmentSetupHTML() {
   return `<div class="calendar-setup-hint" id="calendar-treatment-setup" role="status"><p>${owner() ? "Add a treatment to start booking." : "Ask the owner to add treatments."}</p>${owner() ? '<button type="button" class="btn" id="calendar-treatment-add">Add treatment</button>' : ""}</div>`;
 }
 function renderCalendarShell() {
+  applyCalendarTheme();
   const oldScroll = $("calendar-scroll"),
     previousScroll = oldScroll?.dataset.initialized
       ? {
@@ -1114,15 +1141,7 @@ function renderCalendarShell() {
       )
       .join(
         "",
-      )}</div><button class="btn" id="calendar-refresh">Refresh</button>${calendarClientNamesControl("calendar-show-client-names")}</div></div>${operator() ? '<div class="calendar-add-actions"><button class="btn" id="calendar-block-add">Add blocked time</button><button class="btn primary" id="appointment-add">+ Add appointment</button></div>' : ""}</div><div class="calendar-card${operator() && !showCalendarClientNames() ? " hide-client-names" : ""}"><div class="calendar-meta"><span id="calendar-summary"></span><span>${operator() ? "Book in 15-minute steps · move in 5-minute steps · hold on touch" : "Full salon schedule · requested · read-only"}</span></div><div class="empty" id="calendar-load-state" hidden><p id="calendar-load-message" role="status"></p><button type="button" class="btn" id="calendar-load-retry" hidden>Try again</button></div><div class="calendar-scroll" id="calendar-scroll"><div class="calendar-grid" id="calendar-grid"><div class="calendar-headers" id="calendar-headers"></div><div class="calendar-body" id="calendar-body"></div></div></div></div><button class="btn calendar-today-floating" id="calendar-today-floating" aria-label="Return to today" ${state.date === today() ? "hidden" : ""}><svg width="21" height="21" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 2v4m8-4v4M3 9h18M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M9 15h6m-3-3v6" fill="none" stroke="currentColor" stroke-width="1.7"/></svg><span>Today</span></button><div class="legend">${state.catalogue.services
-      .filter((s) => s.active)
-      .map(
-        (s) =>
-          `<span><i style="background:${esc(s.color)}"></i>${esc(s.name)} · ${s.duration} min</span>`,
-      )
-      .join(
-        "",
-      )}<span>♥ Requested therapist</span><span>▧ Blocked time</span><span>✎ Note only</span></div>`;
+      )}</div><button class="btn" id="calendar-refresh">Refresh</button><div class="calendar-display-options">${calendarDisplayControls("calendar")}</div></div></div>${operator() ? '<div class="calendar-add-actions"><button class="btn" id="calendar-block-add">Add blocked time</button><button class="btn primary" id="appointment-add">+ Add appointment</button></div>' : ""}</div><div class="calendar-card${operator() && !showCalendarClientNames() ? " hide-client-names" : ""}"><div class="calendar-meta"><span id="calendar-summary"></span><span>${operator() ? "Book in 15-minute steps · move in 5-minute steps · hold on touch" : "Full salon schedule · requested · read-only"}</span></div><div class="empty" id="calendar-load-state" hidden><p id="calendar-load-message" role="status"></p><button type="button" class="btn" id="calendar-load-retry" hidden>Try again</button></div><div class="calendar-scroll" id="calendar-scroll"><div class="calendar-grid" id="calendar-grid"><div class="calendar-headers" id="calendar-headers"></div><div class="calendar-body" id="calendar-body"></div></div></div></div><button class="btn calendar-today-floating" id="calendar-today-floating" aria-label="Return to today" ${state.date === today() ? "hidden" : ""}><svg width="21" height="21" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 2v4m8-4v4M3 9h18M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M9 15h6m-3-3v6" fill="none" stroke="currentColor" stroke-width="1.7"/></svg><span>Today</span></button><div class="legend">${calendarLegendHTML()}</div>`;
   if (previousScroll) {
     $("calendar-scroll").dataset.initialized = "true";
     // The full grid has not been rendered yet; restore once its height exists.
@@ -1145,7 +1164,7 @@ function renderCalendarShell() {
       change(d.toISOString().slice(0, 10));
     };
   $("calendar-refresh").onclick = () => loadCalendar().catch(showAppError);
-  bindCalendarClientNamesControl("calendar-show-client-names");
+  bindCalendarDisplayControls("calendar");
   $("calendar-load-retry").onclick = (event) => {
     if (document.activeElement === event.currentTarget)
       $("calendar-date").focus({ preventScroll: true });
@@ -1567,7 +1586,7 @@ function eventHTML(a, r, layout = null) {
       r.kind === "room"
         ? therapist(a.therapistId)?.name
         : `${room(a.roomId)?.name} · table ${a.bed + 1}`;
-  return `<div class="calendar-event is-native${width < 100 ? " is-overlapping" : ""}${a.duration <= 30 ? " short" : ""}${a.duration <= 15 ? " very-short" : ""}" role="button" tabindex="0" data-appointment="${esc(a.id)}" style="top:${calendarTop(a.start)}px;height:${calendarHeight(a.duration, 3)}px;left:calc(${left}% + 3px);width:calc(${width}% - 6px);--service:${esc(a.color)}" ${label}>${calendarEventContent(a, { client, markers, meta: `<span class="event-room">${esc(resource)}</span>` })}</div>`;
+  return `<div class="calendar-event is-native${width < 100 ? " is-overlapping" : ""}${a.duration <= 30 ? " short" : ""}${a.duration <= 15 ? " very-short" : ""}" role="button" tabindex="0" data-appointment="${esc(a.id)}" style="top:${calendarTop(a.start)}px;height:${calendarHeight(a.duration, 3)}px;left:calc(${left}% + 3px);width:calc(${width}% - 6px);--service:${esc(calendarTreatmentColour(a.color))}" ${label}>${calendarEventContent(a, { client, markers, meta: `<span class="event-room">${esc(resource)}</span>` })}</div>`;
 }
 function updateClock() {
   const p = dateParts();
@@ -2939,7 +2958,10 @@ function serviceDialog(s = null) {
       );
     });
     if (preview) {
-      preview.style.setProperty("--service", colour.value);
+      preview.style.setProperty(
+        "--service",
+        calendarTreatmentColour(colour.value),
+      );
       preview.querySelector("strong").textContent =
         `${form.elements.name.value || "Treatment"} · ${form.elements.duration.value || 60} min`;
     }
