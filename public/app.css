@@ -3897,6 +3897,8 @@ body:has(.is-rescheduling) .calendar-today-floating {
 @container calendar-event (max-width: 106px) {
   .event-content {
     padding-inline: 2px;
+    /* Keep the clock and treatment within the narrowest full-width cards. */
+    font-family: Arial, var(--emoji-fonts), sans-serif;
   }
   .event-time {
     font-size: 11px;
