@@ -16,6 +16,7 @@ export function suggestBookingResources({
   blocks = [],
   selection,
   fixed = {},
+  historicalCorrection = false,
 }) {
   const { date, start, duration } = selection;
   const unchanged = (message) => ({ available: false, selection, message });
@@ -64,21 +65,24 @@ export function suggestBookingResources({
       a.start < start + duration &&
       a.start + a.duration > start,
   );
-  const blocking = blocks.filter(
-    (b) =>
-      b.blocksAvailability &&
-      b.date === date &&
-      b.start < start + duration &&
-      b.start + b.duration > start,
-  );
+  const blocking = historicalCorrection
+    ? []
+    : blocks.filter(
+        (b) =>
+          b.blocksAvailability &&
+          b.date === date &&
+          b.start < start + duration &&
+          b.start + b.duration > start,
+      );
   const availableTherapists = catalogue.therapists.filter((t) => {
     const hours = t.weekly[day];
     return (
-      t.active &&
-      hours?.enabled &&
-      !t.timeOff.includes(date) &&
-      hours.start <= start &&
-      hours.end >= start + duration &&
+      (historicalCorrection ||
+        (t.active &&
+          hours?.enabled &&
+          !t.timeOff.includes(date) &&
+          hours.start <= start &&
+          hours.end >= start + duration)) &&
       !overlaps.some((a) => a.therapistId === t.id) &&
       !blocking.some(
         (b) => b.resourceType === "therapist" && b.resourceId === t.id,
@@ -139,6 +143,7 @@ export function mountBookingAvailability({
   feedback,
   catalogue,
   defaults = {},
+  isHistorical = () => false,
   loadAppointments,
   applyResources,
   isCurrent,
@@ -184,6 +189,7 @@ export function mountBookingAvailability({
         appointments: Array.isArray(data) ? data : data.appointments,
         blocks: Array.isArray(data) ? [] : data.blocks || [],
         selection,
+        historicalCorrection: isHistorical(selection.date),
         fixed: preserve
           ? { therapistId: true, roomId: true, bed: true }
           : fixed,
