@@ -6,6 +6,7 @@ import { extname, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { normalizeHistoryRows } from "../src/history-normalize.mjs";
 import { planHistoryImport } from "../src/history-import-plan.mjs";
+import { reportFailure } from "./browser-failure.mjs";
 
 if (!process.env.REI_PLAYWRIGHT_MODULE)
   throw new Error(
@@ -1216,7 +1217,7 @@ async function scenario(name, device, run) {
       id.toLowerCase().replace(/[^a-z0-9]+/g, "-") + "-failure",
     ).catch(() => {});
     failures.push({ name, device: device.name, message: error.message });
-    console.error(`FAIL ${device.name}: ${name}\n${error.stack || error}`);
+    reportFailure(`${device.name}: ${name}`, error);
   } finally {
     for (const delay of f.delays.values()) delay.release();
     for (const wait of f.waits) wait.release();

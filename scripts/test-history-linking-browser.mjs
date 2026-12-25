@@ -4,6 +4,7 @@ import { createServer } from "node:http";
 import { readFile, mkdir } from "node:fs/promises";
 import { resolve, extname, sep } from "node:path";
 import { pathToFileURL } from "node:url";
+import { reportFailure } from "./browser-failure.mjs";
 
 if (!process.env.REI_PLAYWRIGHT_MODULE)
   throw new Error(
@@ -262,7 +263,7 @@ async function scenario(name, device, run) {
     console.log(`PASS ${device.name}: ${name}`);
   } catch (error) {
     failures.push(`${device.name}: ${name}: ${error.message}`);
-    console.error(error.stack);
+    reportFailure(`${device.name}: ${name}`, error);
     if (process.env.REI_BROWSER_ARTIFACTS) {
       await mkdir(resolve(process.env.REI_BROWSER_ARTIFACTS), {
         recursive: true,

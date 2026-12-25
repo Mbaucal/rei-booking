@@ -11,6 +11,7 @@ import {
   reportCSV,
   reportOptions,
 } from "../src/reports.mjs";
+import { reportFailure } from "./browser-failure.mjs";
 
 const modulePath = process.env.REI_PLAYWRIGHT_MODULE;
 if (!modulePath)
@@ -1122,7 +1123,7 @@ async function scenario(name, device, run) {
       id.toLowerCase().replace(/[^a-z0-9]+/g, "-") + "-failure",
     ).catch(() => {});
     failures.push({ name, device: device.name, message: error.message });
-    console.error(`FAIL ${device.name}: ${name}\n${error.stack || error}`);
+    reportFailure(`${device.name}: ${name}`, error);
   } finally {
     for (const delay of f.delayed.values()) delay.release();
     f.writeWait?.release();

@@ -5,6 +5,7 @@ import { mkdir, readFile } from "node:fs/promises";
 import { extname, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { buildReport, reportOptions } from "../src/reports.mjs";
+import { reportFailure } from "./browser-failure.mjs";
 
 if (!process.env.REI_PLAYWRIGHT_MODULE)
   throw new Error(
@@ -519,7 +520,7 @@ async function scenario(name, device, run) {
     console.log(`PASS ${device.name}: ${name}`);
   } catch (e) {
     failures.push(`${device.name}: ${name}: ${e.message}`);
-    console.error(`FAIL ${device.name}: ${name}\n${e.stack}`);
+    reportFailure(`${device.name}: ${name}`, e);
     await capture(page, id.replace(/[^a-z0-9]+/gi, "-") + "-failure").catch(
       () => {},
     );
