@@ -93,6 +93,13 @@ export async function renderSales(ctx) {
       refunded: "Refunded",
       replaced: "Replaced",
     })[value] || value;
+  const paymentLabel = (value) =>
+    ({
+      cash: "Cash",
+      card: "Card",
+      bank_transfer: "Bank transfer",
+      other: "Other",
+    })[value] || value;
   function previewFrame(html) {
     const frame = $("voucher-preview");
     if (!frame) return;
@@ -457,6 +464,10 @@ ${codeField(v.code)}
           else cart[index] = v;
           closeDrawer();
           renderCart();
+          // On a phone the cart is below every treatment.
+          const panel = root.querySelector(".cart-panel");
+          if (panel.getBoundingClientRect().top > innerHeight / 2)
+            panel.scrollIntoView();
         };
       } catch (error) {
         err(error);
@@ -495,6 +506,12 @@ ${codeField(v.code)}
       checkoutPayload = null;
       cart = [];
       await showSale(result.sale);
+      const issued = result.sale.vouchers.length;
+      toast(
+        issued === 1
+          ? "Sale saved. The voucher is issued."
+          : `Sale saved. ${issued} vouchers are issued.`,
+      );
     } catch (error) {
       if (!isCurrent()) return;
       if (error.status && error.status < 500) {
@@ -516,8 +533,8 @@ ${codeField(v.code)}
     ++view;
     closeDrawer();
     root.innerHTML = `<div class="sales-heading"><div><p class="eyebrow">Sale details</p><h2>${e(sale.reference)}</h2><p class="hint">${e(stamp(sale.createdAt))} · ${e(sale.buyerName || "Walk-in buyer")}</p></div>${button("back-to-sales", "Gift vouchers")}</div>
-<section class="sale-panel"><div class="sale-total"><span>${e(sale.paymentMethod.replaceAll("_", " "))}${sale.paymentReference ? ` · ${e(sale.paymentReference)}` : ""}</span><strong>${money(sale.totalCents)}</strong></div>
-<p class="hint">Original payment ${money(sale.totalCents)} · Voided ${money(sale.voidedCents)} · Refunded ${money(sale.refundedCents)} · Net sale ${money(sale.netCents)}. All issued codes and replacements are shown below.</p><div class="voucher-catalogue">${sale.vouchers.map((v) => `<button class="voucher-option" data-voucher="${e(v.id)}"><span class="eyebrow">${e(v.code)}</span><strong>${e(v.serviceName)}</strong><span>${v.duration ? `${v.duration} min · ` : ""}${money(v.priceCents)}</span><span>For ${e(v.recipientName || "Gift recipient")}</span><span>${e(labelStatus(v.status))}</span></button>`).join("")}</div></section>${errorHTML}`;
+<section class="sale-panel"><div class="sale-total"><span>${e(paymentLabel(sale.paymentMethod))}${sale.paymentReference ? ` · ${e(sale.paymentReference)}` : ""}</span><strong>${money(sale.totalCents)}</strong></div>
+${sale.voidedCents || sale.refundedCents ? `<p class="hint">Original payment ${money(sale.totalCents)} · Voided ${money(sale.voidedCents)} · Refunded ${money(sale.refundedCents)} · Net sale ${money(sale.netCents)}.</p>` : ""}${sale.vouchers.some((v) => v.status === "issued") ? '<p class="hint">Open a voucher to print it or copy its gift link.</p>' : ""}<div class="voucher-catalogue">${sale.vouchers.map((v) => `<button class="voucher-option" data-voucher="${e(v.id)}"><span class="eyebrow">${e(v.code)}</span><strong>${e(v.serviceName)}</strong><span>${v.duration ? `${v.duration} min · ` : ""}${money(v.priceCents)}</span><span>For ${e(v.recipientName || "Gift recipient")}</span><span>${e(labelStatus(v.status))}</span></button>`).join("")}</div></section>${errorHTML}`;
     $("back-to-sales").onclick = () => list().catch(err);
     root
       .querySelectorAll("[data-voucher]")
@@ -575,18 +592,22 @@ ${shareable ? '<p id="gift-link-status" class="hint" role="status" hidden></p><l
 ${v.status === "expired" ? '<p class="hint">Expired. It still covers a treatment done by its last valid day.</p>' : ""}
 </div>
 <div id="voucher-use-history" class="voucher-detail-section">${redemptionHistoryHTML(ctx, data.redemptions)}</div>
-${closure ? `<section class="sale-panel voucher-detail-section"><h3>${e(labelStatus(v.status))}</h3><p>${e(closure.reason)}</p><p class="hint">${e(stamp(closure.createdAt))}${closure.createdBy ? ` · ${e(closure.createdBy)}` : ""}</p>${closure.kind === "refund" ? `<p>Refund recorded: ${money(closure.amountCents)} · ${e(closure.paymentMethod.replaceAll("_", " "))}${closure.paymentReference ? ` · ${e(closure.paymentReference)}` : ""}</p>` : ""}${closure.replacementId && canOpenRelated ? `<div class="sales-actions">${button("open-replacement", "Open corrected voucher")}</div>` : ""}</section>` : ""}
+${closure ? `<section class="sale-panel voucher-detail-section"><h3>${e(labelStatus(v.status))}</h3><p>${e(closure.reason)}</p><p class="hint">${e(stamp(closure.createdAt))}${closure.createdBy ? ` · ${e(closure.createdBy)}` : ""}</p>${closure.kind === "refund" ? `<p>Refund recorded: ${money(closure.amountCents)} · ${e(paymentLabel(closure.paymentMethod))}${closure.paymentReference ? ` · ${e(closure.paymentReference)}` : ""}</p>` : ""}${closure.replacementId && canOpenRelated ? `<div class="sales-actions">${button("open-replacement", "Open corrected voucher")}</div>` : ""}</section>` : ""}
 ${actions ? `<div class="sales-actions">${actions}</div>` : ""}
 ${
   reception
     ? ""
-    : `<section class="voucher-detail-section" aria-labelledby="voucher-email-heading">
+    : `${
+        v.status === "issued"
+          ? `<section class="voucher-detail-section" aria-labelledby="voucher-email-heading">
 <h3 id="voucher-email-heading">Email this gift</h3><p class="hint">From: info@reithailandmassage.com</p>
 ${settings.emailReady ? "" : '<p class="hint">Email sending awaits sender verification and setup. You can prepare a preview now.</p>'}
 <form id="voucher-email-form" class="sales-form">${field("recipientEmail", "Recipient email", "", "email", 'required maxlength="254" autocomplete="off"')}${data.sale.buyerEmail ? button("use-buyer-email", "Use buyer’s email: " + e(data.sale.buyerEmail)) : ""}
 ${field("subject", "Subject", "A gift for you from Rei Thailand Massage", "text", 'required maxlength="160"')}
-<button class="btn primary" type="submit" ${v.status !== "issued" ? "disabled" : ""}>Review email</button></form>
-</section>
+<button class="btn primary" type="submit">Review email</button></form>
+</section>`
+          : ""
+      }
 <section class="voucher-detail-section" aria-labelledby="voucher-delivery-heading">
 <h3 id="voucher-delivery-heading">Delivery history</h3>
 <div id="delivery-history">${data.deliveries.length ? data.deliveries.map((d) => `<article class="delivery-row"><strong>${e(d.recipient)}</strong><span>${e(labelStatus(d.status))}</span><small>${e(stamp(d.updatedAt))}</small>${button("delivery-" + d.id, "Open email")}</article>`).join("") : '<p class="hint">No emails prepared or sent.</p>'}</div>
@@ -632,6 +653,7 @@ ${field("subject", "Subject", "A gift for you from Rei Thailand Massage", "text"
     for (const d of data.deliveries)
       $("delivery-" + d.id).onclick = () =>
         reviewEmail(id, d.recipient, d.subject, d.id).catch(err);
+    if (v.status !== "issued") return;
     $("voucher-email-form").onsubmit = async (event) => {
       event.preventDefault();
       const form = event.currentTarget,

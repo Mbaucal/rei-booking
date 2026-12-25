@@ -1784,6 +1784,47 @@ tr:last-child td {
   }
 }
 
+/* Net sales lead and the four amounts behind them follow. An amount never
+   breaks in the middle, so its size depends on the width of its card. */
+#voucher-report-metrics,
+#package-report-metrics {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) repeat(4, minmax(0, 1fr));
+}
+:is(#voucher-report-metrics, #package-report-metrics) .report-metric {
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+}
+:is(#voucher-report-metrics, #package-report-metrics) strong {
+  font-size: clamp(16px, 12.7cqi, 24px);
+  margin: auto 0 0;
+  padding-top: 10px;
+}
+:is(#voucher-report-metrics, #package-report-metrics) > :first-child strong {
+  font-size: min(12.7cqi, 34px);
+}
+@media (max-width: 1199px) {
+  #voucher-report-metrics,
+  #package-report-metrics {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  :is(#voucher-report-metrics, #package-report-metrics) > :first-child {
+    grid-column: 1 / -1;
+  }
+}
+@media (max-width: 900px) {
+  #voucher-report-metrics,
+  #package-report-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 700px) {
+  #today-metrics .report-metric {
+    flex-basis: 100%;
+  }
+}
+
 /* Sales: catalogue and cart stack naturally on tablets and phones. */
 .sales-heading,
 .sales-actions,
@@ -1891,6 +1932,11 @@ tr:last-child td {
   color: var(--muted);
   margin-top: 4px;
 }
+.cart-items article > div:last-child {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
 .cart-items .btn {
   padding: 5px 10px;
   font-size: 12px;
@@ -1898,6 +1944,10 @@ tr:last-child td {
 .sale-total {
   border-top: 1px solid var(--line);
   padding-top: 20px;
+}
+.sale-panel > .sale-total:first-child {
+  border-top: 0;
+  padding-top: 0;
 }
 .sale-total strong {
   font-size: 23px;
@@ -2510,6 +2560,26 @@ tr:last-child td {
     min-height: 40px;
   }
 }
+/* Every treatment is one short row on a phone, so the cart is never far. */
+.cart-panel {
+  scroll-margin-top: 12px;
+}
+@media (max-width: 700px) {
+  #voucher-catalogue {
+    gap: 8px;
+  }
+  #voucher-catalogue .voucher-option {
+    gap: 2px;
+    padding: 12px 14px;
+  }
+  #voucher-catalogue .voucher-option strong {
+    font-size: 17px;
+  }
+  #voucher-catalogue .eyebrow {
+    display: none;
+  }
+}
+
 /* On a phone each voucher is one block, with its status next to the code. */
 @media (max-width: 700px) {
   .voucher-register-table,
