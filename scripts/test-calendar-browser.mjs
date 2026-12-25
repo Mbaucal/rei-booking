@@ -2594,6 +2594,8 @@ try {
           item.shared[0].used = item.uses.length - 1;
           return route.fulfill({ json: { package: item } });
         });
+        // The recorded visit is on the last fixture day, not in the future.
+        await page.clock.setFixedTime(new Date("2026-10-02T12:00:00Z"));
         await open();
         await navigate(page, "sales");
         await page.locator("#sales-massage-packages").click();
