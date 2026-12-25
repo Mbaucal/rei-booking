@@ -35,7 +35,7 @@ export function renderClientBookings(
   return `<section aria-label="Bookings in Rei">
     <h3 class="form-section">Bookings in Rei</h3>
     <strong>${count(summary.completed)} completed ${summary.completed === 1 ? "visit" : "visits"}</strong>
-    <p class="hint">${count(summary.total)} ${summary.total === 1 ? "booking" : "bookings"} · ${count(summary.cancelled)} cancelled · ${count(summary.noShow)} no-shows</p>
+    <p class="hint">${count(summary.total)} ${summary.total === 1 ? "booking" : "bookings"} · ${count(summary.cancelled)} cancelled · ${count(summary.noShow)} ${summary.noShow === 1 ? "no-show" : "no-shows"}</p>
     <p id="client-bookings-loading" class="hint" role="status" hidden>Loading bookings…</p>
     <div id="client-bookings-error" class="client-history-error" role="alert" hidden></div>
     <div class="history">${

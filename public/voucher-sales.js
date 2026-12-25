@@ -199,9 +199,9 @@ export async function renderVoucherSales({
     <form id="voucher-report-filter" class="report-controls">
       ${select("preset", "Period", periods, preset)}
       ${select("source", "Voucher sales source", sources, source)}
-      <label data-voucher-custom hidden><span>From</span><input type="date" name="from" value="${safe(initialFilters?.from)}"></label>
-      <label data-voucher-custom hidden><span>To</span><input type="date" name="to" value="${safe(initialFilters?.to)}"></label>
-      <button class="btn primary" type="submit">Run report</button>
+      <label data-voucher-custom hidden><span>From</span><input type="date" name="from" min="2000-01-01" value="${safe(initialFilters?.from)}"></label>
+      <label data-voucher-custom hidden><span>To</span><input type="date" name="to" min="2000-01-01" value="${safe(initialFilters?.to)}"></label>
+      <button class="btn" type="submit">Refresh</button>
     </form>
     <p class="hint report-period" id="voucher-report-status" role="status"></p>
     <p class="error" id="voucher-report-error" role="alert" hidden></p>
@@ -278,6 +278,7 @@ export async function renderVoucherSales({
       "Daily voucher sales",
       ["Date", ...voucherColumns],
       days
+        .filter((day) => day.voucher.count)
         .map(
           (day) =>
             `<tr><th scope="row"><time datetime="${safe(day.date)}">${dateText(day.date)}</time></th>${saleCells(day.voucher)}</tr>`,
@@ -355,7 +356,8 @@ export async function renderVoucherSales({
   filter.onchange = () => {
     reportSequence++;
     dateControls();
-    resetReport("Click Run report to apply these filters.");
+    if (filter.checkValidity()) void loadReport();
+    else resetReport("Choose both dates.");
   };
   filter.onsubmit = (event) => {
     event.preventDefault();

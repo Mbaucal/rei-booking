@@ -95,7 +95,17 @@ export async function renderSales(ctx) {
     })[value] || value;
   function previewFrame(html) {
     const frame = $("voucher-preview");
-    if (frame) frame.srcdoc = html;
+    if (!frame) return;
+    // The card sets the height: no empty space under a short gift and no
+    // second scrollbar for a long one.
+    frame.onload = () => {
+      const card = frame.contentDocument?.body;
+      if (card)
+        new ResizeObserver(() => {
+          frame.style.height = `${card.offsetHeight + 2}px`;
+        }).observe(card);
+    };
+    frame.srcdoc = html;
   }
   function drawer(title, kicker, html) {
     drawerVersion++;
@@ -214,9 +224,9 @@ export async function renderSales(ctx) {
     const result = await api("/sales/vouchers?" + query);
     if (!isCurrent() || n !== view) return;
     $("voucher-count").textContent =
-      `${result.count} vouchers · Net sales ${money(result.totalCents)} · Before adjustments ${money(result.originalCents)} · Voided ${money(result.voidedCents)} · Refunded ${money(result.refundedCents)}`;
+      `${result.count} ${result.count === 1 ? "voucher" : "vouchers"} · Net sales ${money(result.totalCents)} · Before adjustments ${money(result.originalCents)} · Voided ${money(result.voidedCents)} · Refunded ${money(result.refundedCents)}`;
     $("voucher-register").innerHTML = result.vouchers.length
-      ? `<table class="data-table"><thead><tr><th>Voucher</th><th>Gift</th><th>Buyer / recipient</th><th>Sold</th><th>Face value</th><th>Net sale</th><th>Remaining</th><th>Status</th></tr></thead><tbody>${result.vouchers.map((v) => `<tr><td><button type="button" class="btn link" data-voucher="${e(v.id)}">${e(v.code)}</button><small>${e(v.reference)}</small></td><td>${e(v.serviceName)}<small>${v.duration ? `${v.duration} min` : "Custom amount"}</small></td><td>${e(v.buyerName || "Walk-in buyer")}<small>For ${e(v.recipientName || "Gift recipient")}</small></td><td>${e(stamp(v.soldAt))}</td><td>${money(v.priceCents)}</td><td>${money(v.netSaleCents)}</td><td>${v.closure ? "Unavailable" : v.kind === "treatment" ? (v.remainingCents > 0 ? "1 treatment" : "Used") : money(v.remainingCents)}</td><td><span class="status">${labelStatus(v.status)}</span></td></tr>`).join("")}</tbody></table>`
+      ? `<table class="data-table voucher-register-table"><thead><tr><th>Voucher</th><th>Gift</th><th>Buyer / recipient</th><th>Sold</th><th>Face value</th><th>Net sale</th><th>Remaining</th><th>Status</th></tr></thead><tbody>${result.vouchers.map((v) => `<tr><td><button type="button" class="btn link" data-voucher="${e(v.id)}">${e(v.code)}</button><small>${e(v.reference)}</small></td><td>${e(v.serviceName || "Custom amount")}${v.duration ? `<small>${v.duration} min</small>` : ""}</td><td>${e(v.buyerName || "Walk-in buyer")}<small>For ${e(v.recipientName || "Gift recipient")}</small></td><td>${e(stamp(v.soldAt))}</td><td>${money(v.priceCents)}</td><td>${money(v.netSaleCents)}</td><td>${v.closure ? "Unavailable" : v.kind === "treatment" ? (v.remainingCents > 0 ? "1 treatment" : "Used") : money(v.remainingCents)}</td><td><span class="status">${labelStatus(v.status)}</span></td></tr>`).join("")}</tbody></table>`
       : reception
         ? '<div class="empty"><h3>No voucher sales today</h3></div>'
         : '<div class="empty"><h3>No vouchers in this selection</h3><p>Use All records to include voided, fully refunded and replaced vouchers, or start a New sale.</p></div>';
@@ -430,7 +440,7 @@ ${codeField(v.code)}
         drawer(
           "Review gift voucher",
           "Preview before adding to cart",
-          '<iframe class="voucher-preview" id="voucher-preview" title="Gift voucher preview" sandbox></iframe>',
+          '<iframe class="voucher-preview" id="voucher-preview" title="Gift voucher preview" sandbox="allow-same-origin"></iframe>',
         );
         previewFrame(preview.html);
         $("drawer-footer").innerHTML =
@@ -557,8 +567,8 @@ ${codeField(v.code)}
       `<div class="voucher-detail">
 <div class="voucher-detail-overview">
 <p class="hint">${labelStatus(v.status)} · ${e(stamp(v.issuedAt))}</p>
-<iframe class="voucher-preview" id="voucher-preview" title="Issued voucher preview" sandbox></iframe>
-<div class="sales-actions"><a class="btn" target="_blank" rel="noopener" href="/api${e(voucherEndpoint(id, reception ? v.code : null, "/print"))}">Print / Save as PDF</a>${data.sale ? button("open-voucher-sale", "View sale") : ""}${shareable ? button("copy-gift-link", "Copy gift link") : ""}${voucherUsable(v) ? button("use-this-voucher", "Use voucher", true) : ""}</div>
+<iframe class="voucher-preview" id="voucher-preview" title="Issued voucher preview" sandbox="allow-same-origin"></iframe>
+<div class="sales-actions">${voucherUsable(v) ? button("use-this-voucher", "Use voucher", true) : ""}${shareable ? button("copy-gift-link", "Copy gift link") : ""}<a class="btn" target="_blank" rel="noopener" href="/api${e(voucherEndpoint(id, reception ? v.code : null, "/print"))}">Print / Save as PDF</a>${data.sale ? button("open-voucher-sale", "View sale") : ""}</div>
 ${shareable ? '<p id="gift-link-status" class="hint" role="status" hidden></p><label id="gift-link-field" class="field" hidden>Gift link<input id="gift-link-value" type="url" readonly></label>' : ""}
 <p>Remaining: ${closure ? "Unavailable" : v.kind === "treatment" ? (v.remainingCents > 0 ? "1 matching treatment" : "Used") : money(v.remainingCents)}${v.expiresOn ? ` · Valid through ${e(validityDate(v.expiresOn))}` : ""}</p>
 ${v.status === "expired" ? '<p class="hint">Expired. It still covers a treatment done by its last valid day.</p>' : ""}
@@ -830,7 +840,7 @@ ${designFields(d.design)}<label>Reason for correction<textarea name="reason" req
         drawer(
           "Review corrected voucher",
           "New code · same sale",
-          `<form id="confirm-correction" class="sales-form"><iframe class="voucher-preview" id="voucher-preview" title="Corrected voucher preview" sandbox></iframe><p>${e(reason)}</p><label class="sales-check"><input type="checkbox" required>I confirm the old code will be invalid. I will send the corrected voucher separately.</label>${errorHTML}</form>`,
+          `<form id="confirm-correction" class="sales-form"><iframe class="voucher-preview" id="voucher-preview" title="Corrected voucher preview" sandbox="allow-same-origin"></iframe><p>${e(reason)}</p><label class="sales-check"><input type="checkbox" required>I confirm the old code will be invalid. I will send the corrected voucher separately.</label>${errorHTML}</form>`,
         );
         previewFrame(preview.html);
         $("drawer-footer").innerHTML =
@@ -869,7 +879,7 @@ ${designFields(d.design)}<label>Reason for correction<textarea name="reason" req
       "Review email",
       "Gift voucher delivery",
       `<div class="email-envelope"><p><strong>From:</strong> ${e(result.from)}</p><p><strong>To:</strong> ${e(d.recipient)}</p><p><strong>Subject:</strong> ${e(d.subject)}</p></div>
-<iframe class="voucher-preview" id="voucher-preview" title="Email content preview" sandbox></iframe><p class="hint" id="delivery-status" role="status">${e(labelStatus(d.status))}</p>
+<iframe class="voucher-preview" id="voucher-preview" title="Email content preview" sandbox="allow-same-origin"></iframe><p class="hint" id="delivery-status" role="status">${e(labelStatus(d.status))}</p>
 ${settings.emailReady ? "" : '<p class="hint">Sending will be available once email setup is complete.</p>'}${errorHTML}`,
     );
     previewFrame(result.preview.html);

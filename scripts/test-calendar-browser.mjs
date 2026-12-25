@@ -1046,6 +1046,8 @@ async function scenario(name, device, run) {
     hasTouch: device.mobile || false,
     extraHTTPHeaders: { "x-rei-fixture": id },
     timezoneId: "Europe/Belgrade",
+    // Positions are measured right after a screen opens.
+    reducedMotion: "reduce",
   });
   await context.route("**/*", (route) =>
     new URL(route.request().url()).origin === origin
@@ -3544,7 +3546,7 @@ try {
         assert.match(await profile.innerText(), /51 completed visits/);
         assert.match(
           await profile.innerText(),
-          /55 bookings · 2 cancelled · 1 no-shows/,
+          /55 bookings · 2 cancelled · 1 no-show\b/,
         );
         assert.doesNotMatch(await profile.innerText(), /RSD|5900|4700/);
       };
@@ -8537,23 +8539,11 @@ try {
           "Archived treatment setup must not block editing the existing booking",
         );
         assert.equal(await control(page, "serviceId").inputValue(), "s60");
-        const correction = role === "owner";
-        assert.equal(
-          await control(page, "serviceId")
-            .locator('option[value="s90"]')
-            .count(),
-          correction ? 1 : 0,
-        );
-        assert.equal(
-          await control(page, "therapistId")
-            .locator('option[value="tB"]')
-            .count(),
-          correction ? 1 : 0,
-        );
-        if (correction) {
-          await control(page, "serviceId").selectOption("s90");
-          await control(page, "therapistId").selectOption("tB");
-        }
+        // An earlier day is corrected with what the salon offered then, by
+        // reception as well as the owner, and always with a written reason.
+        await control(page, "serviceId").selectOption("s90");
+        await control(page, "therapistId").selectOption("tB");
+        await control(page, "correctionReason").fill("Fictional wrong entry");
         await control(page, "status").selectOption("confirmed");
         await control(page, "note").fill("Fictional corrected note");
         await control(page, "grossCents").fill("5000");
@@ -8568,8 +8558,9 @@ try {
         const [{ body, method, path }] = f.writes;
         assert.equal(method, "PUT");
         assert.equal(path, "/api/appointments/archived-treatment-booking");
-        assert.equal(body.serviceId, correction ? "s90" : "s60");
-        assert.equal(body.therapistId, correction ? "tB" : "tA");
+        assert.equal(body.serviceId, "s90");
+        assert.equal(body.therapistId, "tB");
+        assert.equal(body.correctionReason, "Fictional wrong entry");
         assert.equal(body.status, "confirmed");
         assert.equal(body.note, "Fictional corrected note");
         assert.equal(body.version, 1);

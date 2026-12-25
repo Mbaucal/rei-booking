@@ -242,6 +242,7 @@ async function scenario(name, device, run) {
     viewport: device.viewport,
     isMobile: !!device.isMobile,
     hasTouch: !!device.hasTouch,
+    reducedMotion: "reduce",
     extraHTTPHeaders: { "x-fixture": id },
   });
   await context.route("**/*", (route) =>

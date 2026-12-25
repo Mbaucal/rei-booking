@@ -1,6 +1,14 @@
 import { renderRecentSales } from "./recent-sales.js";
 import { dateRange, loadedReportQuery } from "./report-dates.js";
 
+// While new figures load the page keeps its height, so nothing jumps.
+const holdHeight = (element) => {
+  element.style.minHeight = `${element.offsetHeight}px`;
+};
+const releaseHeight = (element) => {
+  element.style.minHeight = "";
+};
+
 const groups = {
   therapist: "Therapist",
   month: "Month",
@@ -72,7 +80,7 @@ export async function renderReports(ctx, dashboard = false, snapshot = null) {
   let report = null,
     sequence = 0,
     loadedQuery = "";
-  root.innerHTML = `${importsNavigation ? '<div class="toolbar"><button class="btn" type="button" id="report-imports">Imports</button></div>' : ""}<form id="report-filter"><div class="report-controls">${choose("preset", "Period", { last7: "Last 7 days", last30: "Last 30 days", last_month: "Last month", ...(!dashboard ? { custom: "Custom dates" } : {}) }, form.preset)}${choose("source", "Data source", { all: "All data", native: "Rei bookings", history: "Imported history" }, form.source || "all")}${!dashboard ? `<label data-custom-date><span>From</span><input type="date" name="from" value="${esc(form.from || "")}"></label><label data-custom-date><span>To</span><input type="date" name="to" value="${esc(form.to || "")}"></label>${choose("therapist", "Therapist", Object.fromEntries([["", "All therapists"], ...catalogue.therapists.map((t) => [t.id, t.name])]), form.therapist)}${choose("service", "Treatment", Object.fromEntries([["", "All treatments"], ...catalogue.services.map((s) => [s.id, `${s.name} · ${s.duration} min`])]), form.service)}${choose("status", "Status", { all: "All statuses", booked: "Booked", confirmed: "Confirmed", done: "Completed", cancelled: "Cancelled", no_show: "No-show" }, form.status)}${choose("requested", "Client request", { all: "All appointments", yes: "Requested", no: "Not requested" }, form.requested)}${choose("group", "Group by", groups, form.group)}${choose("dayBasis", "Average hours per day", { active: "Days with included treatments", calendar: "All calendar days in period" }, form.dayBasis)}` : ""}<button class="btn primary" type="submit">${dashboard ? "Refresh" : "Run report"}</button></div></form><p class="hint report-period" id="report-period"></p><div id="report-history-dates" class="toolbar" hidden></div><p class="error" id="report-error" role="alert" hidden></p><div id="report-metrics" class="report-metrics"></div>${dashboard && voucherNavigation ? '<div id="report-recent-sales"></div>' : ""}${dashboard ? '<div class="toolbar"><button class="btn" id="open-reports">Open detailed reports</button></div>' : `<div class="toolbar report-view">${choose("view", "View", { summary: "Summary", details: "Appointment list" }, form.view)}<label class="check"><input id="report-bonuses" type="checkbox" ${form.bonuses ? "checked" : ""}>Include bonus columns</label><button class="btn" id="report-export" disabled>Export CSV</button>${voucherNavigation ? '<button class="btn" type="button" id="report-vouchers">Voucher and package sales</button>' : ""}</div><div id="report-table"></div><p class="hint report-note" id="report-note"></p>`}`;
+  root.innerHTML = `${importsNavigation ? '<div class="toolbar" id="report-tools"><button class="btn" type="button" id="report-imports">Imports</button></div>' : ""}<form id="report-filter"><div class="report-controls">${choose("preset", "Period", { last7: "Last 7 days", last30: "Last 30 days", last_month: "Last month", ...(!dashboard ? { custom: "Custom dates" } : {}) }, form.preset)}${choose("source", "Data source", { all: "All data", native: "Rei bookings", history: "Imported history" }, form.source || "all")}${!dashboard ? `<label data-custom-date><span>From</span><input type="date" name="from" min="2000-01-01" value="${esc(form.from || "")}"></label><label data-custom-date><span>To</span><input type="date" name="to" min="2000-01-01" value="${esc(form.to || "")}"></label>${choose("therapist", "Therapist", Object.fromEntries([["", "All therapists"], ...catalogue.therapists.map((t) => [t.id, t.name])]), form.therapist)}${choose("service", "Treatment", Object.fromEntries([["", "All treatments"], ...catalogue.services.map((s) => [s.id, `${s.name} · ${s.duration} min`])]), form.service)}${choose("status", "Status", { all: "All statuses", booked: "Booked", confirmed: "Confirmed", done: "Completed", cancelled: "Cancelled", no_show: "No-show" }, form.status)}${choose("requested", "Client request", { all: "All appointments", yes: "Requested", no: "Not requested" }, form.requested)}${choose("group", "Group by", groups, form.group)}${choose("dayBasis", "Average hours per day", { active: "Days with included treatments", calendar: "All calendar days in period" }, form.dayBasis)}` : ""}<button class="btn" type="submit">Refresh</button></div></form><p class="hint report-period" id="report-period"></p><div id="report-history-dates" class="toolbar" hidden></div><p class="error" id="report-error" role="alert" hidden></p><div id="report-metrics" class="report-metrics"></div>${dashboard && voucherNavigation ? '<div id="report-recent-sales"></div>' : ""}${dashboard ? '<div class="toolbar"><button class="btn" id="open-reports">Open detailed reports</button></div>' : `<div class="toolbar report-view">${choose("view", "View", { summary: "Summary", details: "Appointment list" }, form.view)}<label class="check"><input id="report-bonuses" type="checkbox" ${form.bonuses ? "checked" : ""}>Include bonus columns</label><button class="btn" id="report-export" disabled>Export CSV</button>${voucherNavigation ? '<button class="btn" type="button" id="report-vouchers">Voucher and package sales</button>' : ""}</div><div id="report-table"></div><p class="hint report-note" id="report-note"></p>`}`;
   const $ = (id) => root.querySelector("#" + id);
   const filter = $("report-filter");
   if (importsNavigation)
@@ -94,6 +102,7 @@ export async function renderReports(ctx, dashboard = false, snapshot = null) {
     if (!vouchers) return;
     const options = voucherOptions(values);
     const openReport = () => openVoucherReport(options);
+    holdHeight(vouchers);
     vouchers.innerHTML =
       '<section class="recent-sales"><h2>Recent sales</h2><p class="hint" role="status">Loading sales…</p></section>';
     try {
@@ -113,6 +122,7 @@ export async function renderReports(ctx, dashboard = false, snapshot = null) {
       $("report-sales-retry").onclick = () => loadRecentSales(values, seq);
       $("report-sales-open").onclick = openReport;
     }
+    releaseHeight(vouchers);
   }
   function datesVisibility() {
     root.querySelectorAll("[data-custom-date]").forEach((el) => {
@@ -509,18 +519,26 @@ export async function renderReports(ctx, dashboard = false, snapshot = null) {
       `<p class="hint">${report.details.length} records in this report. Scroll the table sideways to see every column.</p><div class="table-wrap report-table" tabindex="0" role="region" aria-label="${details ? "Appointment list" : "Summary report"}"><table><thead><tr>${heads.map((h) => `<th scope="col">${esc(h)}</th>`).join("")}</tr></thead><tbody>${rows.map((r) => `<tr>${r}</tr>`).join("") || `<tr><td colspan="${heads.length}">No appointments match this period and filters.</td></tr>`}</tbody>${footer}</table></div>`;
     $("report-export").disabled = false;
   }
-  async function load() {
+  // Stale results go as soon as the filters change, so an export never uses
+  // other filters than those shown.
+  const results = dashboard
+    ? [$("report-metrics")]
+    : [$("report-metrics"), $("report-table")];
+  function clearReport(message) {
     const seq = ++sequence;
     report = null;
-    if (dashboard) $("open-reports").disabled = true;
+    $(dashboard ? "open-reports" : "report-export").disabled = true;
     $("report-error").hidden = true;
     $("report-history-dates").hidden = true;
-    $("report-metrics").innerHTML = "";
-    $("report-period").textContent = "Loading report…";
-    if (!dashboard) {
-      $("report-export").disabled = true;
-      $("report-table").textContent = "";
+    $("report-period").textContent = message;
+    for (const element of results) {
+      holdHeight(element);
+      element.replaceChildren();
     }
+    return seq;
+  }
+  async function load() {
+    const seq = clearReport("Loading report…");
     const values = Object.fromEntries(new FormData(filter));
     if (dashboard) {
       dashboardPreset = values.preset;
@@ -547,26 +565,23 @@ export async function renderReports(ctx, dashboard = false, snapshot = null) {
         showError(error);
       }
     }
+    if (seq === sequence) results.forEach(releaseHeight);
   }
   filter.onsubmit = (e) => {
     e.preventDefault();
     load();
   };
-  filter.onchange = () => {
+  filter.onchange = (event) => {
+    // Custom dates start from the period on screen.
+    if (event.target.name === "preset" && !dashboard && report)
+      for (const key of ["from", "to"])
+        filter.elements[key].value = report.options[key];
     datesVisibility();
-    // Discard stale results as soon as controls change, so exports never
-    // silently use a different set of filters than those currently displayed.
-    sequence++;
-    report = null;
-    $("report-history-dates").hidden = true;
-    $("report-metrics").innerHTML = "";
-    $("report-period").textContent =
-      "Click Run report to apply this selection.";
-    if (!dashboard) {
-      $("report-export").disabled = true;
-      $("report-table").textContent = "";
+    if (filter.checkValidity()) void load();
+    else {
+      clearReport("Choose both dates.");
+      results.forEach(releaseHeight);
     }
-    if (dashboard) load();
   };
   datesVisibility();
   if (dashboard) $("open-reports").onclick = () => openDashboardDetails();
@@ -607,14 +622,19 @@ export async function renderReports(ctx, dashboard = false, snapshot = null) {
     filter.hidden = true;
     $("report-bonuses").disabled = true;
   } else if (!dashboard && ctx.openMonthly) {
-    const toolbar = document.createElement("div");
-    toolbar.className = "toolbar";
-    toolbar.innerHTML =
-      '<button class="btn" data-monthly>Monthly reports</button><button class="btn" data-schedule>Save filters as monthly schedule</button>' +
-      (ctx.openReportAccess
-        ? '<button class="btn" id="report-access-open" type="button">Google Sheets / API</button>'
-        : "");
-    root.prepend(toolbar);
+    let toolbar = $("report-tools");
+    if (!toolbar) {
+      toolbar = document.createElement("div");
+      toolbar.className = "toolbar";
+      root.prepend(toolbar);
+    }
+    toolbar.insertAdjacentHTML(
+      "afterbegin",
+      '<button class="btn" type="button" data-monthly>Monthly reports</button><button class="btn" type="button" data-schedule>Save filters as monthly schedule</button>' +
+        (ctx.openReportAccess
+          ? '<button class="btn" id="report-access-open" type="button">Google Sheets / API</button>'
+          : ""),
+    );
     toolbar.querySelector("[data-monthly]").onclick = () => ctx.openMonthly();
     if (ctx.openReportAccess)
       toolbar.querySelector("#report-access-open").onclick = () =>

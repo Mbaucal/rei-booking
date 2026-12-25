@@ -1180,6 +1180,7 @@ async function scenario(name, device, run) {
     isMobile: device.isMobile || false,
     hasTouch: device.hasTouch || false,
     timezoneId: "Europe/Belgrade",
+    reducedMotion: "reduce",
     extraHTTPHeaders: { "x-rei-fixture": id },
   });
   await context.route("**/*", (route) =>

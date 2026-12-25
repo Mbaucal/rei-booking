@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import {
   bookingStatusChange,
   bookingStatusFormHTML,
+  bookingStatusMessage,
   isReleasedBooking,
+  quickBookingStatuses,
   releasedBookings,
   releasedBookingsHTML,
   restoredBookingStatus,
@@ -89,6 +91,55 @@ test("a visit whose time has passed is restored as completed, a coming one as bo
   );
 });
 
+test("one tap offers completed and no-show once the visit has started", () => {
+  const at = (minute) => ({ today: "2026-12-25", minute });
+  const quick = (status, now, changes) =>
+    quickBookingStatuses(booking("a", { status, ...changes }), now);
+  assert.deepEqual(quick("booked", at(599)), ["confirmed", "cancelled"]);
+  assert.deepEqual(quick("confirmed", at(599)), ["cancelled"]);
+  assert.deepEqual(quick("booked", at(600)), ["done", "no_show", "cancelled"]);
+  assert.deepEqual(quick("done", at(700)), [
+    "confirmed",
+    "no_show",
+    "cancelled",
+  ]);
+  assert.deepEqual(quick("booked", at(0), { date: "2026-12-24" }), [
+    "done",
+    "no_show",
+    "cancelled",
+  ]);
+  assert.deepEqual(quick("booked", at(1300), { date: "2026-12-26" }), [
+    "confirmed",
+    "cancelled",
+  ]);
+  // Cancelled and missed bookings are restored; imported ones are read-only.
+  assert.deepEqual(quick("cancelled", at(700)), []);
+  assert.deepEqual(quick("no_show", at(700)), []);
+  assert.deepEqual(quick("booked", at(700), { imported: true }), []);
+});
+
+test("the message after one tap says when a massage is back in the package", () => {
+  const paid = (applied) =>
+    booking("a", { payment: { method: "package", applied } });
+  assert.equal(bookingStatusMessage("done"), "Appointment completed.");
+  assert.equal(
+    bookingStatusMessage("no_show", paid(true)),
+    "Appointment marked as no-show.",
+  );
+  assert.equal(
+    bookingStatusMessage("cancelled", paid(true)),
+    "Appointment cancelled. One massage is back in the package.",
+  );
+  assert.equal(
+    bookingStatusMessage("cancelled", paid(false)),
+    "Appointment cancelled.",
+  );
+  assert.equal(
+    bookingStatusMessage("cancelled", booking("a", { payment: null })),
+    "Appointment cancelled.",
+  );
+});
+
 test("a status change keeps every other detail and leaves the payment alone", () => {
   const saved = booking("a", {
     payment: { method: "package", packageId: "p1", applied: false },
@@ -128,6 +179,10 @@ test("the restore form names the booking and says when a package is used again",
     form({ payment: { ...payment, applied: false } }),
     /Paid with Ten massages\. Restoring uses one massage from it again\./,
   );
+  assert.match(
+    form({ status: "booked", payment: { ...payment, applied: true } }),
+    /A cancelled booking returns its massage to the package; a no-show keeps it used\./,
+  );
   // A no-show keeps its massage, so restoring it uses nothing more.
   assert.doesNotMatch(
     form({ status: "no_show", payment: { ...payment, applied: true } }),
@@ -150,9 +205,51 @@ test("details offer Restore for a cancelled booking and a way to its calendar da
     "edit",
   ]);
   assert.deepEqual(ids({ status: "booked" }), ["edit", "reschedule", "client"]);
-  assert.deepEqual(ids({ status: "done" }), ["edit", "client"]);
+  assert.deepEqual(ids({ status: "done" }), ["edit", "voucher", "client"]);
+  assert.deepEqual(ids({ status: "done" }, { readOnly: true }), [
+    "edit",
+    "client",
+  ]);
+  // A visit paid from a package cannot be paid with a voucher as well.
+  assert.deepEqual(ids({ status: "done", payment: { method: "package" } }), [
+    "edit",
+    "client",
+  ]);
   const profile = { inCalendar: false, clientLink: false };
   assert.deepEqual(ids({ status: "booked" }, profile), ["edit", "show"]);
   assert.deepEqual(ids({}, profile), ["restore", "edit"]);
   assert.deepEqual(ids({}, { role: "therapist" }), []);
+});
+
+test("the Mark as row is for booking staff and points at the next step", () => {
+  const row = (changes, options = {}) =>
+    appointmentDetailsHTML(booking("a", changes), {
+      role: "reception",
+      catalogue: { therapists: [], rooms: [] },
+      quickStatuses: ["done", "no_show", "cancelled"],
+      ...options,
+    });
+  const buttons = (html) =>
+    [
+      ...html.matchAll(/class="btn ([^"]+)"[^>]*data-booking-status="(\w+)"/g),
+    ].map(([, classes, status]) => [status, classes.includes("is-next")]);
+  assert.deepEqual(buttons(row({ status: "booked" })), [
+    ["done", true],
+    ["no_show", false],
+    ["cancelled", false],
+  ]);
+  // Taking a completed visit back is a correction, not the next step.
+  assert.deepEqual(
+    buttons(row({ status: "done" }, { quickStatuses: ["confirmed"] })),
+    [["confirmed", false]],
+  );
+  for (const options of [
+    { role: "therapist" },
+    { quickStatuses: [] },
+    { variant: "preview" },
+  ])
+    assert.doesNotMatch(
+      row({ status: "booked" }, options),
+      /data-booking-status|Mark as/,
+    );
 });

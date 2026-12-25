@@ -95,7 +95,7 @@ test("native profile uses full-history totals, keeps statuses separate and expos
     before = JSON.stringify(input);
   const html = renderClientBookings(input, display);
   assert.match(html, /501 completed visits/);
-  assert.match(html, /506 bookings · 2 cancelled · 1 no-shows/);
+  assert.match(html, /506 bookings · 2 cancelled · 1 no-show</);
   assert.match(html, /Page 1 of 11/);
   assert.match(html, /id="client-bookings-prev" disabled/);
   assert.doesNotMatch(html, /id="client-bookings-next" disabled/);

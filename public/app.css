@@ -23,7 +23,7 @@
   --shadow-md: 0 1px 2px #16302a0f, 0 6px 18px -8px #16302a26;
   --font-sans:
     "Source Sans 3", -apple-system, BlinkMacSystemFont, "Segoe UI",
-    "Helvetica Neue", Arial, sans-serif;
+    "Helvetica Neue", Arial, var(--emoji-fonts), sans-serif;
   --font-serif:
     "Cormorant Garamond", "Iowan Old Style", "Palatino Linotype", Palatino,
     Georgia, serif;
@@ -116,6 +116,24 @@ button:disabled {
   text-decoration: underline;
   background: none;
 }
+.btn[aria-busy="true"]::before {
+  content: "";
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: busy 0.7s linear infinite;
+}
+.btn[aria-busy="true"] > svg {
+  display: none;
+}
+@keyframes busy {
+  to {
+    transform: rotate(1turn);
+  }
+}
 .btn.icon {
   width: 44px;
   padding: 4px;
@@ -164,12 +182,11 @@ textarea {
   max-width: 100%;
   min-width: 0;
   transition:
+    background-color 0.15s ease,
     border-color 0.15s ease,
     box-shadow 0.15s ease;
 }
-input:hover,
-select:hover,
-textarea:hover {
+:is(input, select, textarea):hover:not(:disabled) {
   border-color: #bdb59f;
 }
 input:focus,
@@ -179,6 +196,29 @@ textarea:focus {
 }
 textarea {
   resize: vertical;
+}
+/* One quiet chevron everywhere, with room between it and the field's edge. */
+select:not([multiple]) {
+  appearance: none;
+  padding-right: 34px;
+  background-image:
+    linear-gradient(45deg, transparent 50%, currentColor 50%),
+    linear-gradient(-45deg, transparent 50%, currentColor 50%);
+  background-position:
+    right 18px center,
+    right 13px center;
+  background-size: 5px 5px;
+  background-repeat: no-repeat;
+  text-overflow: ellipsis;
+}
+/* The short delay keeps a form from flashing while it saves. */
+:is(input, select, textarea):disabled {
+  border-color: var(--line);
+  background-color: var(--soft);
+  color: var(--muted);
+  cursor: default;
+  opacity: 1;
+  transition-delay: 0.25s;
 }
 .hint {
   font-size: 12px;
@@ -345,10 +385,21 @@ main {
 .toolbar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
   margin-bottom: 18px;
+}
+/* Buttons stay together. What introduces them sits at the start of the row,
+   and a page's main action at its end. */
+.toolbar > :is(p, input[type="search"]):first-child {
+  margin-inline-end: auto;
+}
+.toolbar > input[type="search"] {
+  flex: 0 1 420px;
+}
+.toolbar:not(:has(> :is(p, input[type="search"]):first-child))
+  > .btn.primary:last-child:not(:first-child) {
+  margin-inline-start: auto;
 }
 .toolgroup {
   display: flex;
@@ -396,7 +447,7 @@ main {
 .legend,
 .booking-form,
 .avatar {
-  font-family: Arial, var(--emoji-fonts), sans-serif;
+  font-family: var(--font-sans);
 }
 .calendar-meta {
   padding: 12px 16px;
@@ -1354,8 +1405,21 @@ tr:last-child td {
   color: white;
   padding: 14px 20px;
   border-radius: 10px;
+  width: max-content;
   max-width: 90vw;
   font-size: 13px;
+  box-shadow: 0 10px 30px -8px #0f221c80;
+}
+/* Beside an open drawer where there is room, otherwise above its buttons. */
+.drawer > .toast {
+  bottom: calc(86px + env(safe-area-inset-bottom));
+}
+@media (min-width: 960px) {
+  .drawer > .toast {
+    bottom: 24px;
+    left: calc((100vw - 510px) / 2);
+    max-width: calc(100vw - 550px);
+  }
 }
 .toast-action {
   margin: -8px -8px -8px 10px;
@@ -1515,6 +1579,15 @@ tr:last-child td {
 .report-controls select {
   width: 100%;
 }
+.report-controls label:has([name="dayBasis"]) {
+  grid-column: span 2;
+}
+@media (min-width: 701px) {
+  .shell[data-page="dashboard"] .report-controls {
+    grid-template-columns: repeat(2, minmax(155px, 260px)) auto;
+    justify-content: start;
+  }
+}
 .report-period {
   margin: 14px 0;
 }
@@ -1640,6 +1713,9 @@ tr:last-child td {
   margin: 0;
   padding-bottom: 10px;
 }
+.report-view > #report-export {
+  margin-inline-start: auto;
+}
 .report-table {
   margin-top: 10px;
   max-height: 65vh;
@@ -1662,7 +1738,8 @@ tr:last-child td {
   z-index: 2;
   background: #f4efe4;
 }
-.report-table tfoot td {
+.report-table tfoot td,
+.report-table tfoot td:first-child {
   font-weight: bold;
   background: #f4efe4;
 }
@@ -1717,8 +1794,8 @@ tr:last-child td {
 .sales-filters {
   display: grid;
   grid-template-columns:
-    minmax(180px, 1fr) repeat(2, minmax(130px, 180px))
-    auto auto;
+    minmax(180px, 1fr) repeat(2, minmax(130px, 165px))
+    auto auto auto;
   gap: 12px;
   align-items: end;
 }
@@ -1834,6 +1911,16 @@ tr:last-child td {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 16px;
+}
+/* A hint belongs to the field above it. */
+.sales-form > .hint {
+  margin: 0;
+}
+.sales-form > :is(label, .form-grid) + .hint {
+  margin-top: -10px;
+}
+.sales-form > :is(label, .form-grid) + .hint:empty {
+  margin-top: -18px;
 }
 .package-register-toolbar {
   display: grid;
@@ -2304,7 +2391,8 @@ tr:last-child td {
   .sales-filters {
     grid-template-columns: 1fr 1fr;
   }
-  .sales-filters label:first-child {
+  .sales-filters label:first-child,
+  .sales-filters label:has(select) {
     grid-column: 1/-1;
   }
   .sale-layout {
@@ -2329,6 +2417,88 @@ tr:last-child td {
   }
   .sales-heading h2 {
     font-size: 24px;
+  }
+}
+
+/* Using a voucher fills in step by step: what is not reached yet takes no room. */
+#voucher-use {
+  margin: 0;
+}
+#voucher-use > :empty {
+  display: none;
+}
+#voucher-use [data-lookup] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 12px;
+  margin: 0;
+}
+#voucher-use [data-appointment]:not(:empty) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 18px;
+}
+#voucher-use .sales-form {
+  margin-bottom: 0;
+}
+#voucher-use .sale-panel {
+  display: grid;
+  gap: 4px;
+  padding: 18px 20px;
+}
+#voucher-use .sale-panel :is(h3, .hint) {
+  margin: 0;
+}
+.voucher-use-values {
+  display: grid;
+  gap: 4px;
+  margin: 8px 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.voucher-use-values > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+}
+.voucher-use-values dt {
+  color: var(--muted);
+}
+.voucher-use-values dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+.voucher-use-values > div:last-child :is(dt, dd) {
+  color: var(--ink);
+  font-weight: 650;
+}
+
+/* Every column of the register fits on a laptop: long codes may wrap. */
+.voucher-register-table :is(th, td) {
+  padding-inline: 12px;
+}
+.voucher-register-table td {
+  vertical-align: top;
+}
+.voucher-register-table td:first-child {
+  max-width: 190px;
+}
+.voucher-register-table td > small {
+  display: block;
+  margin-top: 3px;
+  color: var(--muted);
+}
+.voucher-register-table .btn.link {
+  min-height: 0;
+  padding: 0;
+  font-size: 13px;
+  text-align: start;
+  white-space: normal;
+}
+@media (pointer: coarse) {
+  .voucher-register-table .btn.link {
+    min-height: 40px;
   }
 }
 
@@ -2600,6 +2770,42 @@ tr:last-child td {
   background: #9a2537;
   font-weight: 700;
 }
+.appointment-quick-status {
+  display: grid;
+  gap: 7px;
+}
+.appointment-quick-status > div {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+.appointment-quick-status .btn {
+  gap: 6px;
+  padding: 9px 8px;
+  font-size: 13px;
+}
+.appointment-quick-status svg {
+  flex: none;
+  width: 17px;
+  height: 17px;
+}
+.appointment-quick-status .is-next {
+  border-color: #bfd3bd;
+  background: #e7f0e3;
+  color: #24543a;
+}
+.appointment-quick-status .is-next:hover:not(:disabled) {
+  border-color: #9fbd9d;
+  background: #dbe9d6;
+}
+.appointment-quick-status .is-no_show,
+.appointment-quick-status .is-cancelled {
+  color: #8a4639;
+}
+.appointment-quick-status .error {
+  margin: 4px 0 0;
+}
 .appointment-summary-client {
   display: flex;
   align-items: center;
@@ -2811,8 +3017,14 @@ tr:last-child td {
   padding-top: 6px;
 }
 .appointment-summary-actions > .btn:only-child,
+.appointment-summary-actions
+  > .btn:first-child:has(+ .appointment-profile-action),
 .appointment-profile-action {
   grid-column: 1 / -1;
+}
+/* The drawer's own heading already names the day. */
+.drawer .appointment-summary-date {
+  display: none;
 }
 .appointment-summary-actions > .btn {
   justify-content: center;
@@ -2971,8 +3183,8 @@ tr:last-child td {
 .calendar-today-floating {
   position: fixed;
   z-index: 90;
-  right: max(24px, env(safe-area-inset-right));
-  bottom: calc(24px + env(safe-area-inset-bottom));
+  right: max(32px, env(safe-area-inset-right));
+  bottom: calc(50px + env(safe-area-inset-bottom));
   min-height: 48px;
   border-radius: 24px;
   padding: 10px 18px;
@@ -3143,6 +3355,14 @@ body:has(.is-rescheduling) .calendar-today-floating {
 }
 .calendar-display-options .calendar-display-option {
   padding-inline: 8px;
+  border-color: transparent;
+  background: none;
+}
+.calendar-display-options .calendar-display-option:hover {
+  background: var(--calendar-segments-fill, var(--soft));
+}
+.shell[data-page="calendar"] #calendar-refresh {
+  min-width: 44px;
 }
 .shell[data-page="calendar"] .calendar-toolbar .btn,
 .shell[data-page="calendar"] .calendar-toolbar input[type="date"],
@@ -3314,9 +3534,7 @@ body:has(.is-rescheduling) .calendar-today-floating {
   padding-top: 21px;
 }
 .booking-section-heading {
-  font:
-    600 15px/1.4 Arial,
-    sans-serif;
+  font: 600 15px/1.4 var(--font-sans);
   color: var(--green-dark);
 }
 .booking-section-fields {
@@ -4012,6 +4230,9 @@ body:has(.is-rescheduling) .calendar-today-floating {
   .toast {
     bottom: calc(var(--mobile-nav-space) + 12px);
   }
+  body:has(.calendar-today-floating:not([hidden])) > .toast {
+    bottom: calc(var(--mobile-nav-space) + 66px);
+  }
   .calendar-reschedule-bar {
     left: max(8px, env(safe-area-inset-left));
     right: max(8px, env(safe-area-inset-right));
@@ -4694,5 +4915,114 @@ body:has(.is-rescheduling) .calendar-today-floating {
   }
   .toolbar:has(#client-search) > #client-search {
     order: -2;
+    width: 100%;
+    margin: 0;
+  }
+  #report-tools {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  #report-tools > .btn {
+    padding: 8px 10px;
+    font-size: 13px;
+  }
+}
+
+/* Lists on a phone: a name, what describes it on the line below, and the
+   button, all in view without scrolling sideways. */
+.list-table tbody tr {
+  cursor: pointer;
+}
+@media (max-width: 700px) {
+  .list-table,
+  .list-table tbody,
+  .list-table tr {
+    display: block;
+  }
+  .list-table thead {
+    display: none;
+  }
+  .list-table tbody tr {
+    position: relative;
+    padding: 14px 118px 14px 14px;
+    border-bottom: 1px solid var(--line);
+    color: var(--muted);
+    font-size: 13px;
+    line-height: 1.5;
+  }
+  .list-table tbody tr:has([data-user-edit]) {
+    padding-right: 146px;
+  }
+  .list-table tbody tr:last-child {
+    border-bottom: 0;
+  }
+  .list-table td {
+    display: inline;
+    padding: 0;
+    border: 0;
+    overflow-wrap: anywhere;
+  }
+  .list-table td:first-child {
+    display: block;
+    margin-bottom: 2px;
+    color: var(--ink);
+    font-size: 14px;
+    font-weight: 600;
+  }
+  .list-table td:nth-child(n + 3):not(:last-child):not(:empty)::before {
+    content: " · ";
+  }
+  .list-table tbody td:nth-child(2):empty + td:nth-child(3)::before {
+    content: none;
+  }
+  .list-table td:last-child > .btn {
+    position: absolute;
+    top: 50%;
+    right: 14px;
+    transform: translateY(-50%);
+  }
+}
+
+/* Motion explains where things come from and stays out of the way. Everything
+   is off for people who ask their device for less of it. */
+@media (prefers-reduced-motion: no-preference) {
+  .btn:active:not(:disabled) {
+    transform: translateY(1px);
+  }
+  .drawer[open] {
+    animation: drawer-in 0.2s cubic-bezier(0.2, 0, 0, 1);
+  }
+  .drawer[open]::backdrop {
+    animation: fade-in 0.2s ease-out;
+  }
+  .toast:not([hidden]) {
+    animation: toast-in 0.2s cubic-bezier(0.2, 0, 0, 1);
+  }
+  .appointment-hover:not([hidden]),
+  .calendar-slot-menu:not([hidden]) {
+    animation: fade-in 0.12s ease-out;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .btn[aria-busy="true"]::before {
+    animation-duration: 2.4s;
+  }
+}
+@keyframes drawer-in {
+  from {
+    opacity: 0;
+    transform: translateX(28px);
+  }
+}
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 10px);
+  }
+}
+@keyframes fade-in {
+  from {
+    opacity: 0;
   }
 }

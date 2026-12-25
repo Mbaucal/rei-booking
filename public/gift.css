@@ -65,10 +65,16 @@ button {
   grid-column: 3;
   justify-self: end;
   min-height: 2.75rem;
-  padding: 0.3rem 0.35rem 0.3rem 0.55rem;
+  padding: 0.3rem 1.9rem 0.3rem 0.75rem;
   border: 1px solid var(--rule);
   border-radius: 0.4rem;
-  background: var(--paper);
+  appearance: none;
+  background:
+    linear-gradient(45deg, transparent 50%, currentColor 50%) right 1rem top
+      calc(50% + 1px) / 0.32rem 0.32rem no-repeat,
+    linear-gradient(135deg, currentColor 50%, transparent 50%) right 0.7rem top
+      calc(50% + 1px) / 0.32rem 0.32rem no-repeat,
+    var(--paper);
   color: var(--forest-dark);
   font: 500 0.875rem / 1.25 var(--sans);
   cursor: pointer;

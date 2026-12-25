@@ -25,7 +25,7 @@ export function voucherEndpoint(id, code, action = "") {
 
 export function redemptionHistoryHTML({ esc: e, money, stamp }, records) {
   const actor = (name) => (name ? ` by ${e(name)}` : "");
-  return `<h3>Voucher use history</h3><div class="history">${records.length ? records.map((r) => `<article><strong>${e(r.code)} · ${money(r.appliedCents)}</strong><p>${e(r.date)} · ${time(r.start)} · ${e(r.serviceName)} · ${r.duration} min</p><p class="hint">Recorded ${e(stamp(r.createdAt))}${actor(r.createdBy)}</p>${r.reversedAt ? `<p>Reversed ${e(stamp(r.reversedAt))}${actor(r.reversedBy)}</p><p>${e(r.reason)}</p>` : `<button class="btn" type="button" data-reverse-use="${e(r.id)}">Correct this use</button>`}</article>`).join("") : '<p class="hint">No voucher use recorded.</p>'}</div>`;
+  return `<h3>Voucher use history</h3><div class="history">${records.length ? records.map((r) => `<article><strong>${e(r.code)} · ${money(r.appliedCents)}</strong><p>${e(validityDate(r.date))} · ${time(r.start)} · ${e(r.serviceName)} · ${r.duration} min</p><p class="hint">Recorded ${e(stamp(r.createdAt))}${actor(r.createdBy)}</p>${r.reversedAt ? `<p>Reversed ${e(stamp(r.reversedAt))}${actor(r.reversedBy)}</p><p>${e(r.reason)}</p>` : `<button class="btn" type="button" data-reverse-use="${e(r.id)}">Correct this use</button>`}</article>`).join("") : '<p class="hint">No voucher use recorded.</p>'}</div>`;
 }
 
 export function wireRedemptionHistory(ctx, container, records, refresh) {
@@ -35,7 +35,7 @@ export function wireRedemptionHistory(ctx, container, records, refresh) {
       ctx.showDrawer(
         "Correct voucher use",
         r.code,
-        `<form class="sales-form" id="reverse-use-form"><p>Restore this voucher use of ${ctx.money(r.appliedCents)} for ${ctx.esc(r.date)} at ${time(r.start)}.</p><p class="hint">This corrects the voucher record. It does not refund a payment or cancel the appointment.</p><label>Reason<textarea name="reason" required minlength="3" maxlength="500" rows="3"></textarea></label><label class="sales-check"><input name="confirmed" type="checkbox" required>I confirm this use was recorded incorrectly.</label>${errorHTML}</form>`,
+        `<form class="sales-form" id="reverse-use-form"><p>Restore this voucher use of ${ctx.money(r.appliedCents)} for ${ctx.esc(validityDate(r.date))} at ${time(r.start)}.</p><p class="hint">This corrects the voucher record. It does not refund a payment or cancel the appointment.</p><label>Reason<textarea name="reason" required minlength="3" maxlength="500" rows="3"></textarea></label><label class="sales-check"><input name="confirmed" type="checkbox" required>I confirm this use was recorded incorrectly.</label>${errorHTML}</form>`,
       );
       const form = document.getElementById("reverse-use-form");
       document.getElementById("drawer-footer").innerHTML =
@@ -154,7 +154,18 @@ export async function openVoucherRedemption(ctx, options = {}) {
     const limit = voucher
       ? Math.min(voucher.remainingCents, a.uncoveredCents)
       : 0;
-    target.innerHTML = `<section class="sale-panel"><h3>${e(a.clientName)}</h3><p>${e(a.date)} · ${time(a.start)} · ${e(a.therapistName)}</p><p>${e(a.serviceName)} · ${a.duration} min</p><p>Treatment value: ${money(a.netCents)}<br>Covered by vouchers: ${money(a.coveredCents)}<br>Not covered by vouchers: ${money(a.uncoveredCents)}</p><p class="hint">Other payment methods are not included in this voucher balance.</p></section>${reason ? `<p class="hint">${e(reason)}</p>` : `<form data-confirm class="sales-form">${voucher.kind === "amount" ? `<label>Apply voucher amount (RSD)<input name="amount" type="number" min="0.01" max="${(limit / 100).toFixed(2)}" step="0.01" value="${(limit / 100).toFixed(2)}" required></label>` : `<p>This voucher covers the whole treatment: ${money(a.netCents)}.</p>`}<label class="sales-check"><input name="confirmed" type="checkbox" required>I confirm this voucher is being used for this appointment.</label><button class="btn primary" type="submit">Confirm voucher use</button></form>`}`;
+    target.innerHTML = `<section class="sale-panel"><h3>${e(a.clientName)}</h3><p>${e(validityDate(a.date))} · ${time(a.start)} · ${e(a.therapistName)}</p><p>${e(a.serviceName)} · ${a.duration} min</p><dl class="voucher-use-values">${[
+      ["Treatment value", a.netCents],
+      ["Covered by vouchers", a.coveredCents],
+      ["Not covered by vouchers", a.uncoveredCents],
+    ]
+      .map(
+        ([label, value]) =>
+          `<div><dt>${label}</dt><dd>${money(value)}</dd></div>`,
+      )
+      .join(
+        "",
+      )}</dl><p class="hint">Other payment methods are not included in this voucher balance.</p></section>${reason ? `<p class="hint">${e(reason)}</p>` : `<form data-confirm class="sales-form">${voucher.kind === "amount" ? `<label>Apply voucher amount (RSD)<input name="amount" type="number" min="0.01" max="${(limit / 100).toFixed(2)}" step="0.01" value="${(limit / 100).toFixed(2)}" required></label>` : `<p>This voucher covers the whole treatment: ${money(a.netCents)}.</p>`}<label class="sales-check"><input name="confirmed" type="checkbox" required>I confirm this voucher is being used for this appointment.</label><button class="btn primary" type="submit">Confirm voucher use</button></form>`}`;
     const form = $("[data-confirm]");
     if (form) form.onsubmit = save;
   }

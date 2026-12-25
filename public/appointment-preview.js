@@ -59,9 +59,32 @@ export function appointmentTagIndicator({
 const tagsRegion =
   '<div class="appointment-preview-tags tag-groups tag-summary" aria-live="polite"><p class="hint">Loading tags…</p></div>';
 
+const statusIcons = {
+  confirmed: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
+  done: '<circle cx="12" cy="12" r="9"/><path d="m8 12.3 2.8 2.8L16 9.7"/>',
+  no_show:
+    '<circle cx="10" cy="8" r="4"/><path d="M3.5 20v-1a6.5 6.5 0 0 1 9-6m3.5 2 5 5m0-5-5 5"/>',
+  cancelled: '<circle cx="12" cy="12" r="9"/><path d="m6 18 12-12"/>',
+};
+
+// The next step of a visit, next to its current status: one tap instead of the
+// whole form.
+function quickStatusesHTML(current, quickStatuses) {
+  if (!quickStatuses.length) return "";
+  const next =
+    current !== "done" &&
+    ["done", "confirmed"].find((status) => quickStatuses.includes(status));
+  return `<section class="appointment-quick-status"><span class="appointment-detail-label" id="appointment-quick-status-label">Mark as</span><div role="group" aria-labelledby="appointment-quick-status-label">${quickStatuses
+    .map(
+      (status) =>
+        `<button class="btn is-${status}${status === next ? " is-next" : ""}" type="button" data-booking-status="${status}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${statusIcons[status]}</svg>${escape(statuses[status])}</button>`,
+    )
+    .join("")}</div></section>`;
+}
+
 // Cancelled and no-show bookings are outside the schedule: they can be restored,
 // not moved. Details opened away from their calendar day link to that day.
-function actionsHTML(a, { inCalendar, clientLink }) {
+function actionsHTML(a, { inCalendar, clientLink, readOnly }) {
   const released = isReleasedBooking(a);
   const action = (id, label, extra = "") =>
     `<button class="btn${extra}" type="button" id="appointment-summary-${id}">${label}</button>`;
@@ -71,6 +94,10 @@ function actionsHTML(a, { inCalendar, clientLink }) {
     !released && !inCalendar ? action("show", "Show in calendar") : "",
     inCalendar && ["booked", "confirmed"].includes(a.status)
       ? action("reschedule", "Reschedule")
+      : "",
+    // A voucher covers a completed visit that no package has paid for.
+    a.status === "done" && a.payment?.method !== "package" && !readOnly
+      ? action("voucher", "Pay with voucher")
       : "",
     clientLink && a.clientId
       ? action("client", "Open client profile", " appointment-profile-action")
@@ -91,6 +118,8 @@ export function appointmentDetailsHTML(
     showTags = false,
     inCalendar = true,
     clientLink = true,
+    quickStatuses = [],
+    readOnly = false,
   },
 ) {
   if (isImportedAppointment(appointment))
@@ -129,6 +158,7 @@ export function appointmentDetailsHTML(
     `<div><dt>${escape(name)}</dt><dd>${escape(value)}</dd></div>`;
   return `<article class="appointment-summary${preview ? " is-preview" : ""}" style="--service:${color}">
     <header class="appointment-summary-heading"><p class="appointment-summary-date">${escape(dateLabel(a.date))}</p><div><h2>${escape(clock(a.start))}<span>–</span>${escape(clock(a.start + a.duration))}</h2><span class="appointment-status status-${Object.hasOwn(statuses, a.status) ? a.status : "unknown"}">${escape(status)}</span></div></header>
+    ${!preview && operator ? quickStatusesHTML(a.status, quickStatuses) : ""}
     ${operator && showClientName ? `<section class="appointment-summary-client"><span class="appointment-client-symbol" aria-hidden="true">${a.clientId ? escape(leadingGraphemes(clientName.trim(), 1).toUpperCase()) : "◇"}</span><div><span class="appointment-detail-label">Client</span><h3>${escape(clientName)}${preview && a.hasTags === true ? appointmentTagIndicator({ accessible: true }) : ""}</h3></div></section>` : ""}
     ${preview && operator && showTags && a.hasTags === true ? tagsRegion : ""}
     ${operator && a.clientId ? `<div${preview ? "" : ' id="summary-client-context"'} class="appointment-client-context" aria-live="polite"${context ? "" : " hidden"}>${context || ""}</div>` : ""}
@@ -138,7 +168,7 @@ export function appointmentDetailsHTML(
     ${requested ? `<p class="appointment-request ${fulfilled ? "is-fulfilled" : "is-reassigned"}">${requestedTherapistHeart()}<span><strong>${escape(requestedName)} requested</strong>${!fulfilled ? `<small>Assigned to ${escape(therapist)}</small>` : ""}</span></p>` : '<p class="appointment-no-request">No specific therapist request</p>'}
     ${!preview && operator && a.note ? `<section class="appointment-summary-note"><span class="appointment-detail-label">Appointment note</span><p>${escape(a.note)}</p></section>` : ""}
     ${!preview && operator && a.createdAt && !Number.isNaN(Date.parse(a.createdAt)) ? `<p class="appointment-created">Booked on ${escape(new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: "Europe/Belgrade" }).format(new Date(a.createdAt)))}</p>` : ""}
-    ${!preview && operator ? actionsHTML(a, { inCalendar, clientLink }) : ""}
+    ${!preview && operator ? actionsHTML(a, { inCalendar, clientLink, readOnly }) : ""}
   </article>`;
 }
 

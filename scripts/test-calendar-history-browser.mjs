@@ -483,6 +483,7 @@ async function scenario(name, device, run) {
   const context = await browser.newContext({
     ...options,
     timezoneId: "Europe/Belgrade",
+    reducedMotion: "reduce",
     extraHTTPHeaders: { "x-history-fixture": key },
   });
   await context.route("**/*", (route) =>

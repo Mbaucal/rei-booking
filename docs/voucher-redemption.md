@@ -2,7 +2,7 @@
 
 ## Using a voucher
 
-1. Open **Sales → Use voucher**, enter the complete code and select the date and completed appointment. You can also open an issued voucher and choose **Use voucher**, or open a saved Calendar appointment and choose **Voucher payment & history**.
+1. Open **Sales → Use voucher**, enter the complete code and select the date and completed appointment. You can also open an issued voucher and choose **Use voucher**, choose **Pay with voucher** in the details of a completed appointment, or open a saved Calendar appointment and choose **Voucher payment & history**.
 2. Review the treatment, client, therapist, date, voucher entitlement and remaining value. Save any appointment edits before opening voucher payment. The owner and reception can apply vouchers to completed appointments dated today or earlier. Dates and expiry use Europe/Belgrade. A voucher covers a treatment done through its last valid day, even when the use is recorded later or applied again after a correction; a treatment done after that day is refused.
 3. A treatment voucher covers one matching treatment ID and duration in full, including the appointment's recorded discount. Its original face value is consumed once. There is no substitution, upgrade charge or price adjustment. Amount vouchers can be partly used, up to the lesser of their balance and the appointment value not covered by other vouchers.
 4. Tick the confirmation and choose **Confirm voucher use**. An interrupted response offers **Retry same voucher use**, which retrieves the same operation without creating duplicates.
