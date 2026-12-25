@@ -60,6 +60,7 @@ export async function renderSales(ctx) {
       if (box) {
         box.textContent = error.message;
         box.hidden = false;
+        box.scrollIntoView({ block: "nearest" });
       } else toast(error.message);
     }
   };
@@ -273,7 +274,7 @@ export async function renderSales(ctx) {
   }
   function renderCart() {
     buyerMatches = null;
-    root.innerHTML = `<div class="sales-heading"><div><p class="eyebrow">Sales / New sale</p><h2>A thoughtful gift</h2></div>${button("back-to-sales", "Back to vouchers")}</div>${errorHTML}
+    root.innerHTML = `<div class="sales-heading"><div><p class="eyebrow">Sales / New sale</p><h2>A thoughtful gift</h2></div>${button("back-to-sales", "Back to vouchers")}</div>
 <div class="sale-layout"><section class="sale-panel"><h3>Choose a gift</h3><p class="hint">Treatment prices come from your current menu.</p>${field("catalogueSearch", "Find a massage", "", "search", 'id="catalogue-search"')}
 <div class="voucher-catalogue" id="voucher-catalogue">${catalogue.map((s) => `<button class="voucher-option" type="button" data-service="${e(s.id)}"><span class="eyebrow">Massage voucher</span><strong>${e(s.name)}</strong><span>${s.duration} min · ${money(s.priceCents)}</span></button>`).join("")}<button type="button" class="voucher-option custom" id="custom-voucher"><span class="eyebrow">Any amount</span><strong>Custom gift value</strong><span>Choose an amount in RSD</span></button></div>${catalogue.length ? "" : '<p class="hint">Add priced treatments in Treatments to sell massage vouchers.</p>'}</section>
 <section class="sale-panel cart-panel"><h3>Your cart <span class="badge">${cart.length}</span></h3>
@@ -286,7 +287,7 @@ ${field("reference", "Payment reference (optional)", paymentReference, "text", '
 <div class="sale-total"><span>Total</span><strong>${money(cart.reduce((sum, v) => sum + v.priceCents, 0))}</strong></div>
 <label class="sales-check"><input type="checkbox" id="payment-confirmed">Payment has been received</label>
 <p class="hint">This records an existing payment. No card is charged by this application.</p>
-${button("complete-sale", "Complete sale & issue vouchers", true)}</section></div>`;
+${errorHTML}${button("complete-sale", "Complete sale & issue vouchers", true)}</section></div>`;
     $("back-to-sales").onclick = () => {
       if (cart.length && !window.confirm("Leave this unsaved cart?")) return;
       list().catch(err);

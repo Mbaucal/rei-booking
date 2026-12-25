@@ -439,6 +439,7 @@ ${
     function showError(message) {
       error.textContent = message;
       error.hidden = false;
+      error.scrollIntoView({ block: "nearest" });
     }
 
     function drawShared() {

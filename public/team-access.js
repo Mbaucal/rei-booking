@@ -52,6 +52,7 @@ export function mountAccountAccess({
   function error(message) {
     $("access-error").textContent = message;
     $("access-error").hidden = false;
+    $("access-error").scrollIntoView({ block: "nearest" });
   }
   function updateRole() {
     const permission = $("access-role").value;

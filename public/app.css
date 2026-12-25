@@ -227,6 +227,8 @@ select:not([multiple]) {
   margin: 12px 0;
 }
 .error {
+  /* Clears the tab bar when a message is scrolled into view on a phone. */
+  scroll-margin: 16px 0 96px;
   background: #fff0e9;
   border-left: 3px solid #b8433f;
   border-radius: 5px;
@@ -2564,6 +2566,9 @@ tr:last-child td {
 .cart-panel {
   scroll-margin-top: 12px;
 }
+.cart-panel > .error {
+  margin: 0;
+}
 @media (max-width: 700px) {
   #voucher-catalogue {
     gap: 8px;
@@ -2913,18 +2918,29 @@ tr:last-child td {
 .appointment-quick-status > div {
   display: grid;
   grid-auto-flow: column;
-  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-columns: 1fr;
   gap: 8px;
 }
 .appointment-quick-status .btn {
   gap: 6px;
   padding: 9px 8px;
   font-size: 13px;
+  white-space: nowrap;
 }
 .appointment-quick-status svg {
   flex: none;
   width: 17px;
   height: 17px;
+}
+@media (max-width: 400px) {
+  .appointment-quick-status .btn {
+    padding-inline: 5px;
+  }
+}
+@media (max-width: 350px) {
+  .appointment-quick-status svg {
+    display: none;
+  }
 }
 .appointment-quick-status .is-next {
   border-color: #bfd3bd;

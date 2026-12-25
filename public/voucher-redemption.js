@@ -72,6 +72,7 @@ export function wireRedemptionHistory(ctx, container, records, refresh) {
           const box = form.querySelector("[data-error]");
           box.hidden = false;
           box.textContent = error.message;
+          box.scrollIntoView({ block: "nearest" });
           if (error.status >= 400 && error.status < 500) {
             payload = null;
             form.elements.reason.readOnly = false;
@@ -110,6 +111,7 @@ export async function openVoucherRedemption(ctx, options = {}) {
     if (!alive()) return;
     $("[data-error]").hidden = false;
     $("[data-error]").textContent = error.message;
+    $("[data-error]").scrollIntoView({ block: "nearest" });
   };
   const clearError = () => {
     $("[data-error]").hidden = true;
@@ -270,6 +272,7 @@ export async function openVoucherRedemption(ctx, options = {}) {
         button.textContent = "Refresh details";
         button.onclick = () => refresh().catch(showError);
         $("[data-error]").after(button);
+        button.scrollIntoView({ block: "nearest" });
       } else {
         $("[data-error]").textContent =
           "Confirmation was interrupted. Retry the same voucher use to check its result without spending twice.";

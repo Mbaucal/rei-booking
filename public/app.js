@@ -531,6 +531,8 @@ function showDrawer(title, kicker, html) {
   appointmentPreview?.dismiss();
   calendarInteractions?.dismiss();
   drawerEpoch++;
+  // An offer to undo the last step would cover the buttons of the next one.
+  if ($("toast").querySelector(".toast-action")) $("toast").hidden = true;
   $("drawer-title").textContent = title;
   $("drawer-kicker").textContent = kicker;
   $("drawer-content").innerHTML = html;
@@ -553,6 +555,7 @@ function formError(error) {
   if ($("form-error")) {
     $("form-error").textContent = error.message;
     $("form-error").hidden = false;
+    $("form-error").scrollIntoView({ block: "nearest" });
   } else toast(error.message);
 }
 function showCalendarCorrectionSummary(entity, id) {

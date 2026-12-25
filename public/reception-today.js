@@ -6,6 +6,7 @@ const reportAmount = new Intl.NumberFormat("en-GB", {
   style: "currency",
   currency: "RSD",
   minimumFractionDigits: 2,
+  trailingZeroDisplay: "stripIfInteger",
 });
 
 export async function renderReceptionToday({
