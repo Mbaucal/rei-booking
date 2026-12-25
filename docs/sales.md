@@ -16,7 +16,7 @@ Design controls cover the ivory or forest brand palette, centred or personal-let
 
 Checkout records a payment already received externally (cash, card, bank transfer or other, with an optional reference). It does not charge a card or connect to a payment terminal. Completing a sale issues the vouchers in the same D1 transaction. A unique request ID and normalized payload hash ensure concurrent or interrupted retries return the original sale. A changed payload cannot reuse a completed request ID. A browser network failure freezes the submitted cart and offers **Retry same checkout**.
 
-The Sales register tracks voucher sales. Reception’s **Reports** screen shows today's voucher and package sales and completed treatment revenue as separate totals. The treatment total uses recorded discounted prices and excludes amounts covered by a voucher or package. Full financial reports, bonuses and exports are available to the owner.
+The Sales register tracks voucher sales. Reception’s **Reports** screen shows today's voucher and package sales and completed treatment revenue as separate totals. The treatment total uses recorded discounted prices and excludes amounts covered by a voucher or package. Package refunds and voids lower the original sale day in the same way as gift vouchers; a refund paid today for an earlier sale is shown separately. Full financial reports, bonuses and exports are available to the owner.
 
 ## Voucher use
 
@@ -25,6 +25,17 @@ The Sales register tracks voucher sales. Reception’s **Reports** screen shows 
 ## Cancellation, refunds and corrected details
 
 Open a voucher and use **Void erroneous voucher**, **Record refund** or **Correct details**. Net sales excludes voided, replaced and fully refunded codes. All records includes the reasons and adjusted amounts. Partial refunds retain the used amount in net sales. Sale-date filters include later adjustments to those original sales, not cash movement by adjustment date. See [voucher changes](voucher-changes.md) for eligibility and the workflows available to the owner and reception.
+
+## Massage packages
+
+**Sales → Massage packages** is available to the owner. A package holds 10 massages of the chosen treatment variants, belongs to one client and can be shared with others up to a limit. Bookings paid from a package take a massage when they are saved and return it when they are cancelled; a no-show still uses it. Visits outside linked bookings can be checked off by hand.
+
+Open a package and use **Wrong entry or refund** when something has to be corrected:
+
+- **Void wrong entry** removes the sale from all totals and closes the package. It is possible only while every massage is still available, or when the package was issued before sale amounts were recorded. Use it for a package entered twice or by mistake.
+- **Record refund** records money already returned outside the application: the amount, payment method and reason. The suggested amount is the share of the massages that are left and can be changed, up to what remains of the sale. Massages that are left are closed. Used and booked massages stay valid, and one that is returned later, for example by a cancelled booking, can still be used or refunded.
+
+Both need a reason and a confirmation, stay in the package and the audit log with the staff name and time, and cannot be edited or deleted. A voided or refunded package is no longer offered when booking. Voiding and booking at the same moment never both succeed. `0034_massage_package_changes.sql` adds the change history and rebuilds the balance view; it does not rewrite packages or bookings.
 
 ## Email delivery
 
@@ -38,7 +49,7 @@ Email API errors shown to the browser use generic codes; keys, raw provider erro
 
 ## Deliberate remaining scope
 
-- [Voucher use and balances](voucher-redemption.md) are implemented in v0.4, including completed appointment links and audited corrections. Voids, refunds already paid outside the app and corrected reissues are implemented in v0.5. Package rules, payment processing, transfers, reservations and treatment substitution remain pending.
+- [Voucher use and balances](voucher-redemption.md) are implemented in v0.4, including completed appointment links and audited corrections. Voids, refunds already paid outside the app and corrected reissues are implemented in v0.5. Payment processing, transfers, reservations and treatment substitution remain pending.
 - The final recipient design, expiry/transfer rules and PDF-attachment versus other delivery formats remain reviewable decisions.
 - Browser/device visual acceptance, actual DNS verification, sender secrets and a user-authorized end-to-end delivery test are still required. Automated tests use fictional recipients and a mock provider; no real email has been sent.
 

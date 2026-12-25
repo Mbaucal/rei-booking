@@ -56,11 +56,22 @@ const grantsFingerprint = (people) =>
     grantsFor(people).sort((a, b) => a.clientId.localeCompare(b.clientId)),
   );
 const uncertain = (error) => !error.status || error.status >= 500;
+// A void removes the whole sale; a refund lowers it.
+const netSale = ({ sale, voided, refundedCents = 0 }) =>
+  sale && !voided ? sale.amountCents - refundedCents : 0;
+const massages = (count) => `${count} ${count === 1 ? "massage" : "massages"}`;
+function balanceLabel({ remaining, total, voided, refundedCents }) {
+  if (voided) return ["Voided", "Not in sales"];
+  if (!remaining && refundedCents)
+    return ["Refunded", saleAmount(refundedCents)];
+  return [`${remaining} of ${total}`, remaining ? "Remaining" : "Depleted"];
+}
 
 export function renderMassagePackages({
   root,
   api,
   esc,
+  stamp,
   today,
   isCurrent,
   showDrawer,
@@ -118,22 +129,28 @@ export function renderMassagePackages({
     );
     $("package-count").textContent =
       `${found.length} ${found.length === 1 ? "package" : "packages"}`;
-    const sales = found.filter((item) => item.sale),
+    const sales = found.filter((item) => item.sale && !item.voided),
+      corrected = found.some((item) => item.voided || item.refundedCents),
       salesTotal = $("package-sales-total");
     salesTotal.hidden = !found.length;
     salesTotal.textContent = sales.length
-      ? `Recorded package sales: ${saleAmount(sales.reduce((sum, item) => sum + item.sale.amountCents, 0))} across ${sales.length} of ${found.length} shown.`
+      ? `Recorded package sales: ${saleAmount(sales.reduce((sum, item) => sum + netSale(item), 0))} across ${sales.length} of ${found.length} shown${corrected ? ", after refunds and voids" : ""}.`
       : "No sale amounts recorded for the packages shown.";
     $("package-register").innerHTML = found.length
       ? `<ul class="package-register-list" aria-label="Massage packages">${found
-          .map(
-            (item) =>
-              `<li><button class="package-register-row" type="button" data-package-id="${esc(item.id)}" aria-label="Manage package ${esc(item.code)} for ${esc(item.buyerName)} · ${esc(packageName(item))} · ${esc(item.remaining)} of ${esc(item.total)} massages remaining">
+          .map((item) => {
+            const [balance, note] = balanceLabel(item);
+            const closed = item.voided
+              ? " · voided"
+              : item.refundedCents
+                ? ` · refunded ${saleAmount(item.refundedCents)}`
+                : "";
+            return `<li><button class="package-register-row${item.voided ? " is-voided" : ""}" type="button" data-package-id="${esc(item.id)}" aria-label="Manage package ${esc(item.code)} for ${esc(item.buyerName)} · ${esc(packageName(item))} · ${esc(item.remaining)} of ${esc(item.total)} massages remaining${esc(closed)}">
                 <span class="package-row-identity"><strong>${esc(item.buyerName)}</strong><span data-package-title>${esc(packageName(item))}</span><span class="package-row-id">ID <span>${esc(item.code)}</span></span></span>
-                <span class="package-row-details"><span>${servicesFor(item).map(esc).join(" · ")}</span>${item.shared.length ? `<span>Shared with ${item.shared.map((person) => `${esc(person.name)} · up to ${esc(person.limit)}`).join(", ")}</span>` : ""}<span class="package-row-payment">${item.sale ? `${esc(saleAmount(item.sale.amountCents))} · ${esc(paymentMethods[item.sale.paymentMethod])}` : "Sale —"}</span></span>
-                <span class="package-row-balance${item.remaining === 0 ? " is-depleted" : ""}"><strong>${esc(item.remaining)} of ${esc(item.total)}</strong><span>${item.remaining === 0 ? "Depleted" : "Remaining"}</span></span><span class="package-row-chevron" aria-hidden="true"></span>
-              </button></li>`,
-          )
+                <span class="package-row-details"><span>${servicesFor(item).map(esc).join(" · ")}</span>${item.shared.length ? `<span>Shared with ${item.shared.map((person) => `${esc(person.name)} · up to ${esc(person.limit)}`).join(", ")}</span>` : ""}<span class="package-row-payment">${item.sale ? `<span class="package-row-amount">${esc(saleAmount(item.sale.amountCents))}</span> · ${esc(paymentMethods[item.sale.paymentMethod])}` : "Sale —"}${esc(closed)}</span></span>
+                <span class="package-row-balance${item.remaining === 0 ? " is-depleted" : ""}"><strong>${esc(balance)}</strong><span>${esc(note)}</span></span><span class="package-row-chevron" aria-hidden="true"></span>
+              </button></li>`;
+          })
           .join("")}</ul>`
       : `<div class="empty"><h3>${search ? "No matching packages" : "No packages issued"}</h3></div>`;
     $("package-register")
@@ -146,7 +163,7 @@ export function renderMassagePackages({
       });
   }
 
-  function rememberPackage({ uses, ...item }) {
+  function rememberPackage({ uses, changes, ...item }) {
     const previous = packages.find(({ id }) => id === item.id);
     if (previous && JSON.stringify(previous) === JSON.stringify(item)) return;
     loadVersion++;
@@ -201,6 +218,148 @@ export function renderMassagePackages({
     </section>`;
   }
 
+  function correctionsHTML() {
+    return `<section class="package-corrections" id="package-corrections" aria-labelledby="package-corrections-heading" hidden>
+      <h3 id="package-corrections-heading">Wrong entry or refund</h3>
+      <ul class="package-change-list" id="package-change-list" hidden></ul>
+      <p class="hint" id="package-correction-hint"></p>
+      <div class="sales-actions"><button class="btn" type="button" id="package-void">Void wrong entry</button><button class="btn" type="button" id="package-refund">Record refund</button></div>
+    </section>`;
+  }
+
+  function drawCorrections(item, busy) {
+    const { changes = [], remaining, total, sale } = item;
+    $("package-corrections").hidden = false;
+    const list = $("package-change-list");
+    list.hidden = !changes.length;
+    list.innerHTML = changes
+      .map(
+        (change) =>
+          `<li><strong>${change.kind === "void" ? "Voided" : `Refunded ${esc(saleAmount(change.amountCents))} · ${esc(paymentMethods[change.paymentMethod])}`}</strong><span>${esc(change.reason)}</span><small>${esc(change.actorName)} · ${esc(stamp(change.createdAt))} · ${esc(massages(change.units))} closed</small></li>`,
+      )
+      .join("");
+    const canVoid = remaining === total || (!sale && remaining > 0);
+    const canRefund = Boolean(sale) && remaining > 0 && netSale(item) > 0;
+    $("package-void").hidden = !canVoid;
+    $("package-refund").hidden = !canRefund;
+    $("package-void").disabled = $("package-refund").disabled = busy;
+    $("package-correction-hint").textContent = item.voided
+      ? "This package is closed and stays in the register for the record."
+      : canVoid && canRefund
+        ? "Void a package entered by mistake. If the client paid and gets money back, record a refund."
+        : canVoid
+          ? "Void a package entered by mistake."
+          : canRefund
+            ? "Massages are already used or booked, so this package can only be refunded for the ones that are left."
+            : "No massages are left to void or refund.";
+  }
+
+  // Money is returned outside the app; this records it and closes what is left.
+  function openCorrection(item, kind) {
+    const refund = kind === "refund",
+      sold = item.sale?.amountCents ?? 0,
+      left = netSale(item),
+      each = Math.round(sold / item.total),
+      suggested = Math.min(left, each * item.remaining);
+    showDrawer(
+      refund ? "Record refund" : "Void wrong entry",
+      `${item.buyerName} · ${packageName(item)}`,
+      `<form class="sales-form" id="package-change-form"><fieldset class="sales-form" id="package-change-fields">
+      <p class="hint">Package ID · ${esc(item.code)}</p>
+      ${
+        refund
+          ? `<p>This closes the <strong>${esc(massages(item.remaining))}</strong> left. Used and booked massages stay valid.</p>
+      <label>Refund amount (RSD)<input type="number" name="amount" min="0.01" max="${left / 100}" step="0.01" inputmode="decimal" value="${suggested % 100 ? (suggested / 100).toFixed(2) : suggested / 100}" required aria-describedby="package-refund-share"></label>
+      <p class="hint" id="package-refund-share">${esc(saleAmount(sold))} for ${esc(massages(item.total))} is ${esc(saleAmount(each))} each. ${esc(massages(item.remaining))} left: ${esc(saleAmount(suggested))}.</p>
+      <label>Refund paid by<select name="paymentMethod" required>${Object.entries(
+        paymentMethods,
+      )
+        .map(
+          ([id, label]) =>
+            `<option value="${id}"${item.sale.paymentMethod === id ? " selected" : ""}>${label}</option>`,
+        )
+        .join("")}</select></label>
+      <p class="hint">Return the money outside this application first, then record it here. This does not send a payment.</p>`
+          : `<p>${sold ? `Remove this sale of <strong>${esc(saleAmount(sold))}</strong> from sales and close all ${esc(massages(item.remaining))}.` : `Close the ${esc(massages(item.remaining))} left.`}</p>
+      <p class="hint">For a package entered twice or by mistake. If the client gets money back, record a refund instead.</p>`
+      }
+      <label>Reason<textarea name="reason" required minlength="3" maxlength="500" rows="3"></textarea></label>
+      <label class="sales-check"><input name="confirmed" type="checkbox" required>${refund ? "I have returned this amount to the client." : "This entry is a mistake and there is no payment to return."}</label>
+      </fieldset><p class="error" id="package-change-error" role="alert" hidden></p></form>`,
+    );
+    $("drawer-footer").innerHTML =
+      `<button class="btn" type="button" id="package-change-back">Back</button><button class="btn primary" type="submit" form="package-change-form" id="package-change-save">${refund ? "Record refund" : "Void package"}</button>`;
+    const form = $("package-change-form"),
+      fields = $("package-change-fields"),
+      error = $("package-change-error"),
+      save = $("package-change-save"),
+      back = $("package-change-back");
+    const current = () => isCurrent() && form.isConnected && $("drawer").open;
+    const review = () =>
+      openForm(packages.find(({ id }) => id === item.id) || item);
+    let body = null;
+    $("drawer-title").tabIndex = -1;
+    $("drawer-title").focus({ preventScroll: true });
+    back.onclick = review;
+    form.onsubmit = async (event) => {
+      event.preventDefault();
+      if (fields.disabled && !body) return;
+      if (!body) {
+        const data = new FormData(form);
+        body = {
+          kind,
+          requestId: crypto.randomUUID(),
+          expectedRemaining: item.remaining,
+          reason: data.get("reason"),
+          confirmed: data.has("confirmed"),
+          ...(refund
+            ? {
+                amountCents: Math.round(Number(data.get("amount")) * 100),
+                paymentMethod: data.get("paymentMethod"),
+              }
+            : {}),
+        };
+      }
+      fields.disabled = save.disabled = back.disabled = true;
+      error.hidden = true;
+      try {
+        const { package: saved } = await api(
+          `/packages/${encodeURIComponent(item.id)}/changes`,
+          { method: "POST", body },
+        );
+        if (!isCurrent()) return;
+        const open = current();
+        rememberPackage(saved);
+        if (!open) return;
+        review();
+        toast(
+          refund
+            ? "Refund recorded. The remaining massages are closed."
+            : "Package voided and removed from sales.",
+        );
+      } catch (failure) {
+        if (!current()) return;
+        const retry = uncertain(failure);
+        save.disabled = back.disabled = false;
+        error.textContent = retry
+          ? "Confirmation was interrupted. Retry the same action to see its result without recording it twice."
+          : failure.message;
+        error.hidden = false;
+        error.scrollIntoView({ block: "nearest" });
+        if (retry) {
+          save.textContent = "Retry same action";
+          return;
+        }
+        body = null;
+        if (failure.status === 409) {
+          save.textContent = "Refresh package";
+          save.type = "button";
+          save.onclick = review;
+        } else fields.disabled = false;
+      }
+    };
+  }
+
   function openForm(existing) {
     let pendingIssue = existing ? null : packageRequests.issue;
     const captured = pendingIssue?.body;
@@ -228,7 +387,7 @@ export function renderMassagePackages({
     showDrawer(
       existing ? packageName(existing) : "Issue massage package",
       existing ? `Package ID · ${existing.code}` : `${TOTAL} massages`,
-      `${existing ? `<section class="package-overview" aria-label="Package information"><span class="hint">Package owner</span><strong>${esc(existing.buyerName)}</strong><p class="hint">${servicesFor(existing).map(esc).join(", ")}</p><p id="package-sale-info"></p><label>Package name<input id="package-manage-name" name="name" form="package-form" maxlength="100" value="${esc(packageName(existing))}" required disabled></label><div id="package-sharing-conflict" hidden><p class="hint" role="status">Package details changed in another view. Load the current values for the conflicting fields before saving.</p><button class="btn" id="package-sharing-reload" type="button">Load current package details</button></div></section><section data-package-confirmation></section>${checklistHTML()}` : ""}
+      `${existing ? `<section class="package-overview" aria-label="Package information"><span class="hint">Package owner</span><strong>${esc(existing.buyerName)}</strong><p class="hint">${servicesFor(existing).map(esc).join(", ")}</p><p id="package-sale-info"></p><p class="package-closed-note" id="package-closed-note" role="status" hidden></p><label>Package name<input id="package-manage-name" name="name" form="package-form" maxlength="100" value="${esc(packageName(existing))}" required disabled></label><div id="package-sharing-conflict" hidden><p class="hint" role="status">Package details changed in another view. Load the current values for the conflicting fields before saving.</p><button class="btn" id="package-sharing-reload" type="button">Load current package details</button></div></section><section data-package-confirmation></section>${checklistHTML()}` : ""}
 <form class="sales-form" id="package-form">
 <fieldset class="sales-form" id="package-form-fields">
 ${
@@ -249,7 +408,7 @@ ${
 }
 <fieldset><legend>Share with other clients</legend><p class="hint">Each limit is the most that client can use from the same package balance.</p>${searchHTML("share", "Search another client by name")}
 <div id="package-shared-list" class="cart-items"></div></fieldset>
-</fieldset>${existing ? "" : '<p class="hint" id="package-issue-status" role="status" hidden></p>'}<p id="package-form-error" class="error" role="alert" hidden></p></form>`,
+</fieldset>${existing ? "" : '<p class="hint" id="package-issue-status" role="status" hidden></p>'}<p id="package-form-error" class="error" role="alert" hidden></p></form>${existing ? correctionsHTML() : ""}`,
     );
     const form = $("package-form"),
       fields = $("package-form-fields"),
@@ -316,10 +475,11 @@ ${
       const item = detail || existing;
       const busy = Boolean(operation);
       const pending = pendingVisits.get(item.id);
-      fields.disabled = !detail || operation === "sharing";
+      fields.disabled = !detail || detail.voided || operation === "sharing";
       nameInput.disabled = fields.disabled;
       save.disabled =
         !detail ||
+        detail.voided ||
         busy ||
         editConflicts.name ||
         editConflicts.grants ||
@@ -331,7 +491,19 @@ ${
       $("package-sale-info").textContent = item.sale
         ? `${saleAmount(item.sale.amountCents)} · ${paymentMethods[item.sale.paymentMethod]} · ${dateLabel(item.sale.date)}`
         : "Sale —";
+      const closedNote = $("package-closed-note");
+      closedNote.hidden = !item.voided && !item.refundedCents;
+      closedNote.textContent = item.voided
+        ? "Voided as a wrong entry. It does not count in sales and cannot be used."
+        : `Refunded ${saleAmount(item.refundedCents ?? 0)}. This sale now counts as ${saleAmount(netSale(item))}.`;
       if (!detail) return;
+      drawCorrections(detail, busy || Boolean(pending));
+      form.hidden =
+        nameInput.parentElement.hidden =
+        save.hidden =
+          detail.voided === true;
+      $("package-checklist").hidden =
+        detail.voided && !detail.uses.some((use) => use.consumesUse);
 
       const uses = item.uses || [];
       const reserved = (use) =>
@@ -339,6 +511,8 @@ ${
       const activeUses = uses.filter((use) => use.consumesUse);
       const releasedUses = uses.filter((use) => !use.consumesUse);
       const remaining = item.remaining > 0;
+      const open = activeUses.length + item.remaining;
+      const closedLabel = item.voided ? "Voided" : "Refunded";
       const list = $("package-checklist-rows");
       const useDetails = (use) =>
         `<span class="package-use-person"><strong>${esc(use.clientName)}</strong><time datetime="${esc(use.date)}">${esc(dateLabel(use.date))}</time></span><span class="package-use-state">${esc(useStates[use.status] || use.status)}</span>`;
@@ -356,8 +530,8 @@ ${
           ? `${manual ? "Uncheck manual visit" : useStates[use.status] || "Linked appointment"} for ${use.clientName} on ${dateLabel(use.date)}`
           : actionable
             ? "Record manual visit"
-            : `Massage ${number} available`;
-        return `<li class="package-use-slot" data-package-use-slot="${number}" data-state="${use ? (reserved(use) ? "reserved" : "used") : "available"}"><span class="package-use-number" aria-hidden="true">${number}</span><label class="package-usage-check"><input type="checkbox" aria-label="${esc(label)}"${actionable ? ' id="package-record-use"' : ""}${manual ? ` data-package-reverse-use="${esc(use.id)}"` : ""}${use && !reserved(use) ? " checked" : ""}${busy || (!actionable && (!manual || pending)) ? " disabled" : ""}></label>${use ? useDetails(use) : `<span class="package-use-person">${actionable ? '<label for="package-record-use">Record manual visit</label>' : "Available"}</span>`}</li>`;
+            : `Massage ${number} ${index < open ? "available" : closedLabel.toLowerCase()}`;
+        return `<li class="package-use-slot" data-package-use-slot="${number}" data-state="${use ? (reserved(use) ? "reserved" : "used") : index < open ? "available" : "closed"}"><span class="package-use-number" aria-hidden="true">${number}</span><label class="package-usage-check"><input type="checkbox" aria-label="${esc(label)}"${actionable ? ' id="package-record-use"' : ""}${manual ? ` data-package-reverse-use="${esc(use.id)}"` : ""}${use && !reserved(use) ? " checked" : ""}${busy || (!actionable && (!manual || pending)) ? " disabled" : ""}></label>${use ? useDetails(use) : `<span class="package-use-person">${actionable ? '<label for="package-record-use">Record manual visit</label>' : index < open ? "Available" : closedLabel}</span>`}</li>`;
       }).join("");
       $("package-released").hidden = !releasedUses.length;
       $("package-released-rows").innerHTML = releasedUses
@@ -615,6 +789,12 @@ ${
     if (existing) {
       const visit = $("package-use-form");
       $("package-usage-refresh").onclick = () => void loadDetails();
+      $("package-void").onclick = () => {
+        if (current() && detail && !operation) openCorrection(detail, "void");
+      };
+      $("package-refund").onclick = () => {
+        if (current() && detail && !operation) openCorrection(detail, "refund");
+      };
       $("package-sharing-reload").onclick = () => {
         if (!current() || operation || !detail) return;
         applyDetails(detail, true);

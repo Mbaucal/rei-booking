@@ -1,6 +1,6 @@
 # Monthly reports
 
-Release 0.7 adds owner-only schedules and a permanent CSV archive under **Reports → Monthly reports**. Live reports and Dashboard comparisons remain available. A saved monthly report contains appointment performance and bonuses; voucher sales remain a separate sales metric.
+Release 0.7 adds owner-only schedules and a permanent CSV archive under **Reports → Monthly reports**. Live reports and Dashboard comparisons remain available. A saved monthly report contains appointment performance and bonuses, and the money received in the month: treatments paid directly, package sales and gift voucher sales. Reports saved before package sales were added (definition `appointment-performance-2`) keep their original contents.
 
 ## Create a schedule
 
