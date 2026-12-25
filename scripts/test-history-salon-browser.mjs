@@ -401,7 +401,8 @@ const server = createServer(async (req, res) => {
     });
     res.end(await readFile(file));
   } catch (e) {
-    f?.unexpected.push(e.message);
+    // A reload may interrupt a request; that is not a fixture error.
+    if (e.code !== "ECONNRESET") f?.unexpected.push(e.message);
     if (!res.headersSent)
       json({ error: "Fictional server assertion failed" }, 500);
     else res.end();

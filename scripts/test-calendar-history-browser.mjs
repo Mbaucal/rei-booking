@@ -385,7 +385,8 @@ const server = createServer(async (req, res) => {
     });
     res.end(body);
   } catch (error) {
-    f?.unexpected.push(error.message);
+    // A reload may interrupt a request; that is not a fixture error.
+    if (error.code !== "ECONNRESET") f?.unexpected.push(error.message);
     if (!res.headersSent) json({ error: error.message }, 500);
     else res.end();
   }

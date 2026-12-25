@@ -831,7 +831,8 @@ const server = createServer(async (req, res) => {
     });
     res.end(await readFile(file));
   } catch (error) {
-    if (f) f.unexpected.push(error.message);
+    // A reload may interrupt a request; that is not a fixture error.
+    if (f && error.code !== "ECONNRESET") f.unexpected.push(error.message);
     if (!res.headersSent) json({ error: "Fixture server error" }, 500);
     else res.end();
   }
@@ -1826,10 +1827,11 @@ try {
         false,
         "A recovered receipt is success even when its temporary preview is gone",
       );
-      assert.equal(
-        await page.locator("[data-history-receipt-client]").first().isEnabled(),
-        true,
-      );
+      // The receipt renders while its page of rows is still loading.
+      await page
+        .locator("[data-history-receipt-client]:not(:disabled)")
+        .first()
+        .waitFor();
       const requests = f.writes.filter((r) => r.path.endsWith("/step"));
       assert.equal(requests.length, 3);
       assert.deepEqual(requests[1].body, requests[2].body);
@@ -1942,6 +1944,8 @@ try {
           await page.locator("#history-confirm-import").isEnabled(),
           false,
         );
+        // The ready summary renders before its page of rows arrives.
+        await page.locator("[data-history-import-row]").first().waitFor();
         assert.equal(
           await page.locator("[data-history-import-row]").count(),
           50,
