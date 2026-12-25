@@ -20,7 +20,7 @@ export function redemptionError(error) {
     redemption_appointment_changed:
       "Choose a completed appointment dated today or earlier. Refresh if it was edited.",
     redemption_voucher_unavailable:
-      "This voucher has expired or its remaining value changed. Refresh and review it.",
+      "This voucher was no longer valid on the treatment date, or its remaining value changed. Refresh and review it.",
     redemption_amount_exceeded:
       "This amount exceeds the appointment's remaining value. Refresh and review it.",
     redemption_entitlement_mismatch:
@@ -100,18 +100,12 @@ export async function redemptionAppointments(db, date) {
     )
   ).map(appointmentView);
 }
-export async function redemptionAppointment(db, id, today = null) {
+export async function redemptionAppointment(db, id, reception = false) {
   const row = await one(db, APPOINTMENTS + " WHERE a.id=?", id);
-  if (!row || (today && row.date !== today))
-    fail(404, "Appointment not found.");
+  if (!row) fail(404, "Appointment not found.");
   return {
     appointment: appointmentView(row),
-    redemptions: await redemptionHistory(
-      db,
-      "appointment_id",
-      id,
-      Boolean(today),
-    ),
+    redemptions: await redemptionHistory(db, "appointment_id", id, reception),
   };
 }
 async function replay(db, table, key, hash) {
@@ -123,7 +117,7 @@ async function replay(db, table, key, hash) {
     );
   return row;
 }
-export async function redeemVoucher(db, user, body, today = null) {
+export async function redeemVoucher(db, user, body, reception = false) {
   const input = {
     requestId: requestId(body.requestId),
     voucherId: text(body.voucherId, 100, "voucher"),
@@ -147,11 +141,11 @@ export async function redeemVoucher(db, user, body, today = null) {
   const response = async (id, replayed) => ({
     redemption: redemptionView(
       await one(db, HISTORY + " WHERE r.id=?", id),
-      Boolean(today),
+      reception,
     ),
     replayed,
   });
-  if (existing && !today) return response(existing.id, true);
+  if (existing) return response(existing.id, true);
   const voucher = await one(
     db,
     "SELECT * FROM gift_vouchers WHERE id=?",
@@ -163,9 +157,7 @@ export async function redeemVoucher(db, user, body, today = null) {
     APPOINTMENTS + " WHERE a.id=?",
     input.appointmentId,
   );
-  if (!appointment || (today && appointment.date !== today))
-    fail(404, "Appointment not found.");
-  if (existing) return response(existing.id, true);
+  if (!appointment) fail(404, "Appointment not found.");
   if (appointment.version !== input.appointmentVersion)
     fail(409, "This appointment changed. Refresh and review it.");
   const id = randomUUID(),
@@ -184,7 +176,7 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
       input.appointmentVersion,
       input.appliedCents,
       voucher.kind === "treatment" ? voucher.price_cents : input.appliedCents,
-      today || belgradeToday(),
+      belgradeToday(),
       JSON.stringify(appointmentView(appointment)),
       user.id,
       time,

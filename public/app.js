@@ -1951,7 +1951,7 @@ async function appointmentDialog(existing = null, defaults = {}) {
     feedback.setAttribute("aria-live", "polite");
     form.elements.bed.closest(".fields").after(feedback);
   }
-  if (paymentEnabled && existing && (owner() || existing.date === today())) {
+  if (paymentEnabled && existing) {
     const button = document.createElement("button");
     button.type = "button";
     button.className = "btn";

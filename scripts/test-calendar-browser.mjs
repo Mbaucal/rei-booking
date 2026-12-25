@@ -2114,7 +2114,7 @@ try {
       await page.locator("#use-this-voucher").click();
       const use = page.locator("#voucher-use");
       await use.getByText(older.serviceName, { exact: true }).waitFor();
-      assert.equal(await use.locator('input[type="date"]').count(), 0);
+      assert.equal(await use.locator('input[type="date"]').inputValue(), date);
       await use.locator("[data-select]").selectOption(completed.id);
       await use.locator('[name="amount"]').fill("1200.50");
       await use.locator('[name="confirmed"]').check();

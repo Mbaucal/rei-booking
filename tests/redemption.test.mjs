@@ -6,9 +6,12 @@ import { resolve } from "node:path";
 import { Miniflare, Log, LogLevel, convertV4MiniflareOptions } from "miniflare";
 import { digest, token } from "../src/security.mjs";
 import { VOUCHER_CHANGE_SCHEMA } from "../src/voucher-change-schema.mjs";
-import { REDEMPTION_SCHEMA } from "../src/redemption-schema.mjs";
+import {
+  REDEMPTION_SCHEMA,
+  VOUCHER_VALIDITY_SCHEMA,
+} from "../src/redemption-schema.mjs";
 import { DEFAULT_DESIGN } from "../src/voucher-render.mjs";
-import { belgradeToday } from "../src/reports.mjs";
+import { belgradeToday, shiftDate } from "../src/reports.mjs";
 import { sendDelivery } from "../src/voucher-email.mjs";
 
 const ORIGIN = "https://redemption.example";
@@ -266,7 +269,15 @@ test("Voucher Worker + D1: balances, linked treatments, concurrent use and corre
         await readFile("migrations/0004_voucher_redemptions.sql", "utf8"),
         REDEMPTION_SCHEMA.map((s) => s + ";").join("\n\n") + "\n",
       );
-      await db.batch(REDEMPTION_SCHEMA.map((s) => db.prepare(s)));
+      assert.equal(
+        await readFile("migrations/0036_voucher_validity.sql", "utf8"),
+        VOUCHER_VALIDITY_SCHEMA.map((s) => s + ";").join("\n\n") + "\n",
+      );
+      await db.batch(
+        [...REDEMPTION_SCHEMA, ...VOUCHER_VALIDITY_SCHEMA].map((s) =>
+          db.prepare(s),
+        ),
+      );
       assert.equal((await lookup(v)).id, v.id);
       for (const role of ["therapist", "anonymous"]) {
         const status = role === "anonymous" ? 401 : 403;
@@ -308,29 +319,51 @@ test("Voucher Worker + D1: balances, linked treatments, concurrent use and corre
         (await request("/sales/redemption-appointments?date=bad")).status,
         400,
       );
-      assert.equal((await redeem(body, "reception")).status, 404);
-      assert.equal(
-        (
-          await request(
-            `/sales/appointments/${a.id}`,
-            "GET",
-            undefined,
-            "reception",
-          )
-        ).status,
-        404,
+    },
+  );
+  await t.test(
+    "a voucher covers a treatment done by its last valid day, whenever staff record it",
+    async () => {
+      const expiresOn = shiftDate(belgradeToday(), -1);
+      const v = await gift();
+      const expired = { id: randomUUID(), code: randomUUID().toUpperCase() };
+      await sql(
+        `INSERT INTO gift_vouchers(id,sale_id,code,kind,service_name,price_cents,recipient_name,sender_name,message,expires_on,design_json,issued_at)
+SELECT ?,sale_id,?,kind,service_name,price_cents,recipient_name,sender_name,message,?,design_json,issued_at FROM gift_vouchers WHERE id=?`,
+        expired.id,
+        expired.code,
+        expiresOn,
+        v.id,
+      ).run();
+      const inTime = await booking({ date: expiresOn });
+      const late = await booking({ date: belgradeToday(), start: 1200 });
+      const get = (path) => request(path, "GET", undefined, "reception");
+      const listed = await get(
+        `/sales/redemption-appointments?date=${expiresOn}`,
+      );
+      assert.deepEqual(
+        listed.data.appointments.map((a) => a.id),
+        [inTime.id],
       );
       assert.equal(
-        (
-          await request(
-            `/sales/redemption-appointments?date=${a.date}`,
-            "GET",
-            undefined,
-            "reception",
-          )
-        ).status,
-        403,
+        (await get(`/sales/appointments/${inTime.id}`)).data.appointment.id,
+        inTime.id,
       );
+      const use = (a) =>
+        redeem(
+          { ...input(expired, a), voucherCode: expired.code },
+          "reception",
+        );
+      const refused = await use(late);
+      assert.equal(refused.status, 409);
+      assert.match(refused.data.error, /no longer valid on the treatment date/);
+      for (let attempt = 0; attempt < 2; attempt++) {
+        assert.equal((await lookup(expired)).status, "expired");
+        const used = await use(inTime);
+        assert.equal(used.status, 201, JSON.stringify(used.data));
+        assert.equal((await lookup(expired)).status, "redeemed");
+        assert.equal((await reverse(used.data.redemption.id)).status, 200);
+      }
     },
   );
   await t.test(

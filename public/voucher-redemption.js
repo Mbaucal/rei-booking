@@ -1,3 +1,5 @@
+import { validityDate } from "./voucher-validity.js";
+
 const time = (minutes) =>
   `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
 const errorHTML = '<p class="error" role="alert" data-error hidden></p>';
@@ -11,6 +13,10 @@ const statusLabel = (v) =>
     refunded: "Refunded",
     replaced: "Replaced",
   })[v.status];
+
+/** An expired voucher still covers a treatment done by its last valid day. */
+export const voucherUsable = (v) =>
+  ["issued", "partially_redeemed", "expired"].includes(v.status);
 
 export function voucherEndpoint(id, code, action = "") {
   const query = code ? "?" + new URLSearchParams({ code }) : "";
@@ -117,7 +123,7 @@ export async function openVoucherRedemption(ctx, options = {}) {
     });
   function review() {
     $("[data-gift]").innerHTML = voucher
-      ? `<section class="sale-panel"><strong>${e(voucher.serviceName)}</strong><p>${e(voucher.code)} · ${e(statusLabel(voucher))}</p><p>${voucher.kind === "treatment" ? `${voucher.duration} min · One matching treatment` : `Remaining: ${money(voucher.remainingCents)}`}</p><p class="hint">${voucher.expiresOn ? `Valid through ${e(voucher.expiresOn)}` : "No expiry"}</p></section>`
+      ? `<section class="sale-panel"><strong>${e(voucher.serviceName)}</strong><p>${e(voucher.code)} · ${e(statusLabel(voucher))}</p><p>${voucher.kind === "treatment" ? `${voucher.duration} min · One matching treatment` : `Remaining: ${money(voucher.remainingCents)}`}</p><p class="hint">${voucher.expiresOn ? `Valid through ${e(validityDate(voucher.expiresOn))}` : "No expiry"}</p></section>`
       : "";
     const target = $("[data-review]");
     if (!appointment) {
@@ -126,20 +132,17 @@ export async function openVoucherRedemption(ctx, options = {}) {
     }
     const a = appointment;
     let reason = "";
-    if (
-      a.status !== "done" ||
-      (reception ? a.date !== today() : a.date > today())
-    )
-      reason = reception
-        ? "Save today’s appointment as Completed before using a voucher."
-        : "Save the appointment as Completed, dated today or earlier, before using a voucher.";
+    if (a.status !== "done" || a.date > today())
+      reason =
+        "Save the appointment as Completed, dated today or earlier, before using a voucher.";
     else if (a.uncoveredCents <= 0)
       reason =
         "This appointment has no remaining value to cover with a voucher.";
     else if (!voucher) reason = "Find a voucher by its code to continue.";
-    else if (!["issued", "partially_redeemed"].includes(voucher.status))
-      reason =
-        "This voucher is fully used, expired, voided, refunded or replaced.";
+    else if (!voucherUsable(voucher))
+      reason = "This voucher is fully used, voided, refunded or replaced.";
+    else if (voucher.expiresOn && voucher.expiresOn < a.date)
+      reason = `This voucher was valid through ${validityDate(voucher.expiresOn)}. The treatment was later.`;
     else if (
       voucher.kind === "treatment" &&
       (voucher.serviceId !== a.serviceId ||
@@ -191,16 +194,17 @@ export async function openVoucherRedemption(ctx, options = {}) {
     review();
     renderHistory();
     $("[data-appointment]").innerHTML =
-      `${reception ? "" : `<label>Appointment date<input data-date type="date" value="${e(date)}" max="${today()}"></label>`}<p class="hint" data-appointment-loading>Loading completed appointments…</p>`;
-    if ($("[data-date]"))
-      $("[data-date]").onchange = (event) => chooseDate(event.target.value);
+      `<label>Treatment date<input data-date type="date" value="${e(date)}" max="${today()}" required></label><p class="hint" data-appointment-loading>Loading completed appointments…</p>`;
+    $("[data-date]").onchange = (event) => {
+      if (event.target.value) void chooseDate(event.target.value);
+    };
     try {
       const result = await api(
         "/sales/redemption-appointments?" + new URLSearchParams({ date }),
       );
       if (!alive() || n !== sequence) return;
       $("[data-appointment-loading]").outerHTML =
-        `<label>${reception ? "Today’s completed appointment" : "Completed appointment"}<select data-select><option value="">Select an appointment</option>${result.appointments.map((a) => `<option value="${e(a.id)}">${time(a.start)} · ${e(a.clientName)} · ${e(a.serviceName)} · ${e(a.therapistName)}</option>`).join("")}</select></label>${result.appointments.length ? "" : '<p class="hint">No completed appointments on this date.</p>'}`;
+        `<label>Completed appointment<select data-select><option value="">Select an appointment</option>${result.appointments.map((a) => `<option value="${e(a.id)}">${time(a.start)} · ${e(a.clientName)} · ${e(a.serviceName)} · ${e(a.therapistName)}</option>`).join("")}</select></label>${result.appointments.length ? "" : '<p class="hint">No completed appointments on this date.</p>'}`;
       $("[data-select]").onchange = (event) =>
         selectAppointment(event.target.value);
     } catch (error) {

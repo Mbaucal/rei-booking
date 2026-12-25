@@ -4,8 +4,18 @@ import {
   openVoucherRedemption,
   redemptionHistoryHTML,
   voucherEndpoint,
+  voucherUsable,
   wireRedemptionHistory,
 } from "./voucher-redemption.js";
+import {
+  mountValidityFields,
+  readValidity,
+  validityDate,
+  validityFieldsHTML,
+} from "./voucher-validity.js";
+const issueDate = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "Europe/Belgrade",
+});
 // Per-visit state stays inside this view and is discarded on navigation/sign-out.
 export async function renderSales(ctx) {
   const {
@@ -377,8 +387,7 @@ ${button("complete-sale", "Complete sale & issue vouchers", true)}</section></di
       toast("A sale can contain up to 20 vouchers.");
       return;
     }
-    const v = structuredClone(original),
-      expiry = v.expiresOn === null ? "none" : v.expiresOn ? "date" : "";
+    const v = structuredClone(original);
     const n = drawer(
       index === null ? "Personalise your gift" : "Edit gift voucher",
       v.serviceName,
@@ -386,14 +395,10 @@ ${button("complete-sale", "Complete sale & issue vouchers", true)}</section></di
 ${v.kind === "amount" ? field("amount", "Gift value (RSD)", v.priceCents ? v.priceCents / 100 : "", "number", 'required min="0.01" max="1000000" step="0.01"') : `<p class="hint">${v.duration} min · ${money(v.priceCents)}</p>`}
 <div class="form-grid">${field("recipientName", "For (optional)", v.recipientName, "text", 'maxlength="100"')}${field("senderName", "Gift from (optional)", v.senderName, "text", 'maxlength="100"')}</div>
 <label>Personal message<textarea name="message" maxlength="1000" rows="3">${e(v.message)}</textarea></label>
-<div class="form-grid"><label>Validity<select name="validity" id="voucher-validity" required><option value="">Choose validity</option><option value="none"${choice(expiry, "none")}>No expiry date</option><option value="date"${choice(expiry, "date")}>Choose an expiry date</option></select></label>${field("expiresOn", "Valid through", v.expiresOn || "", "date", `id="voucher-expiry" min="${today()}" ${expiry === "date" ? "required" : "disabled"}`)}</div>
+${validityFieldsHTML(v.expiresOn, today(), today())}
 <h3>Design</h3>${designFields(v.design)}${errorHTML}</form>`,
     );
-    $("voucher-validity").onchange = (event) => {
-      const f = $("voucher-expiry");
-      f.disabled = event.target.value !== "date";
-      f.required = !f.disabled;
-    };
+    mountValidityFields($("voucher-form"), today());
     $("drawer-footer").innerHTML =
       '<button class="btn primary" type="submit" form="voucher-form">Preview gift</button>';
     $("voucher-form").onsubmit = async (event) => {
@@ -405,8 +410,7 @@ ${v.kind === "amount" ? field("amount", "Gift value (RSD)", v.priceCents ? v.pri
         recipientName: data.get("recipientName"),
         senderName: data.get("senderName"),
         message: data.get("message"),
-        expiresOn:
-          data.get("validity") === "none" ? null : data.get("expiresOn"),
+        expiresOn: readValidity(event.currentTarget),
         design: readDesign(data),
       });
       if (v.kind === "amount")
@@ -547,8 +551,9 @@ ${v.kind === "amount" ? field("amount", "Gift value (RSD)", v.priceCents ? v.pri
 <div class="voucher-detail-overview">
 <p class="hint">${labelStatus(v.status)} · ${e(stamp(v.issuedAt))}</p>
 <iframe class="voucher-preview" id="voucher-preview" title="Issued voucher preview" sandbox></iframe>
-<div class="sales-actions"><a class="btn" target="_blank" rel="noopener" href="/api${e(voucherEndpoint(id, reception ? v.code : null, "/print"))}">Print / Save as PDF</a>${data.sale ? button("open-voucher-sale", "View sale") : ""}${["issued", "partially_redeemed"].includes(v.status) ? button("use-this-voucher", "Use voucher", true) : ""}</div>
-<p>Remaining: ${closure ? "Unavailable" : v.kind === "treatment" ? (v.remainingCents > 0 ? "1 matching treatment" : "Used") : money(v.remainingCents)}</p>
+<div class="sales-actions"><a class="btn" target="_blank" rel="noopener" href="/api${e(voucherEndpoint(id, reception ? v.code : null, "/print"))}">Print / Save as PDF</a>${data.sale ? button("open-voucher-sale", "View sale") : ""}${voucherUsable(v) ? button("use-this-voucher", "Use voucher", true) : ""}</div>
+<p>Remaining: ${closure ? "Unavailable" : v.kind === "treatment" ? (v.remainingCents > 0 ? "1 matching treatment" : "Used") : money(v.remainingCents)}${v.expiresOn ? ` · Valid through ${e(validityDate(v.expiresOn))}` : ""}</p>
+${v.status === "expired" ? '<p class="hint">Expired. It still covers a treatment done by its last valid day.</p>' : ""}
 </div>
 <div id="voucher-use-history" class="voucher-detail-section">${redemptionHistoryHTML(ctx, data.redemptions)}</div>
 ${closure ? `<section class="sale-panel voucher-detail-section"><h3>${e(labelStatus(v.status))}</h3><p>${e(closure.reason)}</p><p class="hint">${e(stamp(closure.createdAt))}${closure.createdBy ? ` · ${e(closure.createdBy)}` : ""}</p>${closure.kind === "refund" ? `<p>Refund recorded: ${money(closure.amountCents)} · ${e(closure.paymentMethod.replaceAll("_", " "))}${closure.paymentReference ? ` · ${e(closure.paymentReference)}` : ""}</p>` : ""}${closure.replacementId && canOpenRelated ? `<div class="sales-actions">${button("open-replacement", "Open corrected voucher")}</div>` : ""}</section>` : ""}
@@ -708,7 +713,8 @@ ${refund ? `<label>Refund paid by<select name="paymentMethod"><option value="cas
     );
   }
   function correctVoucher(v, values = null, reason = "") {
-    const d = values || v;
+    const d = values || v,
+      issuedOn = issueDate.format(new Date(v.issuedAt));
     const n = drawer(
       "Correct voucher details",
       v.code,
@@ -716,11 +722,12 @@ ${refund ? `<label>Refund paid by<select name="paymentMethod"><option value="cas
 <p class="hint">A new code replaces this one, with the same treatment and value. No additional payment is recorded. To change the treatment or value, void an erroneous sale or record a refund, then create a new sale.</p>
 ${field("recipientName", "Recipient name", d.recipientName, "text", 'maxlength="100"')}${field("senderName", "From", d.senderName, "text", 'maxlength="100"')}
 <label>Gift message<textarea name="message" maxlength="1000" rows="3">${e(d.message)}</textarea></label>
-${field("expiresOn", "Valid through (leave blank for no expiry)", d.expiresOn || "", "date")}
+${validityFieldsHTML(d.expiresOn, issuedOn, today())}
 ${designFields(d.design)}<label>Reason for correction<textarea name="reason" required minlength="3" maxlength="500" rows="3">${e(reason)}</textarea></label>${errorHTML}</form>`,
     );
     $("drawer-footer").innerHTML =
       `<button class="btn primary" type="submit" form="voucher-correction-form">Preview correction</button>`;
+    mountValidityFields($("voucher-correction-form"), issuedOn);
     $("voucher-correction-form").onsubmit = async (event) => {
       event.preventDefault();
       const data = new FormData(event.currentTarget),
@@ -729,7 +736,7 @@ ${designFields(d.design)}<label>Reason for correction<textarea name="reason" req
         recipientName: data.get("recipientName"),
         senderName: data.get("senderName"),
         message: data.get("message"),
-        expiresOn: data.get("expiresOn") || null,
+        expiresOn: readValidity(event.currentTarget),
         design: readDesign(data),
       };
       const reason = data.get("reason");

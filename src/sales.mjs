@@ -618,17 +618,18 @@ export async function salesRoutes(request, env, user) {
       voucher: today ? operationalVoucherView(row) : voucherView(row),
     });
   }
-  if (path === "/api/sales/redemption-appointments" && method === "GET") {
-    const date = isoDate(url.searchParams.get("date"));
-    if (today && date !== today)
-      fail(403, "Voucher use from appointments is available for today only.");
+  if (path === "/api/sales/redemption-appointments" && method === "GET")
     return json({
-      appointments: await redemptionAppointments(db, date),
+      appointments: await redemptionAppointments(
+        db,
+        isoDate(url.searchParams.get("date")),
+      ),
     });
-  }
   const appointment = path.match(/^\/api\/sales\/appointments\/([^/]+)$/);
   if (appointment && method === "GET")
-    return json(await redemptionAppointment(db, appointment[1], today));
+    return json(
+      await redemptionAppointment(db, appointment[1], Boolean(today)),
+    );
   if (path === "/api/sales/redemptions" && method === "POST") {
     const body = await readJSON(request, 4096);
     if (today)
@@ -638,7 +639,7 @@ export async function salesRoutes(request, env, user) {
         today,
         body.voucherCode,
       );
-    const result = await redeemVoucher(db, user, body, today);
+    const result = await redeemVoucher(db, user, body, Boolean(today));
     return json(result, result.replayed ? 200 : 201);
   }
   const correction = path.match(
