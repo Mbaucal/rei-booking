@@ -1609,6 +1609,19 @@ async function touchStart(page, point) {
     },
   };
 }
+// Several steps and a rest before lifting, like a finger. After two quick steps
+// the browser can miss one, or guess a throw the other way and scroll back.
+async function swipe(page, from, x, y) {
+  const touch = await touchStart(page, from);
+  for (let step = 1; step <= 6; step++)
+    await touch.move({
+      x: from.x + (x * step) / 6,
+      y: from.y + (y * step) / 6,
+    });
+  await new Promise((done) => setTimeout(done, 100));
+  await touch.end();
+  await renderedFrames(page);
+}
 async function longPress(page, locator) {
   const touch = await touchStart(page, await bodyPoint(locator));
   await new Promise((done) => setTimeout(done, 520));
@@ -6923,12 +6936,7 @@ try {
         event,
         "Booking used for ordinary touch swipe",
       );
-      const point = await bodyPoint(event);
-      const swipe = await touchStart(page, point);
-      await swipe.move({ x: point.x, y: point.y - 40 });
-      await swipe.move({ x: point.x, y: point.y - 100 });
-      await swipe.end();
-      await renderedFrames(page);
+      await swipe(page, await bodyPoint(event), 0, -100);
       assert.equal(await page.locator("#calendar-reschedule-bar").count(), 0);
       assert.equal(f.writes.length, 0);
       await scrolledPast(
@@ -7882,12 +7890,7 @@ try {
         const before = await page
           .locator("#calendar-scroll")
           .evaluate((el) => el.scrollTop);
-        const swipePoint = await bodyPoint(card),
-          swipe = await touchStart(page, swipePoint);
-        await swipe.move({ x: swipePoint.x, y: swipePoint.y - 40 });
-        await swipe.move({ x: swipePoint.x, y: swipePoint.y - 90 });
-        await swipe.end();
-        await renderedFrames(page);
+        await swipe(page, await bodyPoint(card), 0, -90);
         await scrolledPast(
           page,
           { top: before + 20 },
@@ -9104,16 +9107,8 @@ try {
           x: scrollBox.x + scrollBox.width / 2,
           y: scrollBox.y + scrollBox.height / 2,
         };
-        const horizontal = await touchStart(page, point);
-        await horizontal.move({ x: point.x - 40, y: point.y });
-        await horizontal.move({ x: point.x - 110, y: point.y });
-        await horizontal.end();
-        await renderedFrames(page);
-        const vertical = await touchStart(page, point);
-        await vertical.move({ x: point.x, y: point.y - 40 });
-        await vertical.move({ x: point.x, y: point.y - 110 });
-        await vertical.end();
-        await renderedFrames(page);
+        await swipe(page, point, -110, 0);
+        await swipe(page, point, 0, -110);
         await scrolledPast(
           page,
           { left: beforeScroll.left + 25, top: beforeScroll.top + 25 },
