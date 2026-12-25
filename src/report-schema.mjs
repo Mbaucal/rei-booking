@@ -22,8 +22,8 @@ export const REPORT_SCHEMA = [
 ];
 // A bonus applies from its date until the therapist's next one. Keep synchronized
 // with 0035_therapist_bonus_periods.sql. The first dated rule is the one saved in
-// Team so far. It starts after the last past treatment saved with another rate, so
-// earned bonuses do not change: those treatments keep the rate saved with them.
+// Team so far. It starts after the last treatment done at another rate, so earned
+// bonuses do not change: those treatments keep the rate saved with them.
 export const BONUS_START = "2000-01-01";
 export const BONUS_PERIOD_SCHEMA = [
   `CREATE TABLE IF NOT EXISTS therapist_bonus_periods (
@@ -40,7 +40,7 @@ export const BONUS_PERIOD_SCHEMA = [
 SELECT r.therapist_id,COALESCE((
  SELECT date(MAX(a.date),'+1 day') FROM appointments a
  LEFT JOIN appointment_bonus_rules b ON b.appointment_id=a.id
- WHERE a.therapist_id=r.therapist_id AND a.status!='cancelled' AND a.date<date('now') AND (
+ WHERE a.therapist_id=r.therapist_id AND a.status!='cancelled' AND (a.date<date('now') OR a.date=date('now') AND a.status='done') AND (
   COALESCE(b.mode,'hourly')!=r.mode
   OR COALESCE(b.regular_rate,a.bonus_regular_cents_hour)!=r.regular_rate
   OR COALESCE(b.requested_rate,a.bonus_requested_cents_hour)!=r.requested_rate

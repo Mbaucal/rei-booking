@@ -1113,6 +1113,74 @@ test("real Worker + D1: authenticated booking workflow, privacy and persistence"
         { validFrom: belgradeToday(), ...bonus, requestedRate: 0 },
         fromStart,
       ]);
+
+      // A planned bonus waits for its date: the one in use stays until then.
+      const standard = {
+          mode: "hourly",
+          regularRate: 10000,
+          requestedRate: 50000,
+        },
+        today = belgradeToday(),
+        planned = { validFrom: "2099-01-01", ...bonus, regularRate: 20000 },
+        inUse = { validFrom: today, ...standard };
+      const plannedId = (
+        await create("/therapists", { name: "Planned bonus therapist" })
+      ).id;
+      const plannedBonus = (method, body, from = "") =>
+        request(
+          `/therapists/${plannedId}/bonus${from && `?from=${from}`}`,
+          owner,
+          method,
+          body,
+        );
+      assert.deepEqual((await therapistProfile(plannedId)).bonusPeriods, []);
+      const first = await plannedBonus("PUT", planned);
+      assert.equal(first.status, 200, JSON.stringify(first.data));
+      assert.deepEqual(first.data, {
+        bonus: standard,
+        bonusPeriods: [planned, inUse],
+      });
+      assert.equal((await plannedBonus("DELETE", null, today)).status, 409);
+      for (const validFrom of ["2098-01-01", planned.validFrom])
+        assert.equal(
+          (await plannedBonus("PUT", { ...inUse, validFrom, replaces: today }))
+            .status,
+          409,
+        );
+      assert.deepEqual((await therapistProfile(plannedId)).bonusPeriods, [
+        planned,
+        inUse,
+      ]);
+      const moved = { ...planned, validFrom: "2099-02-01" };
+      assert.deepEqual(
+        (
+          await plannedBonus("PUT", {
+            ...moved,
+            replaces: planned.validFrom,
+          })
+        ).data,
+        { bonus: standard, bonusPeriods: [moved, inUse] },
+      );
+      assert.deepEqual(
+        (await plannedBonus("DELETE", null, moved.validFrom)).data,
+        { bonus: standard, bonusPeriods: [inUse] },
+      );
+      // After the update the bonus in use can start tomorrow. One from today
+      // takes its place, a later one does not.
+      await db
+        .prepare(
+          "UPDATE therapist_bonus_periods SET valid_from=date(valid_from,'+1 day') WHERE therapist_id=?",
+        )
+        .bind(plannedId)
+        .run();
+      const later = await plannedBonus("PUT", planned);
+      assert.equal(later.data.bonusPeriods.length, 2);
+      assert.deepEqual(later.data.bonus, standard);
+      const replaced = { validFrom: today, ...bonus };
+      assert.deepEqual((await plannedBonus("PUT", replaced)).data, {
+        bonus,
+        bonusPeriods: [planned, replaced],
+      });
       assert.equal(
         (
           await request(

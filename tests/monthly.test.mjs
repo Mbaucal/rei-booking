@@ -379,6 +379,20 @@ test("Monthly Worker + D1: immutable archive, scheduler, privacy and reliable no
         (await sql("SELECT COUNT(*) n FROM report_snapshots").first()).n,
         1,
       );
+      // The saved inputs still explain the totals.
+      const { fields, values } = JSON.parse(row.inputs_json).rows;
+      const inputs = values.map((value) =>
+        Object.fromEntries(fields.map((field, i) => [field, value[i]])),
+      );
+      assert.equal(
+        inputs
+          .filter(
+            ({ status, date }) =>
+              status === "done" && date.startsWith(p.period),
+          )
+          .reduce((sum, { net_cents }) => sum + net_cents, 0),
+        570000,
+      );
       assert.match(row.details_csv, /'=SUM/);
       assert.match(
         row.comparison_csv,

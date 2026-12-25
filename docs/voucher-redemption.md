@@ -14,7 +14,7 @@
 
 Open the voucher or appointment history, choose **Correct this use**, give a reason and confirm. This restores the voucher value and records who corrected it and when. It does not refund money, change the sale or cancel the appointment; an expired voucher remains expired, but it can be applied again to a treatment done while it was valid. The original use record is retained. A use cannot be reversed after its voucher is closed or refunded; that would restore value already returned to the customer. A use can be reversed once, and retrying the original use after reversal does not reapply it.
 
-Reception can correct a use from today's appointment or from the voucher opened by its complete code. The owner can view the staff member and time recorded for the correction.
+Reception can correct a use from the appointment it paid for or from the voucher opened by its complete code. The owner can view the staff member and time recorded for the correction.
 
 While voucher use is active, changing the appointment's client, time, therapist, treatment, price, request, room/table or status is rejected. Notes can still be edited. Reverse the use first if the linked appointment was wrong, then edit and apply the appropriate voucher again.
 

@@ -425,18 +425,30 @@ test("dated bonus migration keeps earned bonuses and starts from the rate saved 
       INSERT INTO users(id,email,name,password_hash,role,created_at) VALUES('u','owner@example.test','Test Owner','-','owner','t');
       INSERT INTO services(id,name,duration,price_cents,created_at,updated_at) VALUES('s','Test massage',60,470000,'t','t');
       INSERT INTO therapists(id,name,weekly_json,created_at,updated_at)
-        SELECT value,value,'${week}','t','t' FROM json_each('["same","changed","none"]');
-      INSERT INTO therapist_bonus_rules VALUES('same','hourly',10000,50000,'t'),('changed','hourly',15000,50000,'t');
+        SELECT value,value,'${week}','t','t' FROM json_each('["same","changed","none","today","waiting"]');
+      INSERT INTO therapist_bonus_rules VALUES('same','hourly',10000,50000,'t'),('changed','hourly',15000,50000,'t'),
+        ('today','hourly',15000,50000,'t'),('waiting','hourly',15000,50000,'t');
     `);
+    const { today, tomorrow } = db
+      .prepare("SELECT date('now') AS today,date('now','+1 day') AS tomorrow")
+      .get();
     const insertBooking = db.prepare(
       `INSERT INTO appointments(id,therapist_id,service_id,service_name,date,start_minute,duration,room_id,bed,status,gross_cents,net_cents,bonus_regular_cents_hour,created_at,updated_at,updated_by,mutation_id)
-       VALUES(?,?,'s','Test massage',?,600,60,'r1',0,?,470000,470000,?,'t','t','u',?)`,
+       VALUES(?,?,'s','Test massage',?,?,60,'r1',0,?,470000,470000,?,'t','t','u',?)`,
     );
     const saveRate = db.prepare(
       "INSERT INTO appointment_bonus_rules VALUES(?,'hourly',?,50000,'t')",
     );
-    const book = (id, therapist, date, rate, status = "done", saved = true) => {
-      insertBooking.run(id, therapist, date, status, rate, id);
+    const book = (
+      id,
+      therapist,
+      date,
+      rate,
+      status = "done",
+      saved = true,
+      start = 600,
+    ) => {
+      insertBooking.run(id, therapist, date, start, status, rate, id);
       if (saved) saveRate.run(id, rate);
     };
     book("a", "same", "2026-02-10", 10000);
@@ -445,6 +457,9 @@ test("dated bonus migration keeps earned bonuses and starts from the rate saved 
     book("d", "changed", "2026-03-05", 15000);
     book("e", "changed", "2026-03-06", 10000, "cancelled");
     book("f", "changed", "2099-01-01", 10000);
+    // Done today before the update: earned at the old rate.
+    book("g", "today", today, 10000);
+    book("h", "waiting", today, 10000, "confirmed", true, 660);
     for (let run = 0; run < 2; run++) db.exec(migration);
     assert.deepEqual(
       db
@@ -456,6 +471,8 @@ test("dated bonus migration keeps earned bonuses and starts from the rate saved 
       [
         ["changed", "2026-02-28", 15000],
         ["same", "2000-01-01", 10000],
+        ["today", tomorrow, 15000],
+        ["waiting", "2000-01-01", 15000],
       ],
     );
     assert.deepEqual(
@@ -472,6 +489,8 @@ test("dated bonus migration keeps earned bonuses and starts from the rate saved 
         ["d", 15000],
         ["e", 15000],
         ["f", 15000],
+        ["g", 10000],
+        ["h", 15000],
       ],
     );
   } finally {

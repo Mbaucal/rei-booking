@@ -13,7 +13,7 @@ INSERT INTO therapist_bonus_periods(therapist_id,valid_from,mode,regular_rate,re
 SELECT r.therapist_id,COALESCE((
  SELECT date(MAX(a.date),'+1 day') FROM appointments a
  LEFT JOIN appointment_bonus_rules b ON b.appointment_id=a.id
- WHERE a.therapist_id=r.therapist_id AND a.status!='cancelled' AND a.date<date('now') AND (
+ WHERE a.therapist_id=r.therapist_id AND a.status!='cancelled' AND (a.date<date('now') OR a.date=date('now') AND a.status='done') AND (
   COALESCE(b.mode,'hourly')!=r.mode
   OR COALESCE(b.regular_rate,a.bonus_regular_cents_hour)!=r.regular_rate
   OR COALESCE(b.requested_rate,a.bonus_requested_cents_hour)!=r.requested_rate

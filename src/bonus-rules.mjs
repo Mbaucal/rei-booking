@@ -117,6 +117,9 @@ export async function profileBonusStatement(
   );
 }
 
+const appliesToday = (rules) =>
+  rules.some(({ validFrom }) => validFrom <= belgradeToday());
+
 function ruleDate(value) {
   const date = isoDate(value);
   if (date < BONUS_START) fail(400, "Choose the date this bonus applies from.");
@@ -162,8 +165,8 @@ export async function bonusRuleRoutes(request, db, user) {
     const date = ruleDate(url.searchParams.get("from"));
     const before = saved(date);
     if (!before) fail(409, gone);
-    if (bonusPeriods.length === 1)
-      fail(409, "A team member needs a bonus. Change this one instead.");
+    if (!appliesToday(bonusPeriods.filter((rule) => rule !== before)))
+      fail(409, "A team member needs a bonus today. Change this one instead.");
     await db.batch([remove(date), audit("remove_bonus", before, null)]);
   } else {
     const body = await readJSON(request);
@@ -176,7 +179,33 @@ export async function bonusRuleRoutes(request, db, user) {
         409,
         "Another bonus already applies from this date. Choose another date or edit that one.",
       );
+    const today = belgradeToday(),
+      others = bonusPeriods.filter(({ validFrom }) => validFrom !== replaces),
+      current = [];
+    if (date > today && !appliesToday(others)) {
+      // Until a planned bonus starts, the one in use has to stay saved.
+      if (replaces && replaces !== date)
+        fail(
+          409,
+          "This bonus is in use today and cannot start later. Use Change bonus to plan a new one.",
+        );
+      if (!bonusPeriods.length)
+        current.push(
+          upsert(db, id, today, DEFAULT_RULE, time, "1"),
+          audit("save_bonus", null, {
+            validFrom: today,
+            ...view(DEFAULT_RULE),
+          }),
+        );
+    } else if (date <= today && !replaces && !appliesToday(bonusPeriods)) {
+      // On the day of the update the bonus in use can start tomorrow (0035), so
+      // that today's earned bonus stays. A new one from today takes its place.
+      const next = bonusPeriods.at(-1);
+      if (next)
+        current.push(remove(next.validFrom), audit("remove_bonus", next, null));
+    }
     await db.batch([
+      ...current,
       ...(replaces && replaces !== date ? [remove(replaces)] : []),
       upsert(db, id, date, rule, time, "1"),
       audit("save_bonus", saved(replaces ?? date), {

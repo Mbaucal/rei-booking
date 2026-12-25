@@ -48,6 +48,14 @@ const one = (db, sql, ...args) => stmt(db, sql, ...args).first();
 const all = async (db, sql, ...args) =>
   (await stmt(db, sql, ...args).all()).results;
 const DEFINITION = "appointment-performance-3";
+// Saved inputs name each field once: a busy month has to fit into one record.
+function byColumn(rows) {
+  const fields = [...new Set(rows.flatMap((row) => Object.keys(row)))];
+  return {
+    fields,
+    values: rows.map((row) => fields.map((field) => row[field] ?? null)),
+  };
+}
 const STALE = "This schedule or report changed. Refresh it before continuing.";
 const SCHEDULE = `SELECT s.*,t.name,t.filters_json,t.minute,t.notifications,t.recipient FROM report_schedules s JOIN report_templates t ON t.schedule_id=s.id AND t.revision=s.revision`;
 const SNAP_META = `SELECT p.id,p.schedule_id,p.template_revision,p.period,p.version,p.supersedes_id,p.reason,p.generated_at,p.cutoff_at,p.cutoff_audit_id,p.definition_version,p.incomplete,t.name,j.status AS email_status,j.error_code AS email_error,j.id AS job_id FROM report_snapshots p JOIN report_schedules s ON s.id=p.schedule_id JOIN report_templates t ON t.schedule_id=p.schedule_id AND t.revision=p.template_revision LEFT JOIN report_email_jobs j ON j.snapshot_id=p.id AND j.kind='report'`;
@@ -421,7 +429,7 @@ export async function generateSnapshot(
     : comparisonCSV(report, filters.bonuses);
   const data = JSON.stringify(report),
     source = JSON.stringify({
-      rows,
+      rows: byColumn(rows),
       therapists,
       history: historical.metadata,
       sales,

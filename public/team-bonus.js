@@ -66,6 +66,10 @@ export function mountTeamBonus({
   let busy = false,
     initial = "";
   const rules = () => profile.bonusPeriods ?? [];
+  // The one in use can only be removed or postponed when an earlier one remains.
+  const isOnlyCurrent = (rule) =>
+    !!rule &&
+    !rules().some((other) => other !== rule && other.validFrom <= today());
   const values = () => JSON.stringify([...new FormData($("form"))]);
   const hasUnsavedChanges = () => !!$("form") && values() !== initial;
 
@@ -121,12 +125,17 @@ export function mountTeamBonus({
       ${bonusFieldsHTML(bonus)}
       <p class="hint" data-bonus-effect></p>
       <p class="error" role="alert" hidden></p>
-      <div class="team-bonus-actions"><button class="btn primary" type="submit">Save bonus</button><button class="btn" type="button" data-bonus-cancel>Cancel</button>${rule && rules().length > 1 ? '<button class="btn danger" type="button" data-bonus-remove>Remove</button>' : ""}</div>
+      <div class="team-bonus-actions"><button class="btn primary" type="submit">Save bonus</button><button class="btn" type="button" data-bonus-cancel>Cancel</button>${rule && !isOnlyCurrent(rule) ? '<button class="btn danger" type="button" data-bonus-remove>Remove</button>' : ""}</div>
     </form></section>`;
     const form = $("form"),
       date = form.elements.validFrom;
     const describe = () => {
-      $("[data-bonus-effect]").textContent = effect(date ? date.value : START);
+      $("[data-bonus-effect]").textContent =
+        date?.value > today() &&
+        date.value !== rule?.validFrom &&
+        isOnlyCurrent(rule)
+          ? "This bonus is in use today and cannot start later. Use Change bonus to plan a new one."
+          : effect(date ? date.value : START);
     };
     mountBonusFields(form, bonus);
     describe();
