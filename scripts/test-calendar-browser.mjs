@@ -1071,8 +1071,8 @@ async function scenario(name, device, run) {
       await page.locator("#report-metrics .report-metric").first().waitFor();
       await navigate(page, "calendar");
     } else await page.locator("#calendar-grid").waitFor();
+    // Filling a date field also reports the change, so the day is asked for once.
     await page.locator("#calendar-date").fill(date);
-    await page.locator("#calendar-date").dispatchEvent("change");
     const geometryArgs = {
       fixtureDate: date,
       summaryDate: "1 Oct 2026",
@@ -1645,6 +1645,19 @@ async function shiftTouchDraft(page) {
     .locator("#calendar-reschedule-time")
     .filter({ hasText: "18:55–20:25 · 90 min" })
     .waitFor();
+}
+// The browser reports a swipe some frames later when the computer is busy.
+async function scrolledPast(page, { top = -1, left = -1 }, message) {
+  await page
+    .waitForFunction(
+      (past) => {
+        const scroll = document.querySelector("#calendar-scroll");
+        return scroll.scrollTop > past.top && scroll.scrollLeft > past.left;
+      },
+      { top, left },
+      { timeout: 3000 },
+    )
+    .catch(() => assert.fail(message));
 }
 async function renderedFrames(page) {
   await page.evaluate(
@@ -3644,6 +3657,126 @@ try {
   );
   for (const device of [desktop, phone])
     await scenario(
+      "a routine refresh without news leaves the calendar and its open menu alone",
+      device,
+      async ({ page, f, open }) => {
+        f.appointments = [booking("visit", "tA", "r1", 0, 600, 60)];
+        await open();
+        const card = page.locator('[data-appointment="visit"]').first(),
+          menu = page.locator("#calendar-slot-menu"),
+          drawnAgain = () =>
+            card.evaluate((el) => {
+              const again = !el.dataset.seen;
+              el.dataset.seen = "yes";
+              return again;
+            }),
+          routine = async () => {
+            const answered = page.waitForResponse((r) =>
+              r.url().includes("/api/appointments?from="),
+            );
+            await page.evaluate(() => dispatchEvent(new Event("focus")));
+            await answered;
+            await renderedFrames(page);
+          };
+        const column = await page
+            .locator('[data-resource="tA"]')
+            .first()
+            .boundingBox(),
+          below = await card.boundingBox(),
+          point = {
+            x: column.x + column.width / 2,
+            y: below.y + below.height + 40,
+          };
+        if (device.mobile) await page.touchscreen.tap(point.x, point.y);
+        else await page.mouse.click(point.x, point.y);
+        await menu.waitFor();
+        await drawnAgain();
+        await routine();
+        assert.equal(await menu.isVisible(), true, "The open menu stays");
+        assert.equal(await drawnAgain(), false, "Nothing is drawn again");
+
+        // News from another device is drawn, and so is the start of a new day.
+        f.appointments.push(booking("news", "tB", "r2", 0, 660));
+        await routine();
+        await page.locator('[data-appointment="news"]').first().waitFor();
+        assert.equal(await drawnAgain(), true);
+        await routine();
+        assert.equal(await drawnAgain(), false);
+        await page.clock.setFixedTime(new Date("2026-10-02T08:00:00Z"));
+        await routine();
+        assert.equal(await drawnAgain(), true, "The day is now a past day");
+      },
+    );
+  for (const device of [desktop, phone])
+    await scenario(
+      "a saved client keeps the calendar, the booking behind it and the search",
+      device,
+      async ({ page, f, open }) => {
+        const client = f.clients[0],
+          original = client.name;
+        f.appointments = [booking("visit", "tA", "r1", 0)];
+        await page.route("**/api/clients/c1", (route) => {
+          if (route.request().method() !== "PUT") return route.fallback();
+          Object.assign(client, route.request().postDataJSON());
+          f.appointments[0].clientName = client.name;
+          return route.fulfill({ json: { id: client.id } });
+        });
+        const title = page.locator("#drawer-title"),
+          card = page.locator('[data-appointment="visit"]').first(),
+          rename = async (name) => {
+            await page.locator("#profile-edit").click();
+            await page.locator('#client-form [name="name"]').fill(name);
+            await page.locator("#form-save").click();
+            await title.filter({ hasText: name }).waitFor();
+            await page
+              .locator("#toast")
+              .filter({ hasText: "Client saved." })
+              .waitFor();
+          };
+        await open();
+        await card.click();
+        await page.locator("#appointment-summary-client").click();
+        await rename("QA Renamed Client");
+        assert.equal(
+          await page.locator("#app").getAttribute("data-page"),
+          "calendar",
+          "Saving a client never leaves the calendar",
+        );
+
+        // Cancel leads back to the profile, and the profile to its booking.
+        await page.locator("#profile-edit").click();
+        await page.locator("#form-cancel").click();
+        await page.locator("#profile-back").click();
+        await page.locator("#appointment-summary-client").waitFor();
+        assert.match(
+          await page.locator("#drawer").innerText(),
+          /QA Renamed Client/,
+        );
+        await page.locator("#drawer-close").click();
+        await card.filter({ hasText: "QA Renamed Client" }).waitFor();
+
+        // On the client list the search and the place in it stay.
+        await navigate(page, "clients");
+        const search = page.locator("#client-search"),
+          row = page.locator('[data-profile="c1"]');
+        await search.fill("Renamed");
+        await row.click();
+        await rename(original);
+        assert.equal(await search.inputValue(), "Renamed");
+        await page
+          .locator("#client-results")
+          .filter({ hasText: original })
+          .waitFor();
+        await page.locator("#drawer-close").click();
+        assert.equal(
+          await row.evaluate((el) => el === document.activeElement),
+          true,
+          "Keyboard focus returns to the same client",
+        );
+      },
+    );
+  for (const device of [desktop, phone])
+    await scenario(
       "one tap changes a status, Undo takes it back and a cancelled booking can be restored",
       device,
       async ({ page, f, open }) => {
@@ -3691,6 +3824,7 @@ try {
         // Without Undo the booking comes back from the list of the day.
         f.appointments[0].status = "cancelled";
         await navigate(page, "calendar");
+        await page.locator("#calendar-scroll").waitFor();
         if (device.mobile) {
           await page.locator("#calendar-view-options").click();
           await page.locator("#mobile-calendar-released").click();
@@ -4645,6 +4779,83 @@ try {
         );
       },
     );
+  for (const device of [desktop, phone])
+    for (const list of ["treatment", "team member"])
+      await scenario(
+        `a saved ${list} closes once its list shows the change and keeps the place`,
+        device,
+        async ({ page, f, open }) => {
+          const team = list === "team member",
+            name = "QA Saved Name",
+            opener = team ? '[data-team="tB"]' : '[data-service="s60"]';
+          f.catalogue.services[0].version = 1;
+          await page.route("**/api/therapists/tB", (route) => {
+            f.catalogue.therapists.find((t) => t.id === "tB").name = route
+              .request()
+              .postDataJSON().name;
+            return route.fulfill({ json: { ok: true } });
+          });
+          let answer = "now",
+            hold;
+          await page.route("**/api/catalogue", async (route) => {
+            if (answer === "late") await hold.promise;
+            if (answer === "never")
+              return route.fulfill({
+                status: 503,
+                json: { error: "Fictional list outage" },
+              });
+            return route.continue();
+          });
+          await open();
+          await navigate(page, team ? "team" : "services");
+          await page.locator(opener).click();
+          await page
+            .locator(`#${team ? "team" : "service"}-form [name="name"]`)
+            .first()
+            .fill(name);
+          answer = "late";
+          hold = deferred();
+          f.delayed.set("saved-list", hold);
+          const listAsked = page.waitForRequest("**/api/catalogue");
+          await page.locator("#form-save").click();
+          await listAsked;
+          await renderedFrames(page);
+          assert.equal(
+            await page.locator("#form-save").getAttribute("aria-busy"),
+            "true",
+            "The form stays until the old values are gone",
+          );
+          assert.equal(
+            (await page.locator("#page-content").innerText()).includes(name),
+            false,
+          );
+          hold.release();
+          await page.locator("#drawer").waitFor({ state: "hidden" });
+          assert.match(
+            await page.locator("#page-content").innerText(),
+            /QA Saved Name/,
+          );
+          assert.equal(
+            await page
+              .locator(opener)
+              .evaluate((el) => el === document.activeElement),
+            true,
+            "Keyboard focus returns to the same record",
+          );
+          assert.match(await page.locator("#toast").innerText(), /saved\./);
+
+          // The change is saved even when the list cannot be read again.
+          answer = "never";
+          await page.locator(opener).click();
+          await page.locator("#form-save").click();
+          await page.locator("#drawer").waitFor({ state: "hidden" });
+          assert.match(await page.locator("#toast").innerText(), /saved\./);
+          assert.match(
+            await page.locator("#app-error").innerText(),
+            /Fictional list outage/,
+          );
+        },
+      );
   for (const device of [desktop, phone, tablet]) {
     await scenario(
       "room quick action automatically chooses a free table, rechecks treatment and saves intact",
@@ -6720,11 +6931,9 @@ try {
       await renderedFrames(page);
       assert.equal(await page.locator("#calendar-reschedule-bar").count(), 0);
       assert.equal(f.writes.length, 0);
-      assert.ok(
-        (await page
-          .locator("#calendar-scroll")
-          .evaluate((el) => el.scrollTop)) >
-          scrollBefore.top + 25,
+      await scrolledPast(
+        page,
+        { top: scrollBefore.top + 25 },
         "Ordinary touch swipe scrolls the calendar by more than 25px",
       );
       await denseView(page);
@@ -6812,18 +7021,17 @@ try {
         true,
       );
       await page.locator("#calendar-reschedule-save").dispatchEvent("click");
-      assert.equal(
-        f.writes.length,
-        1,
-        "Repeated activation cannot duplicate a pending save",
-      );
       const saved = page.waitForResponse((r) => r.request().method() === "PUT");
       hold.release();
       assert.equal((await saved).status(), 200);
       await page
         .locator("#calendar-reschedule-bar")
         .waitFor({ state: "hidden" });
-      assert.equal(f.writes.length, 1);
+      assert.equal(
+        f.writes.length,
+        1,
+        "Repeated activation cannot duplicate a pending save",
+      );
       assert.equal(
         f.appointments.find((a) => a.id === "dense-target").start,
         1135,
@@ -7680,11 +7888,10 @@ try {
         await swipe.move({ x: swipePoint.x, y: swipePoint.y - 90 });
         await swipe.end();
         await renderedFrames(page);
-        assert.ok(
-          (await page
-            .locator("#calendar-scroll")
-            .evaluate((el) => el.scrollTop)) >
-            before + 20,
+        await scrolledPast(
+          page,
+          { top: before + 20 },
+          "A swipe that starts on a block scrolls the calendar",
         );
         assert.equal(await page.locator("#calendar-reschedule-bar").count(), 0);
         assert.equal(f.blockWrites.length, 0);
@@ -8907,18 +9114,11 @@ try {
         await vertical.move({ x: point.x, y: point.y - 110 });
         await vertical.end();
         await renderedFrames(page);
-        const afterScroll = await page
-          .locator("#calendar-scroll")
-          .evaluate((el) => ({ left: el.scrollLeft, top: el.scrollTop }));
-        assert.ok(
-          afterScroll.left > beforeScroll.left + 25,
-          "Single-finger horizontal scrolling remains usable: " +
-            JSON.stringify({ beforeScroll, afterScroll }),
-        );
-        assert.ok(
-          afterScroll.top > beforeScroll.top + 25,
-          "Single-finger vertical scrolling remains usable: " +
-            JSON.stringify({ beforeScroll, afterScroll }),
+        await scrolledPast(
+          page,
+          { left: beforeScroll.left + 25, top: beforeScroll.top + 25 },
+          "Single-finger scrolling remains usable both ways: " +
+            JSON.stringify(beforeScroll),
         );
         const meta = await page
           .locator(
@@ -9130,6 +9330,50 @@ try {
           "Reachable first-treatment action",
         );
         await capture(page, `${device.name}-schedule-first-empty-catalogue`);
+      },
+    );
+  for (const [menu, choice, opened, early] of [
+    ["mobile-more", '[data-mobile-page="clients"]', "#client-search"],
+    ["mobile-add", "#mobile-add-appointment", "#appointment-form"],
+    ["mobile-add", "#mobile-add-appointment", "#appointment-form", true],
+    ["mobile-add", "#mobile-add-block", "#calendar-block-form", true],
+  ])
+    await scenario(
+      `${menu} opened while the app is loading stays open and ${early ? `${choice} waits for the data` : `${choice} works`}`,
+      phone,
+      async ({ page, f }) => {
+        const catalogue = deferred();
+        f.delayed.set("opening-catalogue", catalogue);
+        await page.route("**/api/catalogue", async (route) => {
+          await catalogue.promise;
+          await route.continue();
+        });
+        await page.goto(origin);
+        await page.locator("#" + menu).click();
+        await page.locator("#drawer[open]").waitFor();
+        if (early) {
+          await page.locator("#drawer " + choice).click();
+          await renderedFrames(page);
+        }
+        assert.equal(
+          await page.locator("#drawer " + choice).isVisible(),
+          true,
+          "Nothing opens before its team and treatments are known",
+        );
+        catalogue.release();
+        await page.locator("#calendar-grid").waitFor();
+        if (!early) {
+          await renderedFrames(page);
+          assert.equal(
+            await page.locator("#drawer").evaluate((drawer) => drawer.open),
+            true,
+            "The first page never closes the menu",
+          );
+          await page.locator("#drawer " + choice).click();
+        }
+        await page.locator(opened).waitFor();
+        await renderedFrames(page);
+        assert.equal(await page.locator(opened).isVisible(), true);
       },
     );
   for (const role of ["owner", "reception", "therapist"])

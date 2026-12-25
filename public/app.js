@@ -225,6 +225,7 @@ let historyPreviewCleanup = null,
   accountAccess = null,
   sessionRefreshPromise = null,
   sessionRefreshController = null,
+  firstPage = Promise.resolve(),
   signingOut = false;
 let packageRequests = { issue: null, visits: new Map() };
 const owner = () => state.user?.role === "owner",
@@ -462,7 +463,14 @@ function restoreOpenForm(session) {
 }
 let drawerEpoch = 0,
   drawerReturnFocus = null,
-  calendarTagRefresh = null;
+  calendarTagRefresh = null,
+  // The day on which the calendar was last drawn; past days need a reason.
+  calendarDrawnOn = null;
+const calendarScope = () => ({
+  date: state.date,
+  version: state.version,
+  session: sessionEpoch,
+});
 function calendarTagScopeCurrent(scope) {
   return (
     state.page === "calendar" &&
@@ -519,7 +527,8 @@ function closeDrawer() {
       drawerReturnFocus,
       drawerReturnFocus?.isConnected
         ? null
-        : sameCalendarCard(drawerReturnFocus),
+        : sameCalendarCard(drawerReturnFocus) ||
+          sameListButton(drawerReturnFocus),
       $("required-password-open"),
       $("calendar-view-options"),
       $("mobile-more"),
@@ -714,16 +723,20 @@ async function enterApp(session, { page = null } = {}) {
     passwordDialog(true);
     return;
   }
+  firstPage = openFirstPage(epoch, page);
+  await firstPage;
+  if (epoch !== sessionEpoch) return;
+  startSessionRefresh();
+}
+async function openFirstPage(epoch, page) {
   try {
     await loadCatalogue();
     if (epoch !== sessionEpoch) return;
-    if (page) await setPage(page, null, { replace: true });
-    else await restorePageLocation();
+    if (page) await setPage(page, null, { replace: true, opening: true });
+    else await restorePageLocation({ opening: true });
   } catch (error) {
     if (epoch === sessionEpoch) showAppError(error);
   }
-  if (epoch !== sessionEpoch) return;
-  startSessionRefresh();
 }
 function startSessionRefresh() {
   clearInterval(refreshTimer);
@@ -770,7 +783,7 @@ async function refreshSessionContext() {
       !state.preview?.unavailable &&
       !calendarReschedule?.isActive()
     ) {
-      await loadCalendar();
+      await loadCalendar({ routine: true });
     }
   })();
   sessionRefreshPromise = refresh;
@@ -812,7 +825,7 @@ function showAppError(error) {
 async function loadCatalogue() {
   state.catalogue = await api("/catalogue");
 }
-async function restorePageLocation() {
+async function restorePageLocation({ opening = false } = {}) {
   if (!state.user || state.mustChangePassword || state.preview?.unavailable)
     return;
   const layout = calendarLayout();
@@ -828,7 +841,11 @@ async function restorePageLocation() {
     calendarLayoutKey = layout;
     calendarModes[layout] = route.mode;
   }
-  await setPage(route.page, null, { replace: true, reportId: route.reportId });
+  await setPage(route.page, null, {
+    replace: true,
+    reportId: route.reportId,
+    opening,
+  });
 }
 async function setPage(page, initialFilters = null, navigation = {}) {
   if (
@@ -856,7 +873,11 @@ async function setPage(page, initialFilters = null, navigation = {}) {
     "calendar-page-heading",
     page === "calendar",
   );
-  closeDrawer();
+  // A menu opened while the app was loading stays open over its first page.
+  const menu = $("drawer-content").querySelector(
+    ".mobile-menu-list, .mobile-add-menu, #password-form",
+  );
+  if (!(navigation.opening && menu)) closeDrawer();
   state.version++;
   $("app-error").hidden = true;
   $("page-title").textContent = {
@@ -1156,9 +1177,14 @@ function mobileAddMenu() {
   );
   const epoch = drawerEpoch,
     session = sessionEpoch;
-  const open = async (kind) => {
-    if (!operator() || epoch !== drawerEpoch || session !== sessionEpoch)
-      return;
+  const current = () =>
+    operator() && epoch === drawerEpoch && session === sessionEpoch;
+  const open = async (button, kind) => {
+    if (!current()) return;
+    // Right after sign-in the team and treatments may still be loading.
+    button.setAttribute("aria-busy", "true");
+    await firstPage;
+    if (!current()) return;
     closeDrawer();
     const ready =
         state.page !== "calendar" ? setPage("calendar") : Promise.resolve(),
@@ -1176,9 +1202,10 @@ function mobileAddMenu() {
     if (kind === "appointment") await appointmentDialog();
     else calendarBlockDialog();
   };
-  $("mobile-add-appointment").onclick = () =>
-    open("appointment").catch(showAppError);
-  $("mobile-add-block").onclick = () => open("block").catch(showAppError);
+  for (const kind of ["appointment", "block"]) {
+    const button = $("mobile-add-" + kind);
+    button.onclick = () => open(button, kind).catch(showAppError);
+  }
 }
 function calendarLegendHTML() {
   return (
@@ -1444,7 +1471,10 @@ async function changeCalendarDate(date) {
   updateClock();
   await loadCalendar();
 }
-async function loadCalendar({ preserveEventFocus = false } = {}) {
+async function loadCalendar({
+  preserveEventFocus = false,
+  routine = false,
+} = {}) {
   if (calendarReschedule?.isActive()) return;
   const requestEpoch = ++calendarLoadEpoch,
     date = state.date,
@@ -1469,13 +1499,26 @@ async function loadCalendar({ preserveEventFocus = false } = {}) {
     return;
   }
   if (!current()) return;
-  state.appointments = data.appointments;
-  state.blocks = data.blocks || [];
-  state.history = {
-    appointments: data.history?.appointments || [],
-    therapists: data.history?.therapists || [],
-    metadata: data.history?.metadata || {},
+  const received = {
+    appointments: data.appointments,
+    blocks: data.blocks || [],
+    history: {
+      appointments: data.history?.appointments || [],
+      therapists: data.history?.therapists || [],
+      metadata: data.history?.metadata || {},
+    },
   };
+  // A routine refresh without news leaves open menus and scrolling alone.
+  const { appointments, blocks, history } = state;
+  if (
+    routine &&
+    state.calendarDataDate === date &&
+    calendarDrawnOn === today() &&
+    JSON.stringify(received) ===
+      JSON.stringify({ appointments, blocks, history })
+  )
+    return;
+  Object.assign(state, received);
   state.calendarDataDate = date;
   const focused = preserveEventFocus
     ? document.activeElement?.closest("[data-appointment]")
@@ -1667,6 +1710,7 @@ function renderCalendar() {
     calendarOpening.fresh = false;
   }
   scroll.scrollLeft = left ?? ownColumnLeft(scroll, list);
+  calendarDrawnOn = today();
   updateClock();
   const date = state.date,
     version = state.version,
@@ -3289,6 +3333,45 @@ function tapRows(root) {
         row.querySelector("td:last-child button")?.click();
     };
 }
+// The button for the same record after its list was drawn again.
+function sameListButton(previous) {
+  if (previous?.id) return $(previous.id);
+  const kind = ["service", "team", "profile"].find(
+    (name) => previous?.dataset?.[name],
+  );
+  if (!kind) return null;
+  const id = CSS.escape(previous.dataset[kind]);
+  return document.querySelector(`[data-${kind}="${id}"]`);
+}
+// Closes a saved form once the list behind it shows the saved values.
+async function closeSavedForm(refresh, current, message) {
+  const session = sessionEpoch;
+  await refresh().catch(showAppError);
+  if (session !== sessionEpoch) return;
+  if (current()) closeDrawer();
+  toast(message);
+}
+// Shows a saved client in place of the form, so the page behind it, a search
+// and the way back to a booking stay as they were.
+async function showSavedClient(id, back, current, message) {
+  if (state.page === "clients") $("client-search").oninput();
+  if (state.page === "calendar") calendarTagRefresh = calendarScope();
+  if (current()) {
+    const form = $("drawer-content").querySelector("form");
+    await clientProfile(id, back);
+    // The client is saved even when the profile cannot be read again.
+    if (form.isConnected) closeDrawer();
+  } else refreshCalendarAfterTagEdit();
+  toast(message);
+}
+function cancelToProfile(id, back) {
+  const button = $("form-cancel");
+  button.onclick = async () => {
+    button.setAttribute("aria-busy", "true");
+    await clientProfile(id, back);
+    button.removeAttribute("aria-busy");
+  };
+}
 async function renderClients() {
   $("page-content").innerHTML =
     '<div class="toolbar"><input type="search" id="client-search" placeholder="Search name, phone, email or Instagram" aria-label="Search clients"><button class="btn primary" id="client-add">+ New client</button></div><div id="client-results"></div>';
@@ -3355,7 +3438,7 @@ async function renderClients() {
   $("client-search").oninput = search;
   await search();
 }
-function clientDialog(c = null) {
+function clientDialog(c = null, back = null) {
   showDrawer(
     c ? "Edit client" : "New client",
     "Clients",
@@ -3401,14 +3484,11 @@ function clientDialog(c = null) {
           ...(c ? { version: c.version } : {}),
         },
       });
-      if (!current()) return;
-      closeDrawer();
-      await setPage("clients");
-      await clientProfile(data.id);
-      toast("Client saved.");
+      await showSavedClient(data.id, back, current, "Client saved.");
     },
     "Save client",
   );
+  if (c) cancelToProfile(c.id, back);
 }
 async function clientProfile(id, back = null) {
   const epoch = ++drawerEpoch;
@@ -3430,11 +3510,7 @@ async function clientProfile(id, back = null) {
     $("drawer-content").append(historyRoot);
     const profileEpoch = drawerEpoch,
       profileSession = sessionEpoch,
-      tagRefreshScope = {
-        date: state.date,
-        version: state.version,
-        session: profileSession,
-      };
+      tagRefreshScope = calendarScope();
     const isProfileCurrent = () =>
       $("drawer").open &&
       drawerEpoch === profileEpoch &&
@@ -3506,7 +3582,7 @@ async function clientProfile(id, back = null) {
           button.disabled = false;
         }
       };
-    $("profile-edit").onclick = () => clientDialog(c);
+    $("profile-edit").onclick = () => clientDialog(c, back);
     $("profile-photo").onclick = () => {
       const epoch = sessionEpoch;
       showDrawer(
@@ -3530,14 +3606,11 @@ async function clientProfile(id, back = null) {
               method: "PUT",
               body: payload,
             });
-          if (epoch !== sessionEpoch || !current()) return;
-          closeDrawer();
-          if (state.page === "clients") await renderClients();
-          await clientProfile(c.id, back);
-          toast("Profile photo saved.");
+          await showSavedClient(c.id, back, current, "Profile photo saved.");
         },
         "Save photo",
       );
+      cancelToProfile(c.id, back);
     };
   } catch (error) {
     toast(error.message);
@@ -3662,10 +3735,7 @@ function teamDialog(t = null) {
         method: t ? "PUT" : "POST",
         body,
       });
-      if (!current()) return;
-      closeDrawer();
-      await renderTeam();
-      toast("Team member saved.");
+      await closeSavedForm(renderTeam, current, "Team member saved.");
     },
     "Save team member",
   );
@@ -3725,7 +3795,7 @@ function serviceDialog(s = null) {
   syncColourPreview();
   bindForm(
     "service-form",
-    async (fd) => {
+    async (fd, current) => {
       await api("/services" + (s ? "/" + s.id : ""), {
         method: s ? "PUT" : "POST",
         body: {
@@ -3737,9 +3807,7 @@ function serviceDialog(s = null) {
           ...(s ? { version: s.version } : {}),
         },
       });
-      closeDrawer();
-      await renderServices();
-      toast("Treatment saved.");
+      await closeSavedForm(renderServices, current, "Treatment saved.");
     },
     "Save treatment",
   );
