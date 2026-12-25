@@ -3108,7 +3108,7 @@ async function bookingStatusSaved(
   message,
   { refresh = null, undo = null } = {},
 ) {
-  refresh?.();
+  await refresh?.();
   if (state.page === "calendar" && state.date === a.date) {
     await loadCalendar();
     if (!$("drawer").open) highlightCalendarBooking(a.id);

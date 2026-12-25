@@ -3632,6 +3632,75 @@ try {
       assert.deepEqual(f.writes, []);
     },
   );
+  for (const device of [desktop, phone])
+    await scenario(
+      "one tap changes a status, Undo takes it back and a cancelled booking can be restored",
+      device,
+      async ({ page, f, open }) => {
+        f.appointments = [booking("visit", "tA", "r1", 0)];
+        await page.clock.setFixedTime(new Date(date + "T10:30:00Z"));
+        await open();
+        const card = page.locator('[data-appointment="visit"]').first();
+        const undo = page.locator("#toast .toast-action");
+        const notice = (text) =>
+          page.locator("#toast").filter({ hasText: text }).waitFor();
+        const statuses = () => f.writes.map(({ body }) => body.status);
+        const mark = async (status) => {
+          await page.locator(`[data-booking-status="${status}"]`).click();
+        };
+
+        await card.click();
+        await mark("cancelled");
+        await notice("Appointment cancelled.");
+        assert.equal(await page.locator("#drawer").isVisible(), false);
+        assert.equal(
+          await page.locator('[data-appointment="visit"]').count(),
+          0,
+        );
+        await undo.click();
+        await notice("Booking restored.");
+        await card.waitFor();
+        assert.deepEqual(statuses(), ["cancelled", "booked"]);
+
+        // From a client's profile the message waits for the reloaded profile.
+        await navigate(page, "clients");
+        await page.locator('[data-profile="c1"]').click();
+        await page.locator('[data-client-booking="visit"]').click();
+        await mark("no_show");
+        const profile = page.locator("#client-native-bookings");
+        await profile.filter({ hasText: "1 no-show" }).waitFor();
+        await undo.waitFor();
+        await renderedFrames(page);
+        await capture(page, `${device.name}-status-undo`);
+        await undo.click();
+        await notice("Booking restored.");
+        await profile.filter({ hasText: "0 no-shows" }).waitFor();
+        assert.deepEqual(statuses().slice(2), ["no_show", "booked"]);
+        await page.locator("#drawer-close").click();
+
+        // Without Undo the booking comes back from the list of the day.
+        f.appointments[0].status = "cancelled";
+        await navigate(page, "calendar");
+        if (device.mobile) {
+          await page.locator("#calendar-view-options").click();
+          await page.locator("#mobile-calendar-released").click();
+        } else await page.locator("#calendar-released").click();
+        await page.locator('[data-released-booking="visit"]').click();
+        await page.locator("#appointment-summary-restore").click();
+        const form = page.locator("#booking-status-form");
+        await form.locator('[name="status"]').selectOption("confirmed");
+        await noPageOverflow(page);
+        await capture(page, `${device.name}-restore-booking`);
+        await page
+          .locator("#drawer-footer")
+          .getByRole("button", { name: "Restore booking" })
+          .click();
+        await notice("Booking restored.");
+        await card.waitFor();
+        assert.equal(statuses().at(-1), "confirmed");
+        assert.equal(f.writes.length, 5);
+      },
+    );
   await scenario(
     "Recent sales aligns every day along the date axis",
     desktop,
