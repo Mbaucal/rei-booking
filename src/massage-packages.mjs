@@ -7,10 +7,11 @@ import { digest, HttpError, fail, readJSON, requireRole } from "./security.mjs";
 export { ensureMassagePackageSchema };
 export const DEFAULT_MASSAGE_PACKAGE_NAME = "10-massage package";
 const packageSize = 10;
+const paymentMethods = ["cash", "card", "bank_transfer", "other"];
 const packageName = `COALESCE(n.name,'${DEFAULT_MASSAGE_PACKAGE_NAME}') AS name`;
 const nameJoin = "LEFT JOIN massage_package_names n ON n.package_id=p.id";
 const packageSelect = `SELECT p.*,c.name AS buyer_name,sale.amount_cents,sale.payment_method,sale.sold_on,
- ${packageName},
+ ${packageName},closed.voided,closed.refund_cents,COALESCE(closed.units,0) AS closed_units,
  (SELECT json_group_array(json_object('id',service_id,'duration',duration)) FROM (
   SELECT service_id,duration FROM massage_package_services WHERE package_id=p.id ORDER BY service_id
  )) AS services,
@@ -21,7 +22,15 @@ const packageSelect = `SELECT p.*,c.name AS buyer_name,sale.amount_cents,sale.pa
   JOIN clients s ON s.id=h.client_id WHERE h.package_id=p.id ORDER BY s.name,h.client_id
  )) AS shared_clients
 FROM massage_package_balances p JOIN clients c ON c.id=p.buyer_client_id
-LEFT JOIN massage_package_sales sale ON sale.package_id=p.id ${nameJoin}`;
+LEFT JOIN massage_package_sales sale ON sale.package_id=p.id
+LEFT JOIN (
+ SELECT package_id,SUM(units) AS units,MAX(kind='void') AS voided,
+  SUM(CASE WHEN kind='refund' THEN amount_cents ELSE 0 END) AS refund_cents
+ FROM massage_package_changes GROUP BY package_id
+) closed ON closed.package_id=p.id ${nameJoin}`;
+const changesSelect = `SELECT c.id,c.kind,c.units,c.amount_cents AS amountCents,c.payment_method AS paymentMethod,
+ c.reason,u.name AS actorName,c.created_at AS createdAt
+ FROM massage_package_changes c JOIN users u ON u.id=c.created_by WHERE c.package_id=? ORDER BY c.created_at,c.id`;
 
 const usesSelect = `SELECT m.id AS id,m.client_id AS clientId,c.name AS clientName,m.used_on AS date,'manual' AS source,
  CASE WHEN r.use_id IS NULL THEN 'recorded' ELSE 'reversed' END AS status,r.use_id IS NULL AS consumesUse
@@ -55,13 +64,21 @@ function packageView(row) {
             paymentMethod: row.payment_method,
             date: row.sold_on,
           },
+    voided: Boolean(row.voided),
+    refundedCents: row.refund_cents ?? 0,
+    closedUnits: row.closed_units,
   };
 }
 async function readPackage(db, id, includeUses = true) {
   const query = db.prepare(packageSelect + " WHERE p.id=?").bind(id);
-  const [packageResult, usesResult] = await db.batch([
+  const [packageResult, usesResult, changesResult] = await db.batch([
     query,
-    ...(includeUses ? [db.prepare(usesSelect).bind(id, id)] : []),
+    ...(includeUses
+      ? [
+          db.prepare(usesSelect).bind(id, id),
+          db.prepare(changesSelect).bind(id),
+        ]
+      : []),
   ]);
   const row = packageResult.results[0];
   if (!row) fail(404, "Massage package not found.");
@@ -73,6 +90,7 @@ async function readPackage(db, id, includeUses = true) {
             ...use,
             consumesUse: Boolean(use.consumesUse),
           })),
+          changes: changesResult.results,
         }
       : {}),
   };
@@ -134,6 +152,22 @@ export function massagePackageWriteError(error) {
       "massage_package_voucher_overlap",
       "This appointment already has a voucher or package applied. Correct that payment before changing it.",
     ],
+    [
+      "massage_package_closed",
+      "This package was voided or refunded. Choose another payment option.",
+    ],
+    [
+      "massage_package_balance_changed",
+      "This package was used, booked or closed in the meantime. Refresh and review it.",
+    ],
+    [
+      "massage_package_void_used",
+      "Massages from this package are already used or booked. Record a refund instead.",
+    ],
+    [
+      "massage_package_refund_exceeds_sale",
+      "The refund cannot be higher than the recorded package sale.",
+    ],
   ])
     if (detail.includes(marker)) return new HttpError(409, message);
   return error;
@@ -156,7 +190,7 @@ function saleInput(input) {
     "package sale amount",
   );
   const paymentMethod = input.paymentMethod;
-  if (!["cash", "card", "bank_transfer", "other"].includes(paymentMethod))
+  if (!paymentMethods.includes(paymentMethod))
     fail(400, "Choose a package payment method.");
   return { amountCents, paymentMethod };
 }
@@ -411,6 +445,94 @@ async function reverseManualUse(db, user, packageId, useId) {
   return Response.json({ package: await readPackage(db, packageId) });
 }
 
+// Closes the massages that are left. Money moves outside the app; a refund only
+// records what was returned, and a void removes a wrong entry from sales.
+async function closePackage(db, user, packageId, input) {
+  const kind = input.kind,
+    refund = kind === "refund";
+  if (!refund && kind !== "void")
+    fail(400, "Choose whether to void or refund this package.");
+  const requestId = text(input.requestId, 100, "package change request ID"),
+    reason = text(input.reason, 500, "reason"),
+    units = integer(
+      input.expectedRemaining,
+      1,
+      packageSize,
+      "number of remaining massages",
+    ),
+    amountCents = refund
+      ? integer(input.amountCents, 1, 100000000, "refund amount")
+      : 0,
+    paymentMethod = refund ? input.paymentMethod : "";
+  if ([...reason].length < 3)
+    fail(400, "Give a reason with at least 3 characters.");
+  if (refund && !paymentMethods.includes(paymentMethod))
+    fail(400, "Choose how the refund was paid.");
+  if (input.confirmed !== true)
+    fail(
+      400,
+      refund
+        ? "Confirm the money has already been returned outside this application."
+        : "Confirm this package was entered by mistake. If money was returned, record a refund instead.",
+    );
+  const requestHash = digest(
+    JSON.stringify({
+      packageId,
+      kind,
+      units,
+      amountCents,
+      paymentMethod,
+      reason,
+    }),
+  );
+  const replay = async () => {
+    const saved = await db
+      .prepare(
+        "SELECT request_hash FROM massage_package_changes WHERE request_id=?",
+      )
+      .bind(requestId)
+      .first();
+    if (saved && saved.request_hash !== requestHash)
+      fail(
+        409,
+        "This package change was already saved with different details. Refresh and review it.",
+      );
+    return saved;
+  };
+  const response = async (status) =>
+    Response.json({ package: await readPackage(db, packageId) }, { status });
+  if (await replay()) return response(200);
+  let saved;
+  try {
+    saved = await db
+      .prepare(
+        `INSERT INTO massage_package_changes(id,package_id,request_id,request_hash,kind,units,amount_cents,payment_method,reason,created_by,created_at)
+       SELECT ?,p.id,?,?,?,?,CASE WHEN ?='void' THEN COALESCE(s.amount_cents,0) ELSE ? END,?,?,?,?
+       FROM massage_packages p LEFT JOIN massage_package_sales s ON s.package_id=p.id WHERE p.id=? RETURNING id`,
+      )
+      .bind(
+        randomUUID(),
+        requestId,
+        requestHash,
+        kind,
+        units,
+        kind,
+        amountCents,
+        paymentMethod,
+        reason,
+        user.id,
+        new Date().toISOString(),
+        packageId,
+      )
+      .first();
+  } catch (error) {
+    if (await replay()) return response(200);
+    throw massagePackageWriteError(error);
+  }
+  if (!saved) fail(404, "Massage package not found.");
+  return response(201);
+}
+
 export async function massagePackageRoutes(request, db, user) {
   const { pathname, searchParams } = new URL(request.url);
   if (!(pathname === "/api/packages" || pathname.startsWith("/api/packages/")))
@@ -448,6 +570,7 @@ export async function massagePackageRoutes(request, db, user) {
   const usage = pathname.match(
     /^\/api\/packages\/([^/]+)\/uses(?:\/([^/]+))?$/,
   );
+  const change = pathname.match(/^\/api\/packages\/([^/]+)\/changes$/);
   if (pathname === "/api/packages" && request.method === "GET") {
     await ensureMassagePackageSchema(db);
     const { results } = await db
@@ -466,6 +589,10 @@ export async function massagePackageRoutes(request, db, user) {
   if (match && request.method === "PUT") {
     await ensureMassagePackageSchema(db);
     return editPackage(db, user, match[1], await readJSON(request));
+  }
+  if (change && request.method === "POST") {
+    await ensureMassagePackageSchema(db);
+    return closePackage(db, user, change[1], await readJSON(request));
   }
   if (usage && request.method === "POST" && !usage[2]) {
     await ensureMassagePackageSchema(db);

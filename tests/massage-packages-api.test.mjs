@@ -5,11 +5,12 @@ import { resolve } from "node:path";
 import test from "node:test";
 import { Log, LogLevel, Miniflare, convertV4MiniflareOptions } from "miniflare";
 import {
+  MASSAGE_PACKAGE_CHANGE_SCHEMA,
   MASSAGE_PACKAGE_LEDGER_SCHEMA,
   MASSAGE_PACKAGE_NAME_SCHEMA,
   MASSAGE_PACKAGE_SCHEMA,
 } from "../src/massage-package-schema.mjs";
-import { belgradeToday } from "../src/reports.mjs";
+import { belgradeToday, shiftDate } from "../src/reports.mjs";
 import { digest, token } from "../src/security.mjs";
 import { DEFAULT_DESIGN } from "../src/voucher-render.mjs";
 
@@ -399,6 +400,16 @@ test("Massage packages Worker + D1", async (t) => {
       );
       await db.batch(nameStatements);
       await db.batch(nameStatements);
+      assert.equal(
+        await readFile("migrations/0034_massage_package_changes.sql", "utf8"),
+        MASSAGE_PACKAGE_CHANGE_SCHEMA.map((sql) => sql + ";").join("\n\n") +
+          "\n",
+      );
+      const changeStatements = MASSAGE_PACKAGE_CHANGE_SCHEMA.map((statement) =>
+        db.prepare(statement),
+      );
+      await db.batch(changeStatements);
+      await db.batch(changeStatements);
       assert.deepEqual(await details(priorPackageId), migrated);
       assert.deepEqual(
         expect(await post("/packages", priorPurchase), 200).package,
@@ -1378,6 +1389,419 @@ test("Massage packages Worker + D1", async (t) => {
         (await calendar(paidWithCash.date))[0].payment?.method,
         "cash",
       );
+    },
+  );
+
+  const paid = (extra) =>
+    issue({ amountCents: 4_000_000, paymentMethod: "cash", ...extra });
+  const changesPath = (id) => detailPath(id) + "/changes";
+  const voidInput = (extra = {}) => ({
+    requestId: randomUUID(),
+    kind: "void",
+    reason: "Entered twice by mistake",
+    expectedRemaining: 10,
+    confirmed: true,
+    ...extra,
+  });
+  const refundInput = (extra = {}) => ({
+    requestId: randomUUID(),
+    kind: "refund",
+    reason: "Client is moving away",
+    expectedRemaining: 10,
+    amountCents: 4_000_000,
+    paymentMethod: "cash",
+    confirmed: true,
+    ...extra,
+  });
+  const closedMessage = /voided or refunded/;
+  const register = async () =>
+    expect(await request("/reports/today", { role: "reception" }), 200);
+  const audited = async (id, action) =>
+    (
+      await sql(
+        "SELECT actor_id AS actor,after_json AS after FROM audit_log WHERE entity='massage_package' AND entity_id=? AND action=? ORDER BY id",
+        id,
+        action,
+      ).all()
+    ).results.map(({ actor, after }) => ({ actor, ...JSON.parse(after) }));
+
+  await t.test(
+    "a package entered by mistake can be voided once, only while it is unused",
+    async () => {
+      const before = await register();
+      const pkg = await paid();
+      assert.equal(pkg.voided, false);
+      assert.equal(pkg.refundedCents, 0);
+      assert.deepEqual(pkg.changes, []);
+      assert.equal(
+        (await register()).salesCents,
+        before.salesCents + 4_000_000,
+      );
+      const input = voidInput();
+      for (const role of ["reception", "therapist"])
+        expect(await post(changesPath(pkg.id), input, role), 403);
+      expect(
+        await request(changesPath(pkg.id), {
+          method: "POST",
+          body: input,
+          sendCsrf: false,
+        }),
+        403,
+      );
+      expect(await post(changesPath("missing-package"), input), 404);
+      for (const invalid of [
+        { kind: "replace" },
+        { reason: "no" },
+        { reason: "👍👍" },
+        { reason: "x".repeat(501) },
+        { confirmed: false },
+        { expectedRemaining: 0 },
+        { requestId: "" },
+      ])
+        expect(await post(changesPath(pkg.id), { ...input, ...invalid }), 400);
+      expect(
+        await post(changesPath(pkg.id), { ...input, expectedRemaining: 9 }),
+        409,
+      );
+      assert.equal((await packageState(pkg.id)).voided, false);
+
+      // A cancelled booking holds no massage, so the entry is still unused.
+      const cancelled = await saved(
+        await booking({ payment: packagePayment(pkg.id) }),
+        { status: "cancelled" },
+      );
+      const voided = expect(
+        await post(changesPath(pkg.id), input),
+        201,
+      ).package;
+      assert.equal(voided.voided, true);
+      assert.equal(voided.remaining, 0);
+      assert.equal(voided.closedUnits, 10);
+      assert.deepEqual(voided.sale, pkg.sale);
+      const [change] = voided.changes;
+      assert.deepEqual(
+        { ...change, id: null, createdAt: null },
+        {
+          id: null,
+          kind: "void",
+          units: 10,
+          amountCents: 4_000_000,
+          paymentMethod: "",
+          reason: "Entered twice by mistake",
+          actorName: "owner",
+          createdAt: null,
+        },
+      );
+      assert.deepEqual(
+        expect(await post(changesPath(pkg.id), input), 200).package,
+        voided,
+      );
+      expect(
+        await post(changesPath(pkg.id), { ...input, reason: "Other reason" }),
+        409,
+      );
+      expect(await post(changesPath(pkg.id), voidInput()), 409);
+      expect(
+        await post(
+          changesPath(pkg.id),
+          refundInput({ expectedRemaining: 1, amountCents: 1 }),
+        ),
+        409,
+      );
+      assert.deepEqual(await audited(pkg.id, "void_package"), [
+        {
+          actor: "owner",
+          changeId: change.id,
+          units: 10,
+          amountCents: 4_000_000,
+          paymentMethod: "",
+          reason: "Entered twice by mistake",
+        },
+      ]);
+      assert.deepEqual(await register(), before);
+
+      assert.ok(!(await eligible(buyer)).includes(pkg.id));
+      for (const attempt of [
+        await post(
+          "/appointments",
+          bookingInput({ payment: packagePayment(pkg.id) }),
+        ),
+        await update(cancelled, { status: "booked" }),
+        await post(usesPath(pkg.id), {
+          clientId: buyer,
+          requestId: randomUUID(),
+          date: belgradeToday(),
+        }),
+      ])
+        assert.match(expect(attempt, 409).error, closedMessage);
+      await saved(cancelled, { status: "booked", payment: CASH });
+      assert.equal((await packageState(pkg.id)).remaining, 0);
+      for (const statement of [
+        "UPDATE massage_package_changes SET amount_cents=1",
+        "DELETE FROM massage_package_changes",
+      ])
+        await assert.rejects(
+          sql(statement).run(),
+          /massage_package_ledger_immutable/,
+        );
+
+      const booked = await paid();
+      await booking({ payment: packagePayment(booked.id) });
+      assert.match(
+        expect(
+          await post(
+            changesPath(booked.id),
+            voidInput({ expectedRemaining: 9 }),
+          ),
+          409,
+        ).error,
+        /Record a refund instead/,
+      );
+      assert.equal((await packageState(booked.id)).remaining, 9);
+
+      // Packages issued before sale amounts were recorded have no money to reverse.
+      const unpriced = await issue();
+      await booking({ payment: packagePayment(unpriced.id) });
+      expect(
+        await post(
+          changesPath(unpriced.id),
+          refundInput({ expectedRemaining: 9, amountCents: 100 }),
+        ),
+        409,
+      );
+      const closed = expect(
+        await post(
+          changesPath(unpriced.id),
+          voidInput({ expectedRemaining: 9 }),
+        ),
+        201,
+      ).package;
+      assert.equal(closed.remaining, 0);
+      assert.equal(closed.changes[0].amountCents, 0);
+    },
+  );
+
+  await t.test(
+    "a refund closes the massages that are left and keeps the used and booked ones",
+    async () => {
+      const pkg = await paid();
+      expect(
+        await post(usesPath(pkg.id), {
+          clientId: buyer,
+          requestId: randomUUID(),
+          date: belgradeToday(),
+        }),
+        201,
+      );
+      let booked = await booking({ payment: packagePayment(pkg.id) });
+      const before = await register();
+      const refund = (extra) =>
+        refundInput({ expectedRemaining: 8, amountCents: 3_200_000, ...extra });
+      for (const invalid of [
+        { amountCents: 0 },
+        { amountCents: 10.5 },
+        { paymentMethod: "" },
+        { confirmed: undefined },
+      ])
+        expect(await post(changesPath(pkg.id), refund(invalid)), 400);
+      assert.match(
+        expect(
+          await post(changesPath(pkg.id), refund({ amountCents: 4_000_001 })),
+          409,
+        ).error,
+        /higher than the recorded package sale/,
+      );
+      const refunded = expect(
+        await post(changesPath(pkg.id), refund()),
+        201,
+      ).package;
+      assert.equal(refunded.remaining, 0);
+      assert.equal(refunded.closedUnits, 8);
+      assert.equal(refunded.voided, false);
+      assert.equal(refunded.refundedCents, 3_200_000);
+      assert.equal(refunded.changes[0].paymentMethod, "cash");
+      assert.equal(refunded.uses.filter((use) => use.consumesUse).length, 2);
+      // Sold and refunded today, so only the kept part stays in today's sales.
+      const after = await register();
+      assert.equal(after.salesCents, before.salesCents - 3_200_000);
+      assert.equal(after.refundsCents, before.refundsCents);
+      assert.match(
+        expect(
+          await post(
+            "/appointments",
+            bookingInput({ payment: packagePayment(pkg.id) }),
+          ),
+          409,
+        ).error,
+        closedMessage,
+      );
+
+      // The booked massage was not refunded: it can be completed, or returned and used again.
+      booked = await saved(booked, { status: "done" });
+      assertPayment(booked, pkg);
+      booked = await saved(booked, { status: "cancelled" });
+      assert.equal((await packageState(pkg.id)).remaining, 1);
+      assert.ok((await eligible(buyer)).includes(pkg.id));
+      const next = await booking({ payment: packagePayment(pkg.id) });
+      assert.match(
+        expect(await update(booked, { status: "booked" }), 409).error,
+        closedMessage,
+      );
+      await saved(next, { status: "cancelled" });
+      booked = await saved(booked, { status: "booked" });
+      assertPayment(booked, pkg);
+      await saved(booked, { status: "cancelled" });
+      assert.match(
+        expect(
+          await post(
+            changesPath(pkg.id),
+            refund({ expectedRemaining: 1, amountCents: 800_001 }),
+          ),
+          409,
+        ).error,
+        /higher than the recorded package sale/,
+      );
+      const second = expect(
+        await post(
+          changesPath(pkg.id),
+          refund({ expectedRemaining: 1, amountCents: 400_000 }),
+        ),
+        201,
+      ).package;
+      assert.equal(second.remaining, 0);
+      assert.equal(second.refundedCents, 3_600_000);
+      assert.equal(second.closedUnits, 9);
+      assert.equal((await audited(pkg.id, "refund_package")).length, 2);
+    },
+  );
+
+  await t.test(
+    "closing a package and using it at the same moment never both succeed",
+    async () => {
+      for (const change of [voidInput, refundInput])
+        for (let round = 0; round < 3; round++) {
+          const pkg = await paid();
+          const [closed, used] = await Promise.all([
+            post(changesPath(pkg.id), change()),
+            post(
+              "/appointments",
+              bookingInput({ payment: packagePayment(pkg.id) }),
+              "reception",
+            ),
+          ]);
+          assert.deepEqual(
+            [closed.status, used.status].sort(),
+            [201, 409],
+            JSON.stringify([closed.data, used.data]),
+          );
+          assert.equal(
+            (await packageState(pkg.id)).remaining,
+            closed.status === 201 ? 0 : 9,
+          );
+        }
+      const pkg = await paid();
+      const attempts = await Promise.all([
+        post(changesPath(pkg.id), refundInput()),
+        post(changesPath(pkg.id), refundInput()),
+        post(changesPath(pkg.id), voidInput()),
+      ]);
+      assert.deepEqual(
+        attempts.map(({ status }) => status).sort(),
+        [201, 409, 409],
+      );
+      assert.equal((await details(pkg.id)).changes.length, 1);
+    },
+  );
+
+  await t.test(
+    "reports count a package sale once and show which treatments it already paid",
+    async () => {
+      const today = belgradeToday(),
+        yesterday = shiftDate(today, -1);
+      const load = async (extra = {}) =>
+        expect(
+          await request(
+            "/reports/appointments?" +
+              new URLSearchParams({
+                preset: "custom",
+                from: yesterday,
+                to: today,
+                ...extra,
+              }),
+          ),
+          200,
+        );
+      const before = await load();
+      const pkg = await paid();
+      const visit = (index, extra) =>
+        booking({
+          date: yesterday,
+          start: 600 + index * 60,
+          status: "done",
+          ...extra,
+        });
+      for (let index = 0; index < 10; index++)
+        await visit(index, { payment: packagePayment(pkg.id) });
+      await visit(0, { therapistId: therapistB, bed: 1 });
+
+      const after = await load();
+      const grown = (key) => after.totals[key] - (before.totals[key] ?? 0);
+      assert.deepEqual(
+        Object.fromEntries(
+          [
+            "completed",
+            "revenueCents",
+            "packageCents",
+            "voucherCents",
+            "directCents",
+            "packageSalesCents",
+            "voucherSalesCents",
+            "receivedCents",
+          ].map((key) => [key, grown(key)]),
+        ),
+        {
+          completed: 11,
+          revenueCents: 5_170_000,
+          packageCents: 4_700_000,
+          voucherCents: 0,
+          directCents: 470_000,
+          packageSalesCents: 4_000_000,
+          voucherSalesCents: 0,
+          receivedCents: 4_470_000,
+        },
+      );
+      assert.equal(after.sales.package.count, before.sales.package.count + 1);
+      const row = after.groups.find(({ key }) => key.includes(therapistA));
+      assert.equal(row.packageCents, 4_700_000);
+      assert.equal(row.directCents, 0);
+      assert.equal(Object.hasOwn(row, "receivedCents"), false);
+
+      // Sales have no therapist, so a filtered report leaves them out.
+      const filtered = await load({ therapist: therapistB });
+      assert.equal(filtered.sales, null);
+      assert.equal(filtered.totals.directCents, 470_000);
+      assert.equal(Object.hasOwn(filtered.totals, "receivedCents"), false);
+      assert.equal((await load({ source: "history" })).sales, null);
+
+      // The refund lowers the original sale; the treatments keep their value.
+      const second = await paid();
+      expect(
+        await post(
+          changesPath(second.id),
+          refundInput({ amountCents: 1_500_000 }),
+        ),
+        201,
+      );
+      const refunded = await load();
+      assert.equal(
+        refunded.totals.receivedCents - after.totals.receivedCents,
+        2_500_000,
+      );
+      assert.equal(
+        refunded.sales.package.refundCents - after.sales.package.refundCents,
+        1_500_000,
+      );
+      assert.equal(refunded.totals.revenueCents, after.totals.revenueCents);
     },
   );
 });

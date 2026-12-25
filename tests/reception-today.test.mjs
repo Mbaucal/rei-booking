@@ -117,6 +117,45 @@ test("today's report follows Belgrade midnight and counts prepaid sales and trea
   refund("earlier", 25000, "2026-03-29T21:59:59.999Z");
   refund("settled", 27000, "2026-03-28T22:59:59.999Z");
 
+  const soldPackage = (id, soldOn, cents) => {
+    run(
+      `INSERT INTO massage_packages(id,code,buyer_client_id,request_id,request_hash,mutation_id,
+        created_by,created_at,updated_by,updated_at) VALUES(?,?,'client',?,'hash',?,'desk',?,'desk',?)`,
+      id,
+      id,
+      id,
+      id,
+      stamp,
+      stamp,
+    );
+    run(
+      "INSERT INTO massage_package_sales VALUES(?,?,'cash',?)",
+      id,
+      cents,
+      soldOn,
+    );
+  };
+  const closePackage = (id, kind, cents) =>
+    run(
+      `INSERT INTO massage_package_changes(id,package_id,request_id,request_hash,kind,units,
+        amount_cents,payment_method,reason,created_by,created_at)
+       VALUES(?,?,?,'hash',?,10,?,?,'Test correction','desk',?)`,
+      id,
+      id,
+      id,
+      kind,
+      cents,
+      kind === "refund" ? "cash" : "",
+      stamp,
+    );
+  // Today's mistake counts as zero, today's refund keeps the rest of the sale.
+  soldPackage("mistake", date, 90000);
+  closePackage("mistake", "void", 90000);
+  soldPackage("returned", date, 80000);
+  closePackage("returned", "refund", 60000);
+  soldPackage("sold-earlier", "2026-03-20", 70000);
+  closePackage("sold-earlier", "refund", 7000);
+
   const appointment = (id, day, start, status, net) =>
     run(
       `INSERT INTO appointments(id,client_id,therapist_id,service_id,service_name,date,start_minute,
@@ -167,9 +206,9 @@ test("today's report follows Belgrade midnight and counts prepaid sales and trea
   assert.deepEqual(await response.json(), {
     date,
     timeZone: "Europe/Belgrade",
-    salesCents: 170000,
+    salesCents: 190000,
     treatmentCents: 11000,
-    refundsCents: 25000,
+    refundsCents: 32000,
   });
 
   const nextDay = await receptionToday(

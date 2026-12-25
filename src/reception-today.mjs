@@ -1,22 +1,9 @@
 import { ensureMassagePackageSchema } from "./massage-package-schema.mjs";
-import { belgradeToday, shiftDate } from "./reports.mjs";
+import { belgradeMidnight, belgradeToday, shiftDate } from "./reports.mjs";
 import { fail, requireRole } from "./security.mjs";
 import { ensureVoucherChangeSchema } from "./voucher-change-schema.mjs";
 
 const timeZone = "Europe/Belgrade";
-const timeZoneOffset = new Intl.DateTimeFormat("en-GB", {
-  timeZone,
-  timeZoneName: "longOffset",
-});
-
-function belgradeMidnight(date) {
-  // Belgrade's seasonal clock changes occur after midnight local time.
-  const offset = timeZoneOffset
-    .formatToParts(new Date(`${date}T00:00:00Z`))
-    .find(({ type }) => type === "timeZoneName")
-    .value.slice(3);
-  return new Date(`${date}T00:00:00${offset || "Z"}`).toISOString();
-}
 
 export async function receptionToday(request, db, user, now = new Date()) {
   requireRole(user, "owner", "reception");
@@ -39,7 +26,7 @@ export async function receptionToday(request, db, user, now = new Date()) {
         JOIN voucher_register v ON v.sale_id=s.id
         WHERE s.created_at>=? AND s.created_at<?
       ), 0) + COALESCE((
-        SELECT SUM(amount_cents) FROM massage_package_sales WHERE sold_on=?
+        SELECT SUM(net_cents) FROM massage_package_sale_totals WHERE sold_on=?
       ), 0) AS salesCents,
       COALESCE((
         SELECT SUM(MAX(a.net_cents-COALESCE((
@@ -55,9 +42,13 @@ export async function receptionToday(request, db, user, now = new Date()) {
         SELECT SUM(c.amount_cents) FROM voucher_changes c
         JOIN gift_vouchers v ON v.id=c.voucher_id JOIN sales s ON s.id=v.sale_id
         WHERE c.kind='refund' AND c.created_at>=? AND c.created_at<? AND s.created_at<?
+      ), 0) + COALESCE((
+        SELECT SUM(c.amount_cents) FROM massage_package_changes c
+        JOIN massage_package_sales s ON s.package_id=c.package_id
+        WHERE c.kind='refund' AND c.created_at>=? AND c.created_at<? AND s.sold_on<?
       ), 0) AS refundsCents`,
     )
-    .bind(start, end, date, date, start, end, start)
+    .bind(start, end, date, date, start, end, start, start, end, date)
     .first();
   if (![salesCents, treatmentCents, refundsCents].every(Number.isSafeInteger))
     fail(422, "Today's amounts exceed the report limit.");

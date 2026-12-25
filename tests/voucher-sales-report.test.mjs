@@ -449,6 +449,44 @@ test("Voucher sales import and reporting Worker + D1", async (t) => {
       assert.ok(replacement.replacementId);
       privateFields.push("Fictional corrected private recipient");
 
+      const packages = [];
+      for (const amountCents of [4000000, 3000000]) {
+        const { package: sold } = await post(
+          "/packages",
+          {
+            requestId: randomUUID(),
+            buyerClientId: buyer.id,
+            serviceIds: [service.id],
+            shared: [],
+            amountCents,
+            paymentMethod: "cash",
+          },
+          201,
+        );
+        privateFields.push(sold.code);
+        packages.push(sold);
+      }
+      await post(
+        `/packages/${packages[1].id}/changes`,
+        {
+          requestId: randomUUID(),
+          kind: "refund",
+          reason: "Fictional adjustment",
+          expectedRemaining: 10,
+          amountCents: 1000000,
+          paymentMethod: "cash",
+          confirmed: true,
+        },
+        201,
+      );
+      const packageSales = {
+        count: 2,
+        originalCents: 7000000,
+        refundCents: 1000000,
+        voidCents: 0,
+        netCents: 6000000,
+      };
+
       const native = amounts(2, 155000, 15000, 16000, 124000, 3);
       const history = amounts(2, 210000, 20000, 40000, 150000, 3);
       const all = await report({ appointments: true });
@@ -469,6 +507,12 @@ test("Voucher sales import and reporting Worker + D1", async (t) => {
         currentDay.voucher,
         amounts(3, 205000, 15000, 16000, 174000, 4),
       );
+      assert.deepEqual(all.packages, packageSales);
+      assert.deepEqual(currentDay.package, packageSales);
+      assert.equal(dateRow(all, historyDay).package.count, 0);
+      const importedOnly = await report({ source: "history" });
+      assert.equal(Object.hasOwn(importedOnly, "packages"), false);
+      assert.equal(Object.hasOwn(importedOnly.days[0], "package"), false);
       assert.equal(currentDay.appointmentsCents, 90000);
       assert.equal(currentDay.appointmentCount, 1);
       const voucherOnly = dateRow(await report(), today);
@@ -500,6 +544,11 @@ test("Voucher sales import and reporting Worker + D1", async (t) => {
         "Voided (RSD)",
         "Net sales (RSD)",
         "Rows with unknown net",
+        "Packages sold",
+        "Original package sales (RSD)",
+        "Refunded packages (RSD)",
+        "Voided packages (RSD)",
+        "Net package sales (RSD)",
       ]);
       assert.deepEqual(
         csvRows.map(([date, source, ...values]) => [
@@ -508,9 +557,14 @@ test("Voucher sales import and reporting Worker + D1", async (t) => {
           ...values.map(Number),
         ]),
         [
-          [historyDay, "Fresha", 1, 1600, 200, 400, 1000, 0],
-          [today, "Rei", 2, 1550, 150, 160, 1240, 0],
-          [today, "Fresha", 1, 500, 0, 0, 500, 0],
+          [historyDay, "Fresha", 1, 1600, 200, 400, 1000, 0, 0, 0, 0, 0, 0],
+          [
+            today,
+            "Rei",
+            ...[2, 1550, 150, 160, 1240, 0],
+            ...[2, 70000, 10000, 0, 60000],
+          ],
+          [today, "Fresha", 1, 500, 0, 0, 500, 0, 0, 0, 0, 0, 0],
         ],
       );
       const unknownCSV = await request(
@@ -521,7 +575,7 @@ test("Voucher sales import and reporting Worker + D1", async (t) => {
           csv: true,
         }),
       );
-      assert.match(await unknownCSV.text(), /,600\.00,0\.00,0\.00,,1\r?\n/);
+      assert.match(await unknownCSV.text(), /,600\.00,0\.00,0\.00,,1,0,/);
       for (const secret of privateFields) {
         assert.ok(!JSON.stringify(all).includes(secret));
         assert.ok(!csvText.includes(secret));

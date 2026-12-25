@@ -71,7 +71,7 @@ export async function renderReports(ctx, dashboard = false, snapshot = null) {
   let report = null,
     sequence = 0,
     loadedQuery = "";
-  root.innerHTML = `${importsNavigation ? '<div class="toolbar"><button class="btn" type="button" id="report-imports">Imports</button></div>' : ""}<form id="report-filter"><div class="report-controls">${choose("preset", "Period", { last7: "Last 7 days", last30: "Last 30 days", last_month: "Last month", ...(!dashboard ? { custom: "Custom dates" } : {}) }, form.preset)}${choose("source", "Data source", { all: "All data", native: "Rei bookings", history: "Imported history" }, form.source || "all")}${!dashboard ? `<label data-custom-date><span>From</span><input type="date" name="from" value="${esc(form.from || "")}"></label><label data-custom-date><span>To</span><input type="date" name="to" value="${esc(form.to || "")}"></label>${choose("therapist", "Therapist", Object.fromEntries([["", "All therapists"], ...catalogue.therapists.map((t) => [t.id, t.name])]), form.therapist)}${choose("service", "Treatment", Object.fromEntries([["", "All treatments"], ...catalogue.services.map((s) => [s.id, `${s.name} · ${s.duration} min`])]), form.service)}${choose("status", "Status", { all: "All statuses", booked: "Booked", confirmed: "Confirmed", done: "Completed", cancelled: "Cancelled", no_show: "No-show" }, form.status)}${choose("requested", "Client request", { all: "All appointments", yes: "Requested", no: "Not requested" }, form.requested)}${choose("group", "Group by", groups, form.group)}${choose("dayBasis", "Average hours per day", { active: "Days with included treatments", calendar: "All calendar days in period" }, form.dayBasis)}` : ""}<button class="btn primary" type="submit">${dashboard ? "Refresh" : "Run report"}</button></div></form><p class="hint report-period" id="report-period"></p><div id="report-history-dates" class="toolbar" hidden></div><p class="error" id="report-error" role="alert" hidden></p><div id="report-metrics" class="report-metrics"></div>${dashboard && voucherNavigation ? '<div id="report-recent-sales"></div>' : ""}${dashboard ? '<div class="toolbar"><button class="btn" id="open-reports">Open detailed reports</button></div>' : `<div class="toolbar report-view">${choose("view", "View", { summary: "Summary", details: "Appointment list" }, form.view)}<label class="check"><input id="report-bonuses" type="checkbox" ${form.bonuses ? "checked" : ""}>Include bonus columns</label><button class="btn" id="report-export" disabled>Export CSV</button>${voucherNavigation ? '<button class="btn" type="button" id="report-vouchers">Gift voucher sales report</button>' : ""}</div><div id="report-table"></div><p class="hint report-note" id="report-note"></p>`}`;
+  root.innerHTML = `${importsNavigation ? '<div class="toolbar"><button class="btn" type="button" id="report-imports">Imports</button></div>' : ""}<form id="report-filter"><div class="report-controls">${choose("preset", "Period", { last7: "Last 7 days", last30: "Last 30 days", last_month: "Last month", ...(!dashboard ? { custom: "Custom dates" } : {}) }, form.preset)}${choose("source", "Data source", { all: "All data", native: "Rei bookings", history: "Imported history" }, form.source || "all")}${!dashboard ? `<label data-custom-date><span>From</span><input type="date" name="from" value="${esc(form.from || "")}"></label><label data-custom-date><span>To</span><input type="date" name="to" value="${esc(form.to || "")}"></label>${choose("therapist", "Therapist", Object.fromEntries([["", "All therapists"], ...catalogue.therapists.map((t) => [t.id, t.name])]), form.therapist)}${choose("service", "Treatment", Object.fromEntries([["", "All treatments"], ...catalogue.services.map((s) => [s.id, `${s.name} · ${s.duration} min`])]), form.service)}${choose("status", "Status", { all: "All statuses", booked: "Booked", confirmed: "Confirmed", done: "Completed", cancelled: "Cancelled", no_show: "No-show" }, form.status)}${choose("requested", "Client request", { all: "All appointments", yes: "Requested", no: "Not requested" }, form.requested)}${choose("group", "Group by", groups, form.group)}${choose("dayBasis", "Average hours per day", { active: "Days with included treatments", calendar: "All calendar days in period" }, form.dayBasis)}` : ""}<button class="btn primary" type="submit">${dashboard ? "Refresh" : "Run report"}</button></div></form><p class="hint report-period" id="report-period"></p><div id="report-history-dates" class="toolbar" hidden></div><p class="error" id="report-error" role="alert" hidden></p><div id="report-metrics" class="report-metrics"></div>${dashboard && voucherNavigation ? '<div id="report-recent-sales"></div>' : ""}${dashboard ? '<div class="toolbar"><button class="btn" id="open-reports">Open detailed reports</button></div>' : `<div class="toolbar report-view">${choose("view", "View", { summary: "Summary", details: "Appointment list" }, form.view)}<label class="check"><input id="report-bonuses" type="checkbox" ${form.bonuses ? "checked" : ""}>Include bonus columns</label><button class="btn" id="report-export" disabled>Export CSV</button>${voucherNavigation ? '<button class="btn" type="button" id="report-vouchers">Voucher and package sales</button>' : ""}</div><div id="report-table"></div><p class="hint report-note" id="report-note"></p>`}`;
   const $ = (id) => root.querySelector("#" + id);
   const filter = $("report-filter");
   if (importsNavigation)
@@ -94,7 +94,7 @@ export async function renderReports(ctx, dashboard = false, snapshot = null) {
     const options = voucherOptions(values);
     const openReport = () => openVoucherReport(options);
     vouchers.innerHTML =
-      '<section class="recent-sales"><h2>Recent sales</h2><p class="hint" role="status">Loading voucher sales…</p></section>';
+      '<section class="recent-sales"><h2>Recent sales</h2><p class="hint" role="status">Loading sales…</p></section>';
     try {
       const query = new URLSearchParams({ ...options, appointments: "1" });
       const data = await api("/reports/vouchers?" + query);
@@ -108,7 +108,7 @@ export async function renderReports(ctx, dashboard = false, snapshot = null) {
     } catch {
       if (!isCurrent() || seq !== sequence) return;
       vouchers.innerHTML =
-        '<section class="recent-sales"><h2>Recent sales</h2><p class="hint" role="alert">Voucher sales could not be loaded.</p><div class="toolbar"><button class="btn" type="button" id="report-sales-retry">Try again</button><button class="btn" type="button" id="report-sales-open">Gift voucher sales report</button></div></section>';
+        '<section class="recent-sales"><h2>Recent sales</h2><p class="hint" role="alert">Sales could not be loaded.</p><div class="toolbar"><button class="btn" type="button" id="report-sales-retry">Try again</button><button class="btn" type="button" id="report-sales-open">Voucher and package sales</button></div></section>';
       $("report-sales-retry").onclick = () => loadRecentSales(values, seq);
       $("report-sales-open").onclick = openReport;
     }
@@ -139,7 +139,7 @@ export async function renderReports(ctx, dashboard = false, snapshot = null) {
       ...range,
     });
   }
-  function metric(label, value, change, format, cost = false) {
+  function metric(label, value, change, format, { cost, parts = [] } = {}) {
     let note = "";
     if (change) {
       const sign =
@@ -150,7 +150,19 @@ export async function renderReports(ctx, dashboard = false, snapshot = null) {
           : `${Math.abs(change.percent).toFixed(1)}%`;
       note = `<p class="report-change ${cost ? "neutral" : change.difference < 0 ? "down" : change.difference > 0 ? "up" : "neutral"}">${sign}${esc(format(Math.abs(change.difference)))} · ${esc(percent)}</p><small>Previous: ${esc(format(change.previous))}</small>`;
     }
-    return `<article class="report-metric"><span>${label}</span><strong>${esc(value)}</strong>${note}</article>`;
+    const split = parts.length
+      ? `<dl class="report-metric-parts">${parts.map(([name, amount]) => `<div><dt>${esc(name)}</dt><dd>${esc(money(amount))}</dd></div>`).join("")}</dl>`
+      : "";
+    return `<article class="report-metric"><span>${label}</span><strong>${esc(value)}</strong>${split}${note}</article>`;
+  }
+  function paidWith(r) {
+    if (r.rowSource === "history") return "Unknown";
+    if (r.packageCents) return "Package";
+    if (r.status !== "done") return "—";
+    if (!r.voucherCents) return "Paid directly";
+    return r.directCents
+      ? `Voucher ${money(r.voucherCents)}, directly ${money(r.directCents)}`
+      : "Voucher";
   }
   const optionalMoney = (n) => (n == null ? "Unavailable" : money(n));
   const yesNo = (v) => (v == null ? "Unknown" : v ? "Yes" : "No");
@@ -237,16 +249,42 @@ export async function renderReports(ctx, dashboard = false, snapshot = null) {
     if (t.nativeOverlapRows)
       $("report-period").textContent +=
         ` ${t.nativeOverlapRows} imported records overlap a Rei booking and are excluded from totals. Review the appointment list.`;
+    // Reports saved before packages were added have no payment split.
+    const split = t.directCents != null && report.options.source !== "history";
+    const { sales } = report;
+    const sold = (label, { count }) => `${label} · ${count} sold`;
     $("report-metrics").innerHTML =
+      (sales
+        ? metric(
+            imported ? "Rei money received" : "Money received",
+            money(t.receivedCents),
+            c?.receivedCents,
+            money,
+            {
+              parts: [
+                ["Treatments paid directly", t.directCents],
+                [sold("Packages", sales.package), t.packageSalesCents],
+                [sold("Gift vouchers", sales.voucher), t.voucherSalesCents],
+              ],
+            },
+          )
+        : "") +
       (report.options.source === "history"
         ? ""
         : metric(
-            imported
-              ? "Rei treatment revenue"
-              : "Total earnings · treatment revenue",
+            imported ? "Rei treatment revenue" : "Treatment revenue",
             money(t.revenueCents),
             c?.revenueCents,
             money,
+            {
+              parts: split
+                ? [
+                    ["Paid directly", t.directCents],
+                    ["Prepaid with packages", t.packageCents],
+                    ["Prepaid with vouchers", t.voucherCents],
+                  ]
+                : [],
+            },
           )) +
       metric(
         combined ? "Included treatments" : "Completed massages",
@@ -266,7 +304,7 @@ export async function renderReports(ctx, dashboard = false, snapshot = null) {
             money(t.totalBonusCents),
             c?.totalBonusCents,
             money,
-            true,
+            { cost: true },
           )
         : "") +
       (imported
@@ -285,6 +323,10 @@ export async function renderReports(ctx, dashboard = false, snapshot = null) {
     $("report-note").textContent = imported
       ? "Rei hours, revenue and bonuses count completed bookings. Imported treatments and hours include every supplied status except No Show, Canceled and Cancelled; the original status and completion evidence stay unchanged. Imported visits count each source appointment once within a group, so visit counts across groups may not add up. Source net sales are separate from Rei revenue and never converted between currencies. Missing or ambiguous source amounts, full prices, requests and bonuses stay unavailable. Current bonus rates are never applied to imported history."
       : "Hours, treatment revenue and bonuses count completed Rei bookings. Revenue is the treatment value after discount, before bonuses and other costs. Requested bonus hours count fulfilled requests; a replacement therapist earns the regular rate. Percentage bonuses use the full price. Bonus cents are reconciled per therapist and category within this filtered period.";
+    if (split)
+      $("report-note").textContent += sales
+        ? " Money received adds treatments paid directly to packages and gift vouchers sold in this period, after refunds and voids. A treatment paid with a package or voucher is not counted as received again."
+        : " Money received covers the whole salon, so it is hidden while a therapist, treatment, status or request filter is used.";
     const bonus = viewState.bonuses,
       details = viewState.view === "details";
     let heads,
@@ -302,6 +344,9 @@ export async function renderReports(ctx, dashboard = false, snapshot = null) {
       hours(r.regularMinutes),
       hours(r.requestedMinutes),
       money(r.revenueCents),
+      ...(split
+        ? [r.directCents, r.packageCents, r.voucherCents].map(money)
+        : []),
       money(r.averageRevenueCents),
       r.dayCount,
       hours(r.averageMinutesPerDay),
@@ -332,6 +377,7 @@ export async function renderReports(ctx, dashboard = false, snapshot = null) {
         "Minutes",
         "Full price",
         "After discount",
+        ...(split ? ["Paid with"] : []),
         "Booked on",
         "Status",
         "Cancelled on",
@@ -359,6 +405,7 @@ export async function renderReports(ctx, dashboard = false, snapshot = null) {
           r.duration,
           optionalMoney(r.grossCents),
           optionalMoney(r.netCents),
+          ...(split ? [paidWith(r)] : []),
           r.rowSource === "history"
             ? r.sourceCreatedAt?.raw || "Unknown"
             : r.createdAt
@@ -428,6 +475,9 @@ export async function renderReports(ctx, dashboard = false, snapshot = null) {
         combined ? "Rei regular hours" : "Regular hours",
         combined ? "Rei requested hours" : "Requested hours",
         combined ? "Rei treatment revenue" : "Treatment revenue",
+        ...(split
+          ? ["Paid directly", "Prepaid with packages", "Prepaid with vouchers"]
+          : []),
         combined
           ? "Avg. Rei revenue / completed booking"
           : "Avg. revenue / massage",

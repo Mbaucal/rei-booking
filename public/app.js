@@ -718,7 +718,7 @@ async function setPage(page, initialFilters = null, navigation = {}) {
     dashboard: "Dashboard",
     reports: "Reports",
     "report-imports": "Imports",
-    "voucher-reports": "Gift voucher sales",
+    "voucher-reports": "Voucher and package sales",
     "voucher-import": "Import gift voucher sales",
     monthly: "Reports",
     "report-access": "Google Sheets / API",

@@ -1444,6 +1444,28 @@ tr:last-child td {
   overflow-wrap: anywhere;
   font-variant-numeric: tabular-nums;
 }
+.report-metric-parts {
+  margin: 0 0 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  display: grid;
+  gap: 5px;
+  font-size: 12.5px;
+}
+.report-metric-parts > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 10px;
+}
+.report-metric-parts dt {
+  color: var(--muted);
+}
+.report-metric-parts dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
 .report-change {
   font-size: 13px;
   margin-bottom: 6px;

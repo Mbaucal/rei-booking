@@ -9,7 +9,9 @@ import {
   reportCSV,
   comparison,
   bonusInput,
+  belgradeMidnight,
   belgradeToday,
+  withSales,
 } from "../src/reports.mjs";
 import { REPORT_SCHEMA } from "../src/report-schema.mjs";
 const options = (extra = {}) =>
@@ -113,6 +115,93 @@ test("completed hours and earnings exclude cancelled, uncompleted and no-show pr
   assert.equal(r.totals.averageMinutesPerDay, 135);
   assert.equal(r.totals.dayCount, 1); // Salon distinct days, not sum of therapists' days.
   assert.equal(r.details.find((r) => r.id === "c").bonusCents, 0);
+});
+test("money received counts a prepaid treatment with its sale, not again with the treatment", () => {
+  const report = buildReport(
+    [
+      row("direct"),
+      row("package", { package_used: 1, voucher_cents: 0 }),
+      row("voucher", { package_used: 0, voucher_cents: 170000 }),
+      row("later", { package_used: 1, status: "booked" }),
+      row("missed", { package_used: 1, status: "no_show" }),
+    ],
+    options(),
+  );
+  assert.deepEqual(
+    ["direct", "package", "voucher"].map((id) => {
+      const { directCents, packageCents, voucherCents } = report.details.find(
+        (detail) => detail.id === id,
+      );
+      return [directCents, packageCents, voucherCents];
+    }),
+    [
+      [470000, 0, 0],
+      [0, 470000, 0],
+      [300000, 0, 170000],
+    ],
+  );
+  for (const total of [report.totals, report.groups[0]]) {
+    assert.equal(total.revenueCents, 1410000);
+    assert.equal(total.directCents, 770000);
+    assert.equal(total.packageCents, 470000);
+    assert.equal(total.voucherCents, 170000);
+  }
+  assert.equal(withSales(report.totals, null), report.totals);
+  const sales = (netCents) => ({ netCents });
+  const totals = withSales(report.totals, {
+    package: sales(4000000),
+    voucher: sales(500000),
+  });
+  assert.equal(totals.receivedCents, 5270000);
+  assert.equal(totals.revenueCents, 1410000);
+  const compared = comparison(
+    totals,
+    withSales(report.totals, { package: sales(0), voucher: sales(0) }),
+  );
+  assert.equal(compared.receivedCents.difference, 4500000);
+  assert.equal(compared.packageSalesCents.difference, 4000000);
+  assert.equal(
+    Object.hasOwn(comparison(report.totals, report.totals), "receivedCents"),
+    false,
+  );
+
+  const cells = (csv) =>
+    csv.split("\r\n").map((line) => line.slice(1, -1).split('","'));
+  const [header, group, total] = cells(
+    reportCSV({ ...report, totals }, "summary", false),
+  );
+  const money = (line) =>
+    line.slice(header.indexOf("Treatments paid directly RSD"));
+  assert.equal(header.at(-1), "Money received RSD");
+  assert.deepEqual(money(group), ["7700.00", "4700.00", "1700.00", "", "", ""]);
+  assert.deepEqual(money(total), [
+    "7700.00",
+    "4700.00",
+    "1700.00",
+    "40000.00",
+    "5000.00",
+    "52700.00",
+  ]);
+  const details = cells(reportCSV(report, "details", false));
+  assert.deepEqual(details[0].slice(-3), [
+    "Paid directly RSD",
+    "Paid from package RSD",
+    "Paid from voucher RSD",
+  ]);
+  const paidWith = Object.fromEntries(
+    details
+      .slice(1)
+      .map((line) => [line[0].replace(/^\W*/, ""), line.slice(-3)]),
+  );
+  assert.deepEqual(paidWith.voucher, ["3000.00", "0.00", "1700.00"]);
+  assert.deepEqual(paidWith.missed, ["", "", ""]);
+});
+test("Belgrade midnight follows summer and winter time", () => {
+  assert.equal(belgradeMidnight("2026-01-15"), "2026-01-14T23:00:00.000Z");
+  assert.equal(belgradeMidnight("2026-07-15"), "2026-07-14T22:00:00.000Z");
+  assert.equal(belgradeMidnight("2026-03-29"), "2026-03-28T23:00:00.000Z");
+  assert.equal(belgradeMidnight("2026-03-30"), "2026-03-29T22:00:00.000Z");
+  assert.equal(belgradeMidnight("2026-10-26"), "2026-10-25T23:00:00.000Z");
 });
 test("fulfilled requests use 500/h; a replacement uses regular; percentages use full price", () => {
   const r = buildReport(

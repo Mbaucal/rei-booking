@@ -458,7 +458,28 @@ test("Voucher Worker + D1: balances, linked treatments, concurrent use and corre
         ).n,
         2,
       );
-      assert.deepEqual((await request(reportPath)).data, before);
+      // A voucher changes how the treatment was paid, never its value or count.
+      const after = (await request(reportPath)).data;
+      const withoutPayment = (report) =>
+        JSON.parse(
+          JSON.stringify(report, (key, value) =>
+            ["directCents", "voucherCents", "receivedCents"].includes(key)
+              ? undefined
+              : value,
+          ),
+        );
+      assert.deepEqual(withoutPayment(after), withoutPayment(before));
+      assert.deepEqual(
+        [before, after].map(({ totals }) => [
+          totals.directCents,
+          totals.voucherCents,
+          totals.receivedCents,
+        ]),
+        [
+          [470000, 0, 470000],
+          [0, 470000, 0],
+        ],
+      );
       assert.equal(
         (await request("/sales/orders/" + v.saleId)).data.sale.totalCents,
         470000,

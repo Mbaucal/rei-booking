@@ -287,16 +287,53 @@ export async function renderVoucherSales({
         .join("") ||
         '<tr><td colspan="6">No voucher sales match this period.</td></tr>',
     );
+    // Packages are sold in Rei only; imported history has no package sales.
+    const { packages } = report;
+    const packageCells = (row) =>
+      `<td>${count(row.count)}</td><td>${amount(row.originalCents)}</td><td>${amount(row.refundCents)}</td><td>${amount(row.voidCents)}</td><td>${amount(row.netCents)}</td>`;
+    const packageSection = packages
+      ? `<section aria-labelledby="package-report-title"><h3 id="package-report-title">Package sales</h3>
+      <div class="report-metrics" id="package-report-metrics">${[
+        ["Net package sales", amount(packages.netCents)],
+        ["Packages sold", count(packages.count)],
+        ["Package amount paid", amount(packages.originalCents)],
+        ["Package refunds", amount(packages.refundCents)],
+        ["Package voids", amount(packages.voidCents)],
+      ]
+        .map(
+          ([label, value]) =>
+            `<article class="report-metric"><span>${label}</span><strong>${value}</strong></article>`,
+        )
+        .join("")}</div>${table(
+        "Daily package sales",
+        [
+          "Date",
+          "Packages sold",
+          "Amount paid",
+          "Refunds",
+          "Voids",
+          "Net package sales",
+        ],
+        days
+          .filter((day) => day.package.originalCents)
+          .map(
+            (day) =>
+              `<tr><th scope="row"><time datetime="${safe(day.date)}">${dateText(day.date)}</time></th>${packageCells(day.package)}</tr>`,
+          )
+          .join("") ||
+          '<tr><td colspan="6">No packages sold in this period.</td></tr>',
+      )}</section>`
+      : "";
     const unknown = totals.unknownNetRows
       ? `<p class="hint">${count(totals.unknownNetRows)} ${totals.unknownNetRows === 1 ? "sale has" : "sales have"} unknown refunds or voids. Recorded amounts paid are included. Net sales include only rows with both adjustments known.</p>`
       : "";
     $("voucher-report-results").innerHTML =
-      `${unknown}<section aria-label="Voucher sales by source">${sourceTable}</section><section aria-labelledby="voucher-report-days-title"><h3 id="voucher-report-days-title">Daily sales</h3>${dailyTable}</section>`;
+      `${unknown}<section aria-label="Voucher sales by source">${sourceTable}</section><section aria-labelledby="voucher-report-days-title"><h3 id="voucher-report-days-title">Daily voucher sales</h3>${dailyTable}</section>${packageSection}`;
   }
   async function loadReport() {
     if (!isCurrent() || !filter.reportValidity()) return;
     const sequence = ++reportSequence;
-    resetReport("Loading voucher sales…");
+    resetReport("Loading sales…");
     const values = new FormData(filter);
     const query = new URLSearchParams(values).toString();
     try {

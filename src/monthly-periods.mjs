@@ -75,6 +75,10 @@ export const csv = (rows) =>
   "\uFEFF" + rows.map((row) => row.map(cell).join(",")).join("\r\n");
 export function comparisonCSV(report, bonuses = true) {
   const labels = {
+    receivedCents: "Money received RSD",
+    directCents: "Treatments paid directly RSD",
+    packageSalesCents: "Package sales RSD",
+    voucherSalesCents: "Voucher sales RSD",
     revenueCents: "Treatment revenue RSD",
     completed: "Completed massages",
     totalMinutes: "Included massage hours",

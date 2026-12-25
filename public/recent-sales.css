@@ -1,6 +1,8 @@
 .recent-sales {
-  --sales-voucher: #21705b;
-  --sales-treatment: #a05c2f;
+  /* Checked together for colour-blind readers on this card's background. */
+  --sales-voucher: #117a5b;
+  --sales-package: #7b4bb0;
+  --sales-treatment: #c9781c;
   --sales-height: clamp(190px, 21vw, 252px);
   --sales-inset: 10px;
   --sales-day-width: 27px;
@@ -37,8 +39,13 @@
 .recent-sales-header .hint {
   margin: 0;
 }
-.recent-sales-summary {
+.recent-sales-summaries {
   margin-top: 20px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr));
+  gap: 12px;
+}
+.recent-sales-summary {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
   align-items: center;
@@ -124,6 +131,10 @@
 .recent-sales-voucher-key,
 .recent-sales-voucher-detail {
   --series-color: var(--sales-voucher);
+}
+.recent-sales-package-key,
+.recent-sales-package-detail {
+  --series-color: var(--sales-package);
 }
 .recent-sales-treatment-key,
 .recent-sales-treatment-detail {
