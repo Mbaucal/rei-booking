@@ -68,6 +68,12 @@ import {
   projectTherapist,
 } from "./domain.mjs";
 import { ensureReportSchema } from "./report-schema.mjs";
+import {
+  appointmentBonusRule,
+  bonusRuleRoutes,
+  profileBonusStatement,
+  therapistBonuses,
+} from "./bonus-rules.mjs";
 import { ensureCalendarBlockSchema } from "./calendar-block-schema.mjs";
 import { calendarBlockRoutes, listCalendarBlocks } from "./calendar-blocks.mjs";
 import { ensureCalendarCorrectionSchema } from "./calendar-corrections-schema.mjs";
@@ -290,12 +296,16 @@ async function saveEntity(db, user, entity, body, id) {
     entity === "therapists" && body.bonus !== undefined
       ? bonusInput(body.bonus)
       : null;
-  if (bonus && before)
-    before.bonus = await one(
-      db,
-      "SELECT mode,regular_rate,requested_rate FROM therapist_bonus_rules WHERE therapist_id=?",
-      id,
-    );
+  const bonusQuery =
+    bonus &&
+    (await profileBonusStatement(db, {
+      therapistId: recordId,
+      created: !id,
+      rule: bonus,
+      time,
+    }));
+  if (bonusQuery && before)
+    before.bonus = (await therapistBonuses(db, id))(id).bonus;
   const query = id
     ? stmt(
         db,
@@ -332,7 +342,7 @@ async function saveEntity(db, user, entity, body, id) {
       before,
       {
         ...values,
-        ...(bonus ? { bonus } : {}),
+        ...(bonusQuery ? { bonus } : {}),
         ...(entity === "clients" && body.instagram !== undefined
           ? { instagram }
           : {}),
@@ -351,21 +361,7 @@ async function saveEntity(db, user, entity, body, id) {
               true,
             )
           : []),
-        ...(bonus
-          ? [
-              stmt(
-                db,
-                `INSERT INTO therapist_bonus_rules(therapist_id,mode,regular_rate,requested_rate,updated_at)
-SELECT ?,?,?,?,? WHERE changes()=1
-ON CONFLICT(therapist_id) DO UPDATE SET mode=excluded.mode,regular_rate=excluded.regular_rate,requested_rate=excluded.requested_rate,updated_at=excluded.updated_at`,
-                recordId,
-                bonus.mode,
-                bonus.regular_rate,
-                bonus.requested_rate,
-                time,
-              ),
-            ]
-          : []),
+        ...(bonusQuery ? [bonusQuery] : []),
         ...(photo
           ? [photoStatement(db, user, entity, recordId, photo, true)]
           : []),
@@ -507,23 +503,10 @@ async function saveAppointment(db, user, body, id) {
     actorId: user.id,
     time,
   });
-  const keepRule =
-    old && (old.therapist_id === values.therapist_id || old.status === "done");
-  const rule = keepRule
-    ? (await one(
-        db,
-        "SELECT mode,regular_rate,requested_rate FROM appointment_bonus_rules WHERE appointment_id=?",
-        id,
-      )) || {
-        mode: "hourly",
-        regular_rate: old.bonus_regular_cents_hour,
-        requested_rate: old.bonus_requested_cents_hour,
-      }
-    : (await one(
-        db,
-        "SELECT mode,regular_rate,requested_rate FROM therapist_bonus_rules WHERE therapist_id=?",
-        values.therapist_id,
-      )) || { mode: "hourly", regular_rate: 10000, requested_rate: 50000 };
+  const rule = await appointmentBonusRule(db, old, {
+    therapistId: values.therapist_id,
+    date,
+  });
   const appointmentQuery = id
     ? stmt(
         db,
@@ -722,6 +705,8 @@ async function routes(request, env) {
     await ensureMassagePackageSchema(db);
     return salesRoutes(request, env, user);
   }
+  const bonusResponse = await bonusRuleRoutes(request, db, user);
+  if (bonusResponse) return bonusResponse;
   const packageResponse = await massagePackageRoutes(request, db, user);
   if (packageResponse) return packageResponse;
   if (path.startsWith("/api/reports/voucher-import/"))
@@ -736,20 +721,21 @@ async function routes(request, env) {
   if (path === "/api/catalogue" && method === "GET") {
     if (user.role === "owner")
       await ensureImportedTreatmentColours(db, user.id);
-    const [therapists, rooms, services] = await Promise.all([
-      all(
-        db,
-        "SELECT t.*,b.mode AS bonus_mode,b.regular_rate,b.requested_rate FROM therapists t LEFT JOIN therapist_bonus_rules b ON b.therapist_id=t.id ORDER BY t.name",
-      ),
+    const [therapists, rooms, services, bonuses] = await Promise.all([
+      all(db, "SELECT * FROM therapists ORDER BY name"),
       all(db, "SELECT * FROM rooms ORDER BY id"),
       all(db, "SELECT * FROM services ORDER BY name,duration"),
+      user.role === "owner" ? therapistBonuses(db) : null,
     ]);
     return json({
       treatmentColours: TREATMENT_COLOURS,
       therapists: await addPhotoMetadata(
         db,
         "therapists",
-        therapists.map((t) => projectTherapist(t, user.role)),
+        therapists.map((t) => ({
+          ...projectTherapist(t, user.role),
+          ...bonuses?.(t.id),
+        })),
       ),
       rooms,
       services: services.map((s) => ({

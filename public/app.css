@@ -4430,10 +4430,65 @@ body:has(.is-rescheduling) .calendar-today-floating {
     visibility: hidden;
   }
 }
-.account-access {
+.account-access,
+.team-bonus {
   margin-top: 24px;
   padding-top: 20px;
   border-top: 1px solid var(--line);
+}
+.team-bonus header,
+.team-bonus li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.team-bonus .form-section {
+  margin: 0;
+}
+.team-bonus .hint {
+  margin: 10px 0 0;
+}
+.team-bonus .hint:empty {
+  display: none;
+}
+.team-bonus ol {
+  display: grid;
+  gap: 8px;
+  margin: 14px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.team-bonus li {
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font-size: 13px;
+}
+.team-bonus li.is-current {
+  background: var(--soft);
+}
+.team-bonus li strong {
+  margin-right: 8px;
+}
+.team-bonus li p {
+  margin: 4px 0 0;
+  color: var(--muted);
+}
+.team-bonus form {
+  display: grid;
+  gap: 14px;
+}
+.team-bonus form .hint {
+  margin: 0;
+}
+.team-bonus-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.team-bonus-actions [data-bonus-remove] {
+  margin-left: auto;
 }
 
 .report-access-intro {

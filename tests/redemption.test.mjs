@@ -88,6 +88,7 @@ test("Voucher Worker + D1: balances, linked treatments, concurrent use and corre
         "domain.mjs",
         "reports.mjs",
         "report-schema.mjs",
+        "bonus-rules.mjs",
         "sales.mjs",
         "sales-schema.mjs",
         "redemption-schema.mjs",

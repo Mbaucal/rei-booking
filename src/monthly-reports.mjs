@@ -1,7 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { fail, HttpError, requireRole, readJSON, digest } from "./security.mjs";
 import { text, integer } from "./domain.mjs";
-import { ensureReportSchema } from "./report-schema.mjs";
+import {
+  BONUS_RULE_COLUMNS,
+  BONUS_RULE_JOIN,
+  ensureReportSchema,
+} from "./report-schema.mjs";
 import { ensureSalesSchema } from "./sales-schema.mjs";
 import { ensureMonthlySchema } from "./monthly-schema.mjs";
 import { loadHistoricalReportRows } from "./history-reports.mjs";
@@ -48,7 +52,7 @@ const STALE = "This schedule or report changed. Refresh it before continuing.";
 const SCHEDULE = `SELECT s.*,t.name,t.filters_json,t.minute,t.notifications,t.recipient FROM report_schedules s JOIN report_templates t ON t.schedule_id=s.id AND t.revision=s.revision`;
 const SNAP_META = `SELECT p.id,p.schedule_id,p.template_revision,p.period,p.version,p.supersedes_id,p.reason,p.generated_at,p.cutoff_at,p.cutoff_audit_id,p.definition_version,p.incomplete,t.name,j.status AS email_status,j.error_code AS email_error,j.id AS job_id FROM report_snapshots p JOIN report_schedules s ON s.id=p.schedule_id JOIN report_templates t ON t.schedule_id=p.schedule_id AND t.revision=p.template_revision LEFT JOIN report_email_jobs j ON j.snapshot_id=p.id AND j.kind='report'`;
 // Only report inputs. Never store client names, IDs, contacts, notes, portraits or session data.
-const INPUT_SELECT = `SELECT a.id,a.therapist_id,t.name AS therapist_name,a.service_id,a.service_name,a.date,a.start_minute,a.duration,a.gross_cents,a.net_cents,a.created_at,a.cancelled_at,a.status,a.requested_therapist_id,rt.name AS requested_name,a.bonus_regular_cents_hour,a.bonus_requested_cents_hour,a.version,a.updated_at,b.mode AS bonus_mode,b.regular_rate,b.requested_rate,${PAYMENT_COLUMNS} FROM appointments a JOIN therapists t ON t.id=a.therapist_id LEFT JOIN therapists rt ON rt.id=a.requested_therapist_id LEFT JOIN appointment_bonus_rules b ON b.appointment_id=a.id WHERE a.date BETWEEN ? AND ? AND (? != 'history') AND (?='' OR a.therapist_id=?) AND (?='' OR a.service_id=?) AND (?='all' OR a.status=?) AND (?='all' OR (a.requested_therapist_id IS NOT NULL)=?) ORDER BY a.date,a.start_minute,a.id LIMIT 5001`;
+const INPUT_SELECT = `SELECT a.id,a.therapist_id,t.name AS therapist_name,a.service_id,a.service_name,a.date,a.start_minute,a.duration,a.gross_cents,a.net_cents,a.created_at,a.cancelled_at,a.status,a.requested_therapist_id,rt.name AS requested_name,a.bonus_regular_cents_hour,a.bonus_requested_cents_hour,a.version,a.updated_at,${BONUS_RULE_COLUMNS},${PAYMENT_COLUMNS} FROM appointments a JOIN therapists t ON t.id=a.therapist_id LEFT JOIN therapists rt ON rt.id=a.requested_therapist_id ${BONUS_RULE_JOIN} WHERE a.date BETWEEN ? AND ? AND (? != 'history') AND (?='' OR a.therapist_id=?) AND (?='' OR a.service_id=?) AND (?='all' OR a.status=?) AND (?='all' OR (a.requested_therapist_id IS NOT NULL)=?) ORDER BY a.date,a.start_minute,a.id LIMIT 5001`;
 async function schema(db) {
   await ensureReportSchema(db);
   await ensureSalesSchema(db);

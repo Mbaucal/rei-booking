@@ -107,6 +107,7 @@ test("Sales Worker + D1: atomic checkout, immutable gifts and independently addr
         "domain.mjs",
         "reports.mjs",
         "report-schema.mjs",
+        "bonus-rules.mjs",
         "sales.mjs",
         "sales-schema.mjs",
         "redemption-schema.mjs",

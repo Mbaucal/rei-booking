@@ -1,5 +1,9 @@
 import { fail } from "./security.mjs";
-import { ensureReportSchema } from "./report-schema.mjs";
+import {
+  BONUS_RULE_COLUMNS,
+  BONUS_RULE_JOIN,
+  ensureReportSchema,
+} from "./report-schema.mjs";
 import { loadHistoricalReportRows } from "./history-reports.mjs";
 import { ensureMassagePackageSchema } from "./massage-package-schema.mjs";
 import { ensureVoucherChangeSchema } from "./voucher-change-schema.mjs";
@@ -77,9 +81,10 @@ export async function loadPerformanceReport(db, options) {
   const inputs = await db.batch([
     stmt(
       db,
-      `SELECT a.*,t.name AS therapist_name,rt.name AS requested_name,b.mode AS bonus_mode,b.regular_rate,b.requested_rate,
+      `SELECT a.*,t.name AS therapist_name,rt.name AS requested_name,${BONUS_RULE_COLUMNS},
  ${PAYMENT_COLUMNS}
-FROM appointments a JOIN therapists t ON t.id=a.therapist_id LEFT JOIN therapists rt ON rt.id=a.requested_therapist_id LEFT JOIN appointment_bonus_rules b ON b.appointment_id=a.id
+FROM appointments a JOIN therapists t ON t.id=a.therapist_id LEFT JOIN therapists rt ON rt.id=a.requested_therapist_id
+${BONUS_RULE_JOIN}
 WHERE a.date BETWEEN ? AND ? ORDER BY a.date,a.start_minute,a.id LIMIT 20001`,
       options.compare ? options.previousFrom : options.from,
       options.to,

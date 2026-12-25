@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
+import { defaultWeek } from "../src/domain.mjs";
 import {
   GROUPS,
   reportOptions,
@@ -13,7 +14,12 @@ import {
   belgradeToday,
   withSales,
 } from "../src/reports.mjs";
-import { REPORT_SCHEMA } from "../src/report-schema.mjs";
+import {
+  BONUS_PERIOD_SCHEMA,
+  BONUS_RULE_COLUMNS,
+  BONUS_RULE_JOIN,
+  REPORT_SCHEMA,
+} from "../src/report-schema.mjs";
 const options = (extra = {}) =>
   reportOptions(
     new URLSearchParams({
@@ -374,6 +380,80 @@ test("automatic additive schema matches migration and is safe to apply repeatedl
     db.exec(migration);
     db.exec(migration);
     assert.equal(db.prepare("SELECT count(*) AS n FROM rooms").get().n, 3);
+  } finally {
+    db.close();
+  }
+});
+
+test("dated bonus migration keeps earned bonuses and starts from the rate saved in Team", async () => {
+  const [core, migration] = await Promise.all(
+    ["0001_core", "0035_therapist_bonus_periods"].map((name) =>
+      readFile(new URL(`../migrations/${name}.sql`, import.meta.url), "utf8"),
+    ),
+  );
+  const normalized = (s) => s.replace(/\s/g, "").replaceAll(";", "");
+  assert.equal(
+    normalized(migration),
+    normalized(BONUS_PERIOD_SCHEMA.join(";")),
+  );
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec(core);
+    db.exec(REPORT_SCHEMA.join(";"));
+    const week = JSON.stringify(defaultWeek());
+    db.exec(`
+      INSERT INTO users(id,email,name,password_hash,role,created_at) VALUES('u','owner@example.test','Test Owner','-','owner','t');
+      INSERT INTO services(id,name,duration,price_cents,created_at,updated_at) VALUES('s','Test massage',60,470000,'t','t');
+      INSERT INTO therapists(id,name,weekly_json,created_at,updated_at)
+        SELECT value,value,'${week}','t','t' FROM json_each('["same","changed","none"]');
+      INSERT INTO therapist_bonus_rules VALUES('same','hourly',10000,50000,'t'),('changed','hourly',15000,50000,'t');
+    `);
+    const insertBooking = db.prepare(
+      `INSERT INTO appointments(id,therapist_id,service_id,service_name,date,start_minute,duration,room_id,bed,status,gross_cents,net_cents,bonus_regular_cents_hour,created_at,updated_at,updated_by,mutation_id)
+       VALUES(?,?,'s','Test massage',?,600,60,'r1',0,?,470000,470000,?,'t','t','u',?)`,
+    );
+    const saveRate = db.prepare(
+      "INSERT INTO appointment_bonus_rules VALUES(?,'hourly',?,50000,'t')",
+    );
+    const book = (id, therapist, date, rate, status = "done", saved = true) => {
+      insertBooking.run(id, therapist, date, status, rate, id);
+      if (saved) saveRate.run(id, rate);
+    };
+    book("a", "same", "2026-02-10", 10000);
+    book("b", "changed", "2026-02-11", 10000);
+    book("c", "changed", "2026-02-27", 10000, "done", false);
+    book("d", "changed", "2026-03-05", 15000);
+    book("e", "changed", "2026-03-06", 10000, "cancelled");
+    book("f", "changed", "2099-01-01", 10000);
+    for (let run = 0; run < 2; run++) db.exec(migration);
+    assert.deepEqual(
+      db
+        .prepare(
+          "SELECT therapist_id,valid_from,regular_rate FROM therapist_bonus_periods ORDER BY therapist_id",
+        )
+        .all()
+        .map((row) => Object.values(row)),
+      [
+        ["changed", "2026-02-28", 15000],
+        ["same", "2000-01-01", 10000],
+      ],
+    );
+    assert.deepEqual(
+      db
+        .prepare(
+          `SELECT a.id,${BONUS_RULE_COLUMNS} FROM appointments a ${BONUS_RULE_JOIN} ORDER BY a.id`,
+        )
+        .all()
+        .map((row) => [row.id, row.regular_rate]),
+      [
+        ["a", 10000],
+        ["b", 10000],
+        ["c", null],
+        ["d", 15000],
+        ["e", 15000],
+        ["f", 15000],
+      ],
+    );
   } finally {
     db.close();
   }

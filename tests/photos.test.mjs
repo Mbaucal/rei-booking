@@ -87,6 +87,7 @@ test("Private profile photos: processing, transactional storage and role boundar
       "domain.mjs",
       "reports.mjs",
       "report-schema.mjs",
+      "bonus-rules.mjs",
       "sales.mjs",
       "sales-schema.mjs",
       "redemption-schema.mjs",

@@ -1,4 +1,11 @@
 import { mountAccountAccess } from "./team-access.js";
+import {
+  bonusFieldsHTML,
+  bonusRateText,
+  mountBonusFields,
+  mountTeamBonus,
+  readBonusFields,
+} from "./team-bonus.js";
 import { mountClientMatches } from "./client-matches.js";
 import { mountBookingAvailability } from "./calendar-availability.js";
 import {
@@ -3166,7 +3173,7 @@ async function renderTeam() {
                 )
                 .filter(Boolean)
                 .join(", ") || "None set"
-            }<br>${t.timeOff.length} dated days off</p><button class="btn" data-team="${esc(t.id)}">Edit team member</button></article>`,
+            }<br>${t.timeOff.length} dated days off${t.bonus ? `<br>Bonus: <span data-team-bonus="${esc(t.id)}">${esc(bonusRateText(t.bonus, money))}</span>` : ""}</p><button class="btn" data-team="${esc(t.id)}">Edit team member</button></article>`,
         )
         .join("") ||
       '<div class="empty"><h2>Your team starts here</h2><p>Add therapist profiles before booking.</p></div>'
@@ -3177,14 +3184,6 @@ async function renderTeam() {
     .querySelectorAll("[data-team]")
     .forEach((b) => (b.onclick = () => teamDialog(therapist(b.dataset.team))));
 }
-function bonusFields(t) {
-  const b = t?.bonus || {
-    mode: "hourly",
-    regularRate: 10000,
-    requestedRate: 50000,
-  };
-  return `<h3 class="form-section">Bonus settings</h3><label><span>Calculation</span><select name="bonusMode" id="bonus-mode"><option value="hourly" ${b.mode === "hourly" ? "selected" : ""}>Fixed amount per hour</option><option value="percent" ${b.mode === "percent" ? "selected" : ""}>Percentage of full price</option></select></label><p class="hint" id="bonus-unit">${b.mode === "hourly" ? "RSD per hour of massage" : "Percentage of full treatment price"}</p><div class="fields">${input("bonusRegular", "Regular", (b.regularRate / 100).toFixed(2), "number", `min="0" max="${b.mode === "percent" ? 100 : 1000000}" step="0.01" required`)}${input("bonusRequested", "Requested", (b.requestedRate / 100).toFixed(2), "number", `min="0" max="${b.mode === "percent" ? 100 : 1000000}" step="0.01" required`)}</div><p class="hint">Rate changes apply to new appointments. Reassigning an unfinished appointment uses the new therapist’s rate. Completed appointments keep their saved rates. Requested replaces the regular rate when the requested therapist performs the massage. Earned bonuses appear in Reports.</p>`;
-}
 function teamDialog(t = null) {
   const week =
     t?.weekly ||
@@ -3192,10 +3191,31 @@ function teamDialog(t = null) {
   showDrawer(
     t ? "Edit team member" : "New team member",
     "Team",
-    `<form id="team-form"><div id="team-photo-editor"></div><div class="fields">${input("name", "Display name", t?.name, "text", 'required maxlength="70"')}${input("fullName", "Full name", t?.fullName)}${input("phone", "Phone", t?.phone, "tel")}${input("email", "Contact email (optional)", t?.email, "email")}<label class="wide"><span>Owner note</span><textarea name="note" maxlength="2000">${esc(t?.note || "")}</textarea></label></div><label class="check"><input name="active" type="checkbox" ${t?.active !== false ? "checked" : ""}>Active therapist</label><h3 class="form-section">Weekly working hours</h3>${[1, 2, 3, 4, 5, 6, 0].map((d) => `<div class="weekly-row"><label><input type="checkbox" name="day-${d}" ${week[d].enabled ? "checked" : ""}>${["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][d]}</label><input name="start-${d}" type="time" value="${clock(week[d].start)}" step="300" required aria-label="Start on day ${d}"><span>–</span><input name="end-${d}" type="time" value="${clock(week[d].end)}" step="300" required aria-label="End on day ${d}"></div>`).join("")}${bonusFields(t)}<h3 class="form-section">Time off</h3><label><span>Dates · one YYYY-MM-DD date per line</span><textarea name="timeOff" rows="3">${esc(t?.timeOff.join("\n") || "")}</textarea></label><p class="hint">Existing bookings must be moved before changing availability that would conflict with them.</p>${errorBox()}</form><div id="team-access"></div>`,
+    `<form id="team-form"><div id="team-photo-editor"></div><div class="fields">${input("name", "Display name", t?.name, "text", 'required maxlength="70"')}${input("fullName", "Full name", t?.fullName)}${input("phone", "Phone", t?.phone, "tel")}${input("email", "Contact email (optional)", t?.email, "email")}<label class="wide"><span>Owner note</span><textarea name="note" maxlength="2000">${esc(t?.note || "")}</textarea></label></div><label class="check"><input name="active" type="checkbox" ${t?.active !== false ? "checked" : ""}>Active therapist</label><h3 class="form-section">Weekly working hours</h3>${[1, 2, 3, 4, 5, 6, 0].map((d) => `<div class="weekly-row"><label><input type="checkbox" name="day-${d}" ${week[d].enabled ? "checked" : ""}>${["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][d]}</label><input name="start-${d}" type="time" value="${clock(week[d].start)}" step="300" required aria-label="Start on day ${d}"><span>–</span><input name="end-${d}" type="time" value="${clock(week[d].end)}" step="300" required aria-label="End on day ${d}"></div>`).join("")}${t ? "" : `<h3 class="form-section">Bonus</h3>${bonusFieldsHTML()}<p class="hint">Earned bonuses appear in Reports. You can change the bonus later, from any date.</p>`}<h3 class="form-section">Time off</h3><label><span>Dates · one YYYY-MM-DD date per line</span><textarea name="timeOff" rows="3">${esc(t?.timeOff.join("\n") || "")}</textarea></label><p class="hint">Existing bookings must be moved before changing availability that would conflict with them.</p>${errorBox()}</form><div id="team-bonus"></div><div id="team-access"></div>`,
   );
   const epoch = sessionEpoch,
-    opening = drawerEpoch;
+    opening = drawerEpoch,
+    isCurrent = () =>
+      epoch === sessionEpoch &&
+      opening === drawerEpoch &&
+      owner() &&
+      $("drawer").open;
+  const bonus =
+    t &&
+    mountTeamBonus({
+      root: $("team-bonus"),
+      api,
+      esc,
+      money,
+      profile: t,
+      today,
+      isCurrent,
+      onSaved: () => {
+        document.querySelector(
+          `[data-team-bonus="${CSS.escape(t.id)}"]`,
+        ).textContent = bonusRateText(t.bonus, money);
+      },
+    });
   if (t) {
     accountAccess = mountAccountAccess({
       root: $("team-access"),
@@ -3203,14 +3223,11 @@ function teamDialog(t = null) {
       esc,
       profile: t,
       ownerId: state.user.id,
-      isCurrent: () =>
-        epoch === sessionEpoch &&
-        opening === drawerEpoch &&
-        owner() &&
-        $("drawer").open,
+      isCurrent,
       onPreview: startAccountPreview,
     });
   } else {
+    mountBonusFields($("team-form"));
     $("team-access").innerHTML =
       '<section class="account-access"><h3 class="form-section">Access &amp; permissions</h3><p class="hint">Save this team member before setting account access.</p></section>';
   }
@@ -3221,27 +3238,6 @@ function teamDialog(t = null) {
     esc,
     () => epoch === sessionEpoch && owner() && $("drawer").open,
   );
-  $("bonus-mode").onchange = () => {
-    const percent = $("bonus-mode").value === "percent";
-    const form = $("team-form");
-    const original = t?.bonus?.mode === $("bonus-mode").value ? t.bonus : null;
-    form.elements.bonusRegular.value = original
-      ? original.regularRate / 100
-      : percent
-        ? 0
-        : 100;
-    form.elements.bonusRequested.value = original
-      ? original.requestedRate / 100
-      : percent
-        ? 0
-        : 500;
-    form.elements.bonusRegular.max = form.elements.bonusRequested.max = percent
-      ? 100
-      : 1000000;
-    $("bonus-unit").textContent = percent
-      ? "Percentage of full treatment price"
-      : "RSD per hour of massage";
-  };
   bindForm(
     "team-form",
     async (fd, current) => {
@@ -3251,6 +3247,12 @@ function teamDialog(t = null) {
         throw new Error(
           "Save or discard access changes before saving team details.",
         );
+      if (bonus?.isBusy())
+        throw new Error("Wait for the bonus to finish saving.");
+      if (bonus?.hasUnsavedChanges())
+        throw new Error(
+          "Save or cancel the bonus change before saving team details.",
+        );
       const body = {
         photo: photo.payload(),
         name: fd.get("name"),
@@ -3259,11 +3261,7 @@ function teamDialog(t = null) {
         email: fd.get("email"),
         note: fd.get("note"),
         active: fd.has("active"),
-        bonus: {
-          mode: fd.get("bonusMode"),
-          regularRate: Math.round(Number(fd.get("bonusRegular")) * 100),
-          requestedRate: Math.round(Number(fd.get("bonusRequested")) * 100),
-        },
+        ...(t ? {} : { bonus: readBonusFields(fd) }),
         weekly: Array.from({ length: 7 }, (_, d) => ({
           enabled: fd.has("day-" + d),
           start: minutes(fd.get("start-" + d)),

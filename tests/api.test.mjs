@@ -6,6 +6,7 @@ import { join, resolve } from "node:path";
 import { Miniflare, Log, LogLevel, convertV4MiniflareOptions } from "miniflare";
 import { hashPassword } from "../src/security.mjs";
 import { defaultWeek } from "../src/domain.mjs";
+import { belgradeToday } from "../src/reports.mjs";
 import { prepareOwnerConsole } from "../scripts/owner-console.mjs";
 
 const ORIGIN = "https://rei-test.example";
@@ -91,6 +92,7 @@ test("real Worker + D1: authenticated booking workflow, privacy and persistence"
       "domain.mjs",
       "reports.mjs",
       "report-schema.mjs",
+      "bonus-rules.mjs",
       "sales.mjs",
       "sales-schema.mjs",
       "redemption-schema.mjs",
@@ -886,17 +888,44 @@ test("real Worker + D1: authenticated booking workflow, privacy and persistence"
     },
   );
   await t.test(
-    "persistent report API and Team rate snapshots reconcile with CSV and survive edits",
+    "bonuses follow the treatment date and the therapist on it, and reconcile with CSV",
     async () => {
       const bonus = {
         mode: "hourly",
         regularRate: 15000,
         requestedRate: 60000,
       };
+      const percent = {
+        mode: "percent",
+        regularRate: 1000,
+        requestedRate: 2000,
+      };
       const tid = (
         await create("/therapists", { name: "Report therapist", bonus })
       ).id;
-      const reportDate = "2030-02-01";
+      const colleague = (
+        await create("/therapists", {
+          name: "Report colleague",
+          bonus: { ...bonus, regularRate: 20000 },
+        })
+      ).id;
+      const reportDate = "2030-02-01",
+        changedDate = "2030-02-02",
+        bonusPath = `/therapists/${tid}/bonus`,
+        fromStart = { validFrom: "2000-01-01", ...bonus },
+        changed = { validFrom: changedDate, ...percent };
+      const therapistProfile = async (id = tid) =>
+        (await request("/catalogue", owner)).data.therapists.find(
+          (t) => t.id === id,
+        );
+      const saveBonus = async (body, expected = 200) => {
+        const result = await request(bonusPath, owner, "PUT", body);
+        assert.equal(result.status, expected, JSON.stringify(result.data));
+        return result.data;
+      };
+      let profile = await therapistProfile();
+      assert.deepEqual(profile.bonus, bonus);
+      assert.deepEqual(profile.bonusPeriods, [fromStart]);
       let made = (
         await create(
           "/appointments",
@@ -909,39 +938,53 @@ test("real Worker + D1: authenticated booking workflow, privacy and persistence"
           }),
         )
       ).appointment;
-      let catalogue = (await request("/catalogue", owner)).data;
-      const profile = catalogue.therapists.find((t) => t.id === tid);
-      assert.deepEqual(profile.bonus, bonus);
+
+      for (const session of [reception, null])
+        assert.ok(
+          [401, 403].includes(
+            (await request(bonusPath, session, "PUT", changed)).status,
+          ),
+        );
+      for (const invalid of [
+        { validFrom: "2030-02-30" },
+        { validFrom: "1999-12-31" },
+        { mode: "fixed" },
+        { regularRate: 10001 },
+        { requestedRate: -1 },
+      ])
+        await saveBonus({ ...changed, ...invalid }, 400);
       assert.equal(
-        (
-          await request("/therapists/" + tid, owner, "PUT", {
-            ...profile,
-            bonus: { mode: "percent", regularRate: 1000, requestedRate: 2000 },
-          })
-        ).status,
-        200,
+        (await request("/therapists/missing/bonus", owner, "PUT", changed))
+          .status,
+        404,
       );
+      assert.deepEqual((await saveBonus(changed)).bonusPeriods, [
+        changed,
+        fromStart,
+      ]);
+      // Saving again on the same date replaces that rule; the audit keeps both.
+      await saveBonus({ ...changed, regularRate: 1 });
+      assert.deepEqual((await saveBonus(changed)).bonusPeriods, [
+        changed,
+        fromStart,
+      ]);
+      await saveBonus({ ...changed, replaces: "2030-01-01" }, 409);
+      await saveBonus({ ...fromStart, replaces: changedDate }, 409);
+
+      // A team save keeps the bonus unless it was changed in that same form.
+      profile = await therapistProfile();
+      const saveProfile = (extra) =>
+        request("/therapists/" + tid, owner, "PUT", { ...profile, ...extra });
+      assert.equal((await saveProfile()).status, 200);
       assert.equal(
-        (
-          await request("/therapists/" + tid, owner, "PUT", {
-            ...profile,
-            bonus: { mode: "hourly", regularRate: 999, requestedRate: 999 },
-          })
-        ).status,
+        (await saveProfile({ bonus: { ...bonus, regularRate: 999 } })).status,
         409,
       );
-      assert.equal(
-        (
-          await db
-            .prepare(
-              "SELECT mode FROM therapist_bonus_rules WHERE therapist_id=?",
-            )
-            .bind(tid)
-            .first()
-        ).mode,
-        "percent",
-      );
-      // Completion and other edits never reprice the already captured rule.
+      assert.deepEqual((await therapistProfile()).bonusPeriods, [
+        changed,
+        fromStart,
+      ]);
+
       const oldCreated = made.createdAt;
       made = (
         await request("/appointments/" + made.id, owner, "PUT", {
@@ -951,22 +994,11 @@ test("real Worker + D1: authenticated booking workflow, privacy and persistence"
         })
       ).data.appointment;
       assert.equal(made.createdAt, oldCreated);
-      assert.equal(
-        (
-          await db
-            .prepare(
-              "SELECT regular_rate FROM appointment_bonus_rules WHERE appointment_id=?",
-            )
-            .bind(made.id)
-            .first()
-        ).regular_rate,
-        15000,
-      );
       await create(
         "/appointments",
         makeBooking({
           therapistId: tid,
-          date: reportDate,
+          date: changedDate,
           start: 840,
           status: "done",
           requestedTherapistId: tid,
@@ -978,7 +1010,7 @@ test("real Worker + D1: authenticated booking workflow, privacy and persistence"
         "/appointments",
         makeBooking({
           therapistId: tid,
-          date: reportDate,
+          date: changedDate,
           start: 960,
           status: "cancelled",
           requestedTherapistId: null,
@@ -988,10 +1020,11 @@ test("real Worker + D1: authenticated booking workflow, privacy and persistence"
         "/reports/appointments?preset=custom&from=" +
         reportDate +
         "&to=" +
-        reportDate +
-        "&therapist=" +
-        tid;
-      const r = await request(path, owner);
+        changedDate +
+        "&therapist=";
+      const bonusTotal = async (id = tid) =>
+        (await request(path + id, owner)).data.totals.totalBonusCents;
+      const r = await request(path + tid, owner);
       assert.equal(r.status, 200, JSON.stringify(r.data));
       assert.equal(r.data.totals.completed, 2);
       assert.equal(r.data.totals.cancelled, 1);
@@ -1006,7 +1039,7 @@ test("real Worker + D1: authenticated booking workflow, privacy and persistence"
       const csv = await mf.dispatchFetch(
         ORIGIN +
           "/api" +
-          path.replace("appointments?", "appointments.csv?") +
+          (path + tid).replace("appointments?", "appointments.csv?") +
           "&view=details&bonuses=1",
         { headers: { origin: ORIGIN, cookie: owner.cookie } },
       );
@@ -1017,6 +1050,67 @@ test("real Worker + D1: authenticated booking workflow, privacy and persistence"
       assert.match(content, /"900.00"/);
       assert.match(content, /"1180.00"/);
       assert.doesNotMatch(content, /Private booking note|Test Client Private/);
+
+      // Moving the start of a rule, or removing it, changes the treatments it covers.
+      await saveBonus({
+        ...changed,
+        validFrom: reportDate,
+        replaces: changedDate,
+      });
+      assert.equal(await bonusTotal(), 118000 + 118000);
+      const remove = (from) =>
+        request(`${bonusPath}?from=${from}`, owner, "DELETE");
+      assert.equal((await remove(changedDate)).status, 409);
+      const removed = await remove(reportDate);
+      assert.equal(removed.status, 200, JSON.stringify(removed.data));
+      assert.deepEqual(removed.data, { bonus, bonusPeriods: [fromStart] });
+      assert.equal(await bonusTotal(), 90000 + 60000);
+      assert.equal((await remove("2000-01-01")).status, 409);
+      const audited = (
+        await db
+          .prepare(
+            "SELECT action,before_json,after_json FROM audit_log WHERE entity='therapists' AND entity_id=? AND action LIKE '%_bonus' ORDER BY id",
+          )
+          .bind(tid)
+          .all()
+      ).results;
+      assert.deepEqual(
+        audited.map((row) => [
+          row.action,
+          JSON.parse(row.before_json),
+          JSON.parse(row.after_json),
+        ]),
+        [
+          ["save_bonus", null, changed],
+          ["save_bonus", changed, { ...changed, regularRate: 1 }],
+          ["save_bonus", { ...changed, regularRate: 1 }, changed],
+          ["save_bonus", changed, { ...changed, validFrom: reportDate }],
+          ["remove_bonus", { ...changed, validFrom: reportDate }, null],
+        ],
+      );
+
+      // A corrected therapist earns the bonus at their own rate.
+      made = (
+        await request("/appointments/" + made.id, owner, "PUT", {
+          ...made,
+          therapistId: colleague,
+          requestedTherapistId: null,
+        })
+      ).data.appointment;
+      assert.equal(made.therapistId, colleague);
+      assert.equal(await bonusTotal(), 60000);
+      assert.equal(await bonusTotal(colleague), 30000);
+
+      // An older open window still sends the bonus with the team profile.
+      profile = await therapistProfile();
+      assert.equal(
+        (await saveProfile({ bonus: { ...bonus, requestedRate: 0 } })).status,
+        200,
+      );
+      assert.deepEqual((await therapistProfile()).bonusPeriods, [
+        { validFrom: belgradeToday(), ...bonus, requestedRate: 0 },
+        fromStart,
+      ]);
       assert.equal(
         (
           await request(
