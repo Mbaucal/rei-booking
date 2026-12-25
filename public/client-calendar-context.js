@@ -55,6 +55,9 @@ export function mountClientCalendarContext({ root, role, load, isCurrent }) {
     }
   }
 
+  root.closest("form")?.addEventListener("formrestored", () => {
+    if (selected) void refresh();
+  });
   return (clientId, initialContext = null) => {
     if (clientId === selected) return;
     selected = clientId;

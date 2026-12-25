@@ -4,7 +4,7 @@ import { readFile, readdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Miniflare, Log, LogLevel, convertV4MiniflareOptions } from "miniflare";
-import { hashPassword } from "../src/security.mjs";
+import { digest, hashPassword } from "../src/security.mjs";
 import { ACCOUNT_ACCESS_SCHEMA } from "../src/account-access-schema.mjs";
 const ORIGIN = "https://accounts.example.test",
   PASSWORD = "Fictional-password-2026",
@@ -144,6 +144,66 @@ test("real Worker account access: usernames, edits, revocation and owner-bound r
     assert.equal(r.status, 201, JSON.stringify(r.data));
     return r.data.account;
   }
+  await t.test(
+    "persistent session heartbeats extend old sign-ins without reviving expired or revoked sessions",
+    async () => {
+      const day = 86400000;
+      const sessionKey = (session) => digest(session.cookie.split("=")[1]);
+      const setExpiry = (session, expiry) =>
+        db
+          .prepare("UPDATE sessions SET expires_at=? WHERE token_hash=?")
+          .bind(expiry, sessionKey(session))
+          .run();
+      const getExpiry = (session) =>
+        db
+          .prepare("SELECT expires_at FROM sessions WHERE token_hash=?")
+          .bind(sessionKey(session))
+          .first("expires_at");
+
+      const cookie = (result) => result.headers.get("set-cookie");
+      const legacy = Date.now() + 60000;
+      await setExpiry(owner, legacy);
+      const heartbeats = await Promise.all(
+        Array.from({ length: 4 }, () => req("/session", owner)),
+      );
+      const renewed = await getExpiry(owner);
+      assert.ok(renewed > legacy + 398 * day);
+      assert.ok(renewed <= Date.now() + 400 * day);
+      assert.ok(heartbeats.some((result) => cookie(result)));
+      for (const result of heartbeats) {
+        assert.equal(result.status, 200);
+        assert.equal(result.data.csrf, owner.csrf);
+        if (!cookie(result)) continue;
+        assert.equal(cookie(result).split(";")[0], owner.cookie);
+        assert.match(cookie(result), /HttpOnly; SameSite=Strict.*; Secure$/);
+        const maxAge = Number(/Max-Age=(\d+)/.exec(cookie(result))[1]);
+        assert.ok(Math.abs(Date.now() + maxAge * 1000 - renewed) < 2000);
+      }
+      const steady = await req("/session", owner);
+      assert.equal(steady.status, 200);
+      assert.equal(cookie(steady), null);
+      assert.equal(await getExpiry(owner), renewed);
+
+      const expired = await login("owner@example.test");
+      await setExpiry(expired, Date.now() - 60000);
+      const rejected = await req("/session", expired);
+      assert.equal(rejected.status, 401);
+      assert.equal(cookie(rejected), null);
+      assert.ok((await getExpiry(expired)) < Date.now());
+
+      const revoked = await login("owner@example.test");
+      await setExpiry(revoked, Date.now() + 60000);
+      const [heartbeat, logout] = await Promise.all([
+        req("/session", revoked),
+        req("/logout", revoked, "POST"),
+      ]);
+      assert.ok([200, 401].includes(heartbeat.status));
+      assert.equal(logout.status, 200);
+      assert.match(cookie(logout), /Max-Age=0;/);
+      assert.equal(await getExpiry(revoked), null);
+      assert.equal((await req("/session", revoked)).status, 401);
+    },
+  );
   await t.test(
     "existing email owner remains valid; create username accounts without contact email and show all linked accounts",
     async () => {
