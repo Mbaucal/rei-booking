@@ -6,8 +6,8 @@
   --line: #e8dfcb;
   --gold: #a8863d;
   --ink: #273c34;
-  --muted: #69756a;
-  --control: #c8c8b9;
+  --muted: #606c61;
+  --control: #d3cdbd;
   --emoji-fonts: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji";
   --calendar-font: system-ui, "Segoe UI", var(--emoji-fonts), sans-serif;
   --calendar-treatment-base: #fffdf8;
@@ -17,6 +17,16 @@
   --calendar-note-edge: #6f8189;
   --calendar-no-show-fill: #fcf0ed;
   --calendar-no-show-edge: #a32740;
+  --soft: #f3eee2;
+  --sage: #e7eee8;
+  --shadow-sm: 0 1px 2px #16302a0d, 0 1px 1px #16302a08;
+  --shadow-md: 0 1px 2px #16302a0f, 0 6px 18px -8px #16302a26;
+  --font-sans:
+    "Source Sans 3", -apple-system, BlinkMacSystemFont, "Segoe UI",
+    "Helvetica Neue", Arial, sans-serif;
+  --font-serif:
+    "Cormorant Garamond", "Iowan Old Style", "Palatino Linotype", Palatino,
+    Georgia, serif;
   --time-axis-width: 60px;
   --mobile-nav-height: 56px;
   --mobile-nav-space: calc(
@@ -31,9 +41,9 @@ body {
   margin: 0;
   background: var(--bg);
   color: var(--ink);
-  font:
-    15px/1.5 Arial,
-    sans-serif;
+  font: 15px/1.5 var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
 }
 [hidden] {
   display: none !important;
@@ -77,15 +87,31 @@ button:disabled {
   padding: 9px 14px;
   background: var(--panel);
   color: var(--green);
+  font-weight: 600;
   text-decoration: none;
+  box-shadow: var(--shadow-sm);
+  transition:
+    background-color 0.15s ease,
+    border-color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+.btn:hover:not(:disabled) {
+  border-color: #b9b19c;
+  background: #fffaf0;
 }
 .btn.primary {
   background: var(--calendar-primary-fill, var(--green));
   color: var(--calendar-primary-ink, white);
   border-color: var(--calendar-primary-fill, var(--green));
 }
+.btn.primary:hover:not(:disabled) {
+  background: var(--green-dark);
+  border-color: var(--green-dark);
+  box-shadow: var(--shadow-md);
+}
 .btn.link {
   border: 0;
+  box-shadow: none;
   padding: 8px 0;
   text-decoration: underline;
   background: none;
@@ -107,21 +133,16 @@ button:disabled {
   font-weight: 700;
 }
 h1 {
-  font:
-    34px/1.2 Georgia,
-    serif;
+  font: 500 36px/1.15 var(--font-serif);
+  letter-spacing: -0.01em;
   color: var(--green);
 }
 h2 {
-  font:
-    26px/1.25 Georgia,
-    serif;
+  font: 500 27px/1.25 var(--font-serif);
   color: var(--green);
 }
 h3 {
-  font:
-    20px Georgia,
-    serif;
+  font: 600 20px/1.3 var(--font-serif);
   color: var(--green);
 }
 label {
@@ -142,6 +163,19 @@ textarea {
   color: var(--ink);
   max-width: 100%;
   min-width: 0;
+  transition:
+    border-color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+input:hover,
+select:hover,
+textarea:hover {
+  border-color: #bdb59f;
+}
+input:focus,
+select:focus,
+textarea:focus {
+  border-color: var(--green);
 }
 textarea {
   resize: vertical;
@@ -164,8 +198,9 @@ textarea {
 .badge,
 .status {
   font-size: 11px;
-  border-radius: 5px;
-  padding: 5px 9px;
+  font-weight: 600;
+  border-radius: 999px;
+  padding: 4px 10px;
   background: #ede7d6;
   color: #7a6031;
   white-space: nowrap;
@@ -184,19 +219,22 @@ textarea {
   min-height: 100vh;
 }
 .rail {
-  width: 184px;
+  width: 200px;
   flex-shrink: 0;
-  background: var(--green);
+  background:
+    radial-gradient(120% 60% at 0% 0%, #2a4d41 0%, transparent 60%),
+    linear-gradient(180deg, var(--green) 0%, var(--green-dark) 100%);
   color: white;
-  padding: 24px 14px;
+  padding: 22px 14px;
   display: flex;
   flex-direction: column;
-  gap: 30px;
+  gap: 26px;
 }
 .brand {
-  background: white;
-  border-radius: 10px;
+  background: #fffdf8;
+  border-radius: 12px;
   padding: 10px 14px;
+  box-shadow: 0 6px 18px -10px #000a;
 }
 .brand img {
   display: block;
@@ -213,33 +251,63 @@ textarea {
 }
 .rail nav {
   display: grid;
-  gap: 6px;
+  gap: 2px;
 }
 .rail nav button {
+  position: relative;
   border: 0;
   background: none;
-  color: #dbe4dd;
-  border-radius: 8px;
+  color: #c9d6cd;
+  border-radius: 9px;
   text-align: left;
   font-size: 18px;
-  padding: 13px;
+  padding: 11px 12px;
   display: flex;
-  gap: 13px;
+  gap: 12px;
   align-items: center;
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease;
+}
+.rail nav button .nav-icon {
+  width: 19px;
+  height: 19px;
+  flex-shrink: 0;
+  opacity: 0.85;
 }
 .rail nav button span {
   font-size: 14px;
+  font-weight: 500;
+}
+.rail nav button:hover {
+  background: #ffffff0f;
+  color: white;
 }
 .rail nav button.active {
-  background: #355449;
+  background: #ffffff17;
   color: white;
+}
+.rail nav button.active .nav-icon {
+  color: #dbc58e;
+  opacity: 1;
+}
+.rail nav button.active::before {
+  content: "";
+  position: absolute;
+  left: -14px;
+  top: 9px;
+  bottom: 9px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: #c9a961;
 }
 .rail-bottom {
   margin-top: auto;
   display: grid;
-  gap: 7px;
-  padding: 10px;
-  font-size: 12px;
+  gap: 4px;
+  padding: 12px 12px 6px;
+  font-size: 13px;
+  border-top: 1px solid #ffffff1f;
 }
 .rail-bottom span {
   color: #c3d0c5;
@@ -247,15 +315,18 @@ textarea {
 .rail-bottom button {
   border: 0;
   text-align: left;
-  padding: 8px 0;
+  padding: 6px 0;
   background: none;
-  color: #dce4d9;
-  font-size: 11px;
+  color: #b9c8bd;
+  font-size: 12px;
+}
+.rail-bottom button:hover {
+  color: white;
 }
 main {
   flex: 1;
   min-width: 0;
-  padding: 26px 28px;
+  padding: 28px 36px;
 }
 .page-top {
   display: flex;
@@ -287,7 +358,7 @@ main {
 }
 .segments {
   display: flex;
-  background: var(--calendar-segments-fill, #f0ebdf);
+  background: var(--calendar-segments-fill, var(--soft));
   border: 1px solid var(--line);
   border-radius: 9px;
   padding: 3px;
@@ -308,8 +379,9 @@ main {
 .calendar-card {
   background: var(--panel);
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: 14px;
   overflow: hidden;
+  box-shadow: var(--shadow-md);
 }
 .calendar-card,
 .calendar-block-details,
@@ -1035,7 +1107,8 @@ main {
   overflow: auto;
   background: var(--panel);
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: 14px;
+  box-shadow: var(--shadow-md);
 }
 table {
   width: 100%;
@@ -1046,13 +1119,23 @@ table {
 th,
 td {
   text-align: left;
-  padding: 15px;
-  border-bottom: 1px solid var(--line);
+  padding: 14px 16px;
+  border-bottom: 1px solid #efe8d8;
 }
 th {
   font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
   color: var(--muted);
-  background: #f4efe4;
+  background: #f6f1e6;
+  border-bottom-color: var(--line);
+}
+tbody tr {
+  transition: background-color 0.12s ease;
+}
+tbody tr:hover td {
+  background-color: #fbf7ee;
 }
 td .btn {
   min-height: 36px;
@@ -1074,8 +1157,17 @@ tr:last-child td {
 .team-card {
   padding: 22px;
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: 14px;
   background: var(--panel);
+  box-shadow: var(--shadow-md);
+  transition:
+    box-shadow 0.15s ease,
+    transform 0.15s ease;
+}
+.team-card:hover {
+  box-shadow:
+    0 2px 4px #16302a12,
+    0 12px 28px -12px #16302a40;
 }
 .team-card > header {
   display: flex;
@@ -1284,14 +1376,21 @@ tr:last-child td {
   place-items: center;
   min-height: 100vh;
   padding: 25px;
+  background:
+    radial-gradient(70% 55% at 15% 0%, #efe4cc 0%, transparent 70%),
+    radial-gradient(60% 50% at 100% 100%, #e3ebe3 0%, transparent 70%),
+    var(--bg);
 }
 .login-card {
   width: 100%;
   max-width: 430px;
   background: var(--panel);
   border: 1px solid var(--line);
-  border-radius: 16px;
-  padding: 38px;
+  border-radius: 18px;
+  padding: 40px;
+  box-shadow:
+    0 2px 4px #16302a0d,
+    0 24px 48px -24px #16302a40;
 }
 .login-card > img {
   display: block;
@@ -1426,23 +1525,67 @@ tr:last-child td {
   margin: 20px 0 28px;
 }
 .report-metric {
+  position: relative;
   background: var(--panel);
   border: 1px solid var(--line);
-  border-radius: 12px;
-  padding: 22px;
+  border-radius: 14px;
+  padding: 22px 22px 20px;
   min-width: 0;
+  box-shadow: var(--shadow-md);
+  overflow: hidden;
 }
-.report-metric > span,
+.report-metric::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: 3px;
+  background: linear-gradient(90deg, var(--gold), #c9a961 60%, transparent);
+  opacity: 0.75;
+}
+.report-metric > span {
+  display: block;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
 .report-metric small {
   color: var(--muted);
   font-size: 12px;
 }
 .report-metric strong {
   display: block;
-  font-size: 27px;
-  margin: 10px 0;
+  font: 600 34px/1.1 var(--font-serif);
+  color: var(--green-dark);
+  margin: 12px 0 14px;
   overflow-wrap: anywhere;
-  font-variant-numeric: tabular-nums;
+  font-variant-numeric: tabular-nums lining-nums;
+}
+/* Money cards get more room than the short ones, and every row is filled. */
+.report-metrics:has(.report-metric-parts) {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+}
+.report-metrics:has(.report-metric-parts) > .report-metric {
+  grid-column: span 2;
+}
+.report-metrics > .report-metric:has(.report-metric-parts),
+.report-metrics:has(.report-metric-parts) > :first-child:nth-last-child(4),
+.report-metrics:has(.report-metric-parts)
+  > :first-child:nth-last-child(4)
+  ~ .report-metric {
+  grid-column: span 3;
+}
+@media (min-width: 1200px) {
+  .report-metrics:has(
+    > :nth-child(2):nth-last-child(3) > .report-metric-parts
+  ) {
+    grid-template-columns: 2fr 2fr 1.2fr 1.2fr;
+  }
+  .report-metrics:has(> :nth-child(2):nth-last-child(3) > .report-metric-parts)
+    > .report-metric {
+    grid-column: auto;
+  }
 }
 .report-metric-parts {
   margin: 0 0 10px;
@@ -1467,17 +1610,27 @@ tr:last-child td {
   text-align: right;
 }
 .report-change {
-  font-size: 13px;
-  margin-bottom: 6px;
+  display: inline-block;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 3px 9px;
+  border-radius: 999px;
+  margin-bottom: 8px;
+}
+.report-change + small {
+  display: block;
 }
 .report-change.up {
   color: #286447;
+  background: #e5efe7;
 }
 .report-change.down {
   color: #9f403e;
+  background: #f8e7e2;
 }
 .report-change.neutral {
   color: var(--muted);
+  background: var(--soft);
 }
 .report-view {
   align-items: end;
@@ -1519,13 +1672,20 @@ tr:last-child td {
 }
 @media (max-width: 700px) {
   .report-metrics {
-    grid-template-columns: 1fr 1fr;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
   }
   .report-metric {
-    padding: 14px;
+    flex: 1 1 calc(50% - 6px);
+    padding: 16px;
+  }
+  .report-metric:has(.report-metric-parts) {
+    flex-basis: 100%;
   }
   .report-metric strong {
-    font-size: 21px;
+    font-size: 25px;
+    margin: 8px 0 10px;
   }
   .report-controls {
     grid-template-columns: 1fr 1fr;
@@ -4392,5 +4552,35 @@ body:has(.is-rescheduling) .calendar-today-floating {
   }
   .shell[data-page="calendar"] .account-preview-banner {
     margin-bottom: 0;
+  }
+}
+
+/* Visual polish: give the client search room for its full placeholder. */
+#client-search {
+  flex: 1 1 320px;
+  max-width: 440px;
+}
+@media (max-width: 700px) {
+  /* Clients: keep secondary import/export actions on one compact row. */
+  .toolbar:has(#client-search) {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .toolbar:has(#client-search) > #client-search,
+  .toolbar:has(#client-search) > .btn.primary {
+    grid-column: 1 / -1;
+    max-width: none;
+  }
+  .toolbar:has(#client-search) > .btn:not(.primary) {
+    min-height: 40px;
+    padding: 8px 6px;
+    font-size: 13px;
+  }
+  .toolbar:has(#client-search) > .btn.primary {
+    order: -1;
+  }
+  .toolbar:has(#client-search) > #client-search {
+    order: -2;
   }
 }

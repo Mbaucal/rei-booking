@@ -144,11 +144,12 @@ export async function renderReports(ctx, dashboard = false, snapshot = null) {
     if (change) {
       const sign =
         change.difference > 0 ? "+" : change.difference < 0 ? "−" : "";
+      // No percentage when the previous value is zero; "Previous" below shows it.
       const percent =
         change.percent == null
-          ? "percentage unavailable (previously zero)"
-          : `${Math.abs(change.percent).toFixed(1)}%`;
-      note = `<p class="report-change ${cost ? "neutral" : change.difference < 0 ? "down" : change.difference > 0 ? "up" : "neutral"}">${sign}${esc(format(Math.abs(change.difference)))} · ${esc(percent)}</p><small>Previous: ${esc(format(change.previous))}</small>`;
+          ? ""
+          : ` · ${Math.abs(change.percent).toFixed(1)}%`;
+      note = `<p class="report-change ${cost ? "neutral" : change.difference < 0 ? "down" : change.difference > 0 ? "up" : "neutral"}">${sign}${esc(format(Math.abs(change.difference)))}${esc(percent)}</p><small>Previous: ${esc(format(change.previous))}</small>`;
     }
     const split = parts.length
       ? `<dl class="report-metric-parts">${parts.map(([name, amount]) => `<div><dt>${esc(name)}</dt><dd>${esc(money(amount))}</dd></div>`).join("")}</dl>`

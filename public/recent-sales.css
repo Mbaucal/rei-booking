@@ -55,6 +55,11 @@
   border: 1px solid #e7e9de;
   border-radius: 10px;
 }
+/* Side by side, each summary keeps its amount on one line above the counts. */
+.recent-sales-summaries:has(.recent-sales-packages) .recent-sales-summary {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+}
 .recent-sales-net span,
 .recent-sales-totals dt,
 .recent-sales-net small,
