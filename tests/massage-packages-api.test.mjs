@@ -105,6 +105,9 @@ test("Massage packages Worker + D1", async (t) => {
     } = {},
   ) {
     const session = sessions.get(role);
+    // These fixtures use closed days, which staff correct with a reason.
+    if (body && /^\/appointments(?:\/[^/]+)?$/.test(path))
+      body = { correctionReason: "Set up the package fixture", ...body };
     const res = await mf.dispatchFetch(ORIGIN + "/api" + path, {
       method,
       headers: {

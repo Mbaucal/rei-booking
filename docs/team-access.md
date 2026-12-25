@@ -7,7 +7,9 @@ Owners can manage a saved team member's login from **Team → Edit team member �
 - Use a unique username or an email address. Usernames contain 3–64 characters, start with a letter, and allow letters, numbers, dots, hyphens and underscores. Sign-in is case-insensitive. Existing email sign-in continues to work.
 - Choose **Therapist**, **Reception** or **Owner**. **No access** disables a linked account without removing the team profile or its bookings. A team profile can exist without any login account.
 - Therapist access is read-only across the whole salon calendar, including treatment, room, timing and Requested markers. Client identity, contacts, private notes, client photos, history, prices and bonuses are not sent to therapist accounts.
-- Reception can manage appointments, blocked time and clients. Reports, financial values, Team/Treatments administration, account administration and Sales remain owner-only.
+- Reception can manage appointments, blocked time and clients. **Pricing** in the booking form lets reception view and edit the price and discount for that appointment. The treatment menu and its default prices are managed by the owner.
+- Reception can sell and print gift vouchers, view today's voucher register and find an existing Rei voucher by its complete code. Eligible vouchers can be applied, corrected, voided or refunded. **Reports** shows today's voucher and package sales and completed treatment revenue for Europe/Belgrade.
+- The owner manages reports for other dates, sales exports, voucher design defaults and email delivery, massage package sales, team and account administration, and the audit log.
 - New accounts use an initial password of 12–128 characters and choose their own password at first sign-in. Owners can replace a staff account's password; it is never displayed, emailed or copied from an existing password. An unchanged password field preserves the existing password.
 - Account access and profile details have separate save actions. Existing multiple linked accounts are shown explicitly. Permission or credential changes revoke the affected account's sessions. Owners cannot disable or demote their own account.
 

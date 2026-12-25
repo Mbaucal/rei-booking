@@ -156,6 +156,7 @@ function fixture() {
     reportWait: null,
     reportFailure: false,
     reportHistory: null,
+    todayReport: null,
     voucherReport: null,
     reportCredentials: [],
     reportCredentialWrites: [],
@@ -779,6 +780,11 @@ const server = createServer(async (req, res) => {
           comparison: null,
           totals: { revenueCents: 0, completed: 0, totalMinutes: 0 },
         });
+      if (url.pathname === "/api/reports/today" && req.method === "GET") {
+        if (url.search)
+          return json({ error: "Today's report takes no date filter" }, 400);
+        return json(f.todayReport);
+      }
       if (url.pathname === "/api/reports/vouchers" && req.method === "GET")
         return json(
           f.voucherReport ?? {
@@ -1295,7 +1301,7 @@ async function calendarScaleStable(page) {
     "Pinching the calendar preserves viewport scale: " + scale,
   );
 }
-async function bookingLayout(page, role = "owner") {
+async function bookingLayout(page) {
   const headings = await page
     .locator("#appointment-form .booking-section-heading")
     .allTextContents();
@@ -1305,7 +1311,7 @@ async function bookingLayout(page, role = "owner") {
       "Client",
       "Treatment & time",
       "Therapist & room",
-      ...(role === "owner" ? ["Pricing"] : []),
+      "Pricing",
       "Requests & notes",
     ],
   );
@@ -1933,6 +1939,216 @@ async function mockEmptyGiftVoucherRegister(page) {
 }
 
 try {
+  await scenario(
+    "Reception sells and redeems vouchers on the phone with exact-code lookup",
+    phone,
+    async ({ page, f, open }) => {
+      f.role = "reception";
+      await page.clock.setFixedTime(new Date("2026-10-01T12:00:00Z"));
+      const issuedAt = date + "T10:00:00Z";
+      const issued = {
+        id: "reception-new-gift",
+        code: "R-00043",
+        kind: "treatment",
+        serviceName: "QA Massage",
+        serviceId: "s60",
+        duration: 60,
+        priceCents: 470000,
+        netSaleCents: 470000,
+        remainingCents: 470000,
+        usedCents: 0,
+        status: "issued",
+        issuedAt,
+        soldAt: issuedAt,
+        reference: "Fictional reception sale",
+      };
+      const older = {
+        ...issued,
+        id: "old-gift",
+        code: "R-00042",
+        kind: "amount",
+        serviceName: "Fictional older gift",
+        issuedAt: "2026-09-20T10:00:00Z",
+        soldAt: "2026-09-20T10:00:00Z",
+      };
+      const completed = {
+        ...booking("reception-voucher-visit", "tA", "r1", 0),
+        status: "done",
+        therapistName: "QA Therapist A",
+        coveredCents: 0,
+        uncoveredCents: 470000,
+      };
+      f.appointments = [completed];
+      const preview = { html: "<p>Fictional gift preview</p>" };
+      const requests = [],
+        checkouts = [],
+        redemptions = [];
+      await page.route("**/api/sales/**", (route) => {
+        const request = route.request();
+        const url = new URL(request.url());
+        const path = url.pathname;
+        requests.push({ path, params: Object.fromEntries(url.searchParams) });
+        const respond = (json, status = 200) => route.fulfill({ json, status });
+        if (path.endsWith("/checkout-options"))
+          return respond({
+            design: {
+              title: "QA Gift",
+              theme: "ivory",
+              layout: "classic",
+              showPrice: false,
+            },
+          });
+        if (path.endsWith("/vouchers"))
+          return respond({
+            count: checkouts.length,
+            totalCents: checkouts.length * 470000,
+            originalCents: checkouts.length * 470000,
+            voidedCents: 0,
+            refundedCents: 0,
+            vouchers: checkouts.length ? [issued] : [],
+          });
+        if (path.endsWith("/preview")) return respond(preview);
+        if (path.endsWith("/checkout")) {
+          checkouts.push(request.postDataJSON());
+          return respond(
+            {
+              sale: {
+                reference: issued.reference,
+                createdAt: issuedAt,
+                paymentMethod: "card",
+                totalCents: 470000,
+                netCents: 470000,
+                voidedCents: 0,
+                refundedCents: 0,
+                vouchers: [issued],
+              },
+            },
+            201,
+          );
+        }
+        if (path.endsWith("/voucher-lookup"))
+          return url.searchParams.get("code") === older.code
+            ? respond({ voucher: older })
+            : respond({ error: "No voucher matches that code." }, 404);
+        if (path.endsWith("/redemption-appointments"))
+          return url.searchParams.get("date") === date
+            ? respond({ appointments: [completed] })
+            : respond(
+                { error: "Only today's appointments are available." },
+                403,
+              );
+        if (path.endsWith("/appointments/" + completed.id))
+          return respond({ appointment: completed, redemptions: [] });
+        if (path.endsWith("/redemptions")) {
+          redemptions.push(request.postDataJSON());
+          return respond({ ok: true }, 201);
+        }
+        if (
+          path.endsWith("/vouchers/" + older.id) &&
+          url.searchParams.get("code") === older.code
+        )
+          return respond({
+            voucher: older,
+            preview,
+            redemptions: [],
+            deliveries: [],
+          });
+        return respond({ error: "Owner access required" }, 403);
+      });
+
+      await open();
+      await navigate(page, "sales");
+      await page.locator("#new-sale").click();
+      assert.equal(
+        await page
+          .locator("#voucher-design,#voucher-export,#sales-massage-packages")
+          .count(),
+        0,
+      );
+      await page.locator('[data-service="s60"]').click();
+      await page.locator("#voucher-validity").selectOption("none");
+      await page
+        .getByRole("button", { name: "Preview gift", exact: true })
+        .click();
+      await page.locator("#save-cart-item").click();
+      await page.locator("#sale-payment").selectOption("card");
+      await page.locator("#payment-confirmed").check();
+      await page.locator("#complete-sale").click();
+      await page.getByText(issued.reference, { exact: true }).waitFor();
+      assert.equal(checkouts.length, 1);
+      assert.equal(checkouts[0].paymentMethod, "card");
+      assert.equal(checkouts[0].items[0].serviceId, "s60");
+
+      await page.locator("#back-to-sales").click();
+      await page
+        .getByRole("button", { name: issued.code, exact: true })
+        .waitFor();
+      assert.equal(
+        await page.getByText(older.code, { exact: true }).count(),
+        0,
+      );
+      assert.equal(
+        await page.locator('#page-content input[type="date"]').count(),
+        0,
+      );
+      const lookup = page.locator("#voucher-exact-lookup");
+      const code = lookup.getByLabel("Voucher code", { exact: true });
+      const find = lookup.getByRole("button", {
+        name: "Find voucher",
+        exact: true,
+      });
+      await code.fill("R-000");
+      await find.click();
+      await page
+        .getByText("No voucher matches that code.", { exact: true })
+        .waitFor();
+      await code.fill(older.code);
+      await find.click();
+      await page.locator("#use-this-voucher").waitFor();
+      assert.equal(
+        await page.locator("#open-voucher-sale,#voucher-email-form").count(),
+        0,
+      );
+      assert.equal(await page.locator("#void-voucher").isVisible(), true);
+      assert.equal(await page.locator("#refund-voucher").isVisible(), true);
+      await page.locator("#use-this-voucher").click();
+      const use = page.locator("#voucher-use");
+      await use.getByText(older.serviceName, { exact: true }).waitFor();
+      assert.equal(await use.locator('input[type="date"]').count(), 0);
+      await use.locator("[data-select]").selectOption(completed.id);
+      await use.locator('[name="amount"]').fill("1200.50");
+      await use.locator('[name="confirmed"]').check();
+      await use
+        .getByRole("button", { name: "Confirm voucher use", exact: true })
+        .click();
+      await page
+        .locator("#toast")
+        .filter({ hasText: "Voucher use saved" })
+        .waitFor();
+      assert.equal(redemptions.length, 1);
+      assert.equal(redemptions[0].voucherId, older.id);
+      assert.equal(redemptions[0].voucherCode, older.code);
+      assert.equal(redemptions[0].appointmentId, completed.id);
+      assert.equal(redemptions[0].appliedCents, 120050);
+      assert.ok(
+        requests.some(({ path }) => path.endsWith("/checkout-options")),
+      );
+      assert.ok(
+        requests.every(({ path }) => !/settings|exports?|emails?/.test(path)),
+      );
+      assert.ok(
+        requests
+          .filter(({ path }) => path.endsWith("/vouchers/" + older.id))
+          .every(({ params }) => params.code === older.code),
+      );
+      const dates = requests.filter(({ path }) =>
+        path.endsWith("/redemption-appointments"),
+      );
+      assert.ok(
+        dates.length > 0 && dates.every(({ params }) => params.date === date),
+      );
+    },
+  );
   for (const device of [desktop, phone]) {
     await scenario(
       "package register finds clients and opens each package's own visits",
@@ -3923,6 +4139,9 @@ try {
           [4, "therapist", "#page=voucher-import"],
           [5, "reception", "#page=history-preview"],
           [6, "therapist", "#page=client-transfer"],
+          [7, "reception", "#page=dashboard"],
+          [8, "reception", "#page=voucher-reports"],
+          [9, "reception", "#page=monthly"],
         ]) {
           f.role = role;
           f.requests.length = 0;
@@ -3942,6 +4161,61 @@ try {
             "Forbidden remembered routes never fetch their protected page data",
           );
         }
+      },
+    );
+    await scenario(
+      "Reception opens and refreshes today's amounts without historical controls",
+      device,
+      async ({ page, f, open }) => {
+        f.role = "reception";
+        f.todayReport = {
+          date,
+          timeZone: "Europe/Belgrade",
+          salesCents: 1500000,
+          treatmentCents: 385050,
+        };
+        await page.clock.setFixedTime(new Date("2026-09-30T22:30:00Z"));
+        await open();
+        await navigate(page, "reports");
+        const report = page.locator("#page-content");
+        await report
+          .getByText("Voucher and package sales", { exact: true })
+          .waitFor();
+        await report
+          .getByText("Completed treatment revenue", { exact: true })
+          .waitFor();
+        assert.match(await report.innerText(), /RSD\s*15,000/);
+        assert.match(await report.innerText(), /RSD\s*3,850\.50/);
+        assert.match(await report.innerText(), /1 Oct(?:ober)? 2026/);
+        assert.equal(await report.locator('input[type="date"]').count(), 0);
+        assert.equal(
+          await report
+            .getByRole("button", {
+              name: /imports|export|bonuses|detailed|compare|monthly/i,
+            })
+            .count(),
+          0,
+        );
+        f.todayReport.treatmentCents = 420000;
+        await report.getByRole("button", { name: /refresh/i }).click();
+        await report.getByText(/RSD\s*4,200/).waitFor();
+
+        await page.goto(
+          origin +
+            "?qa-saved-report#page=reports&from=2026-09-01&to=2026-09-30",
+        );
+        await report.getByText(/RSD\s*4,200/).waitFor();
+        const reads = f.requests.filter(({ path }) =>
+          path.startsWith("/api/reports"),
+        );
+        assert.ok(reads.length >= 3);
+        for (const read of reads)
+          assert.deepEqual(read, {
+            path: "/api/reports/today",
+            query: "",
+            method: "GET",
+          });
+        await capture(page, `${device.name}-reception-today-report`);
       },
     );
     await scenario(
@@ -5999,7 +6273,7 @@ try {
   );
   for (const role of ["reception", "therapist"]) {
     await scenario(
-      `${role} hover and summary enforce field privacy`,
+      `${role} hover and summary expose only permitted appointment fields`,
       desktop,
       async ({ page, f, open }) => {
         denseSchedule(f).hasTags = true;
@@ -6025,12 +6299,9 @@ try {
         );
         assert.equal(
           await hover.locator(".appointment-treatment-price").count(),
-          0,
+          markers,
         );
-        assert.doesNotMatch(
-          await hover.textContent(),
-          /5,900|6,800|PRIVATE QA/,
-        );
+        assert.doesNotMatch(await hover.textContent(), /PRIVATE QA/);
         if (role === "therapist")
           assert.doesNotMatch(await hover.textContent(), /Fictional Long-Name/);
         else assert.match(await hover.textContent(), /Fictional Long-Name/);
@@ -6039,7 +6310,7 @@ try {
         await summary.waitFor();
         assert.equal(
           await summary.locator(".appointment-treatment-price").count(),
-          0,
+          markers,
         );
         assert.match(await summary.textContent(), /90 minutes/);
         assert.match(await summary.textContent(), /QA Therapist A requested/);
@@ -6066,6 +6337,7 @@ try {
           );
         } else {
           assert.match(await summary.textContent(), /PRIVATE QA/);
+          assert.match(await summary.textContent(), /5,900.*6,800/s);
           assert.equal(
             await page.locator("#appointment-summary-edit").count(),
             1,
@@ -7856,21 +8128,15 @@ try {
         await open();
         await add(page);
         await stateIs(page, "available");
-        await bookingLayout(page, role);
+        await bookingLayout(page);
         await liveSummary(page, {
           time: /10:00.*11:00/,
           duration: /60/,
           treatment: /QA Massage/,
           resources: [/QA Therapist A/, /QA Couple/, /Table 1/],
         });
-        assert.equal(
-          await page.locator('[name="grossCents"]').count(),
-          role === "owner" ? 1 : 0,
-        );
-        assert.equal(
-          await page.locator('[name="netCents"]').count(),
-          role === "owner" ? 1 : 0,
-        );
+        assert.equal(await page.locator('[name="grossCents"]').count(), 1);
+        assert.equal(await page.locator('[name="netCents"]').count(), 1);
         await page.locator("#new-client-check").check();
         await control(page, "newName").fill("Inline QA Guest");
         await control(page, "newPhone").fill("+381600000099");
@@ -7887,10 +8153,7 @@ try {
           note: "Fictional inline note",
         });
         assert.equal(f.writes[0].body.clientId, null);
-        assert.equal(
-          Object.hasOwn(f.writes[0].body, "grossCents"),
-          role === "owner",
-        );
+        assert.equal(f.writes[0].body.grossCents, 470000);
         await add(page);
         await stateIs(page, "available");
         await page.locator("#new-client-check").check();
@@ -8233,7 +8496,9 @@ try {
       device,
       async ({ page, f, open }) => {
         f.role = role;
-        f.catalogue.services = [{ ...f.catalogue.services[0], active: false }];
+        await page.clock.setFixedTime(new Date("2026-10-02T12:00:00Z"));
+        f.catalogue.services.forEach((service) => (service.active = false));
+        f.catalogue.therapists[1].active = false;
         f.appointments = [booking("archived-treatment-booking", "tA", "r1", 0)];
         await open();
         await page
@@ -8253,8 +8518,27 @@ try {
           "Archived treatment setup must not block editing the existing booking",
         );
         assert.equal(await control(page, "serviceId").inputValue(), "s60");
+        const correction = role === "owner";
+        assert.equal(
+          await control(page, "serviceId")
+            .locator('option[value="s90"]')
+            .count(),
+          correction ? 1 : 0,
+        );
+        assert.equal(
+          await control(page, "therapistId")
+            .locator('option[value="tB"]')
+            .count(),
+          correction ? 1 : 0,
+        );
+        if (correction) {
+          await control(page, "serviceId").selectOption("s90");
+          await control(page, "therapistId").selectOption("tB");
+        }
         await control(page, "status").selectOption("confirmed");
         await control(page, "note").fill("Fictional corrected note");
+        await control(page, "grossCents").fill("5000");
+        await control(page, "netCents").fill("4200.50");
         await page.locator("#form-save").click();
         await page
           .locator("#toast")
@@ -8265,12 +8549,13 @@ try {
         const [{ body, method, path }] = f.writes;
         assert.equal(method, "PUT");
         assert.equal(path, "/api/appointments/archived-treatment-booking");
-        assert.equal(body.serviceId, "s60");
+        assert.equal(body.serviceId, correction ? "s90" : "s60");
+        assert.equal(body.therapistId, correction ? "tB" : "tA");
         assert.equal(body.status, "confirmed");
         assert.equal(body.note, "Fictional corrected note");
         assert.equal(body.version, 1);
-        assert.equal("grossCents" in body, role === "owner");
-        assert.equal("netCents" in body, role === "owner");
+        assert.equal(body.grossCents, 500000);
+        assert.equal(body.netCents, 420050);
 
         await openAdd(page, "appointment");
         await setup.waitFor();
@@ -8594,7 +8879,7 @@ try {
                 "users",
               ]
             : role === "reception"
-              ? ["calendar", "clients"]
+              ? ["calendar", "clients", "sales", "reports"]
               : ["calendar"];
         assert.deepEqual(routes, expected.sort());
         assert.doesNotMatch(

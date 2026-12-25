@@ -30,7 +30,8 @@ export function canOpenPage(page, role) {
   if (!pages.has(page)) return false;
   return (
     role === "owner" ||
-    (role === "reception" && ["calendar", "clients"].includes(page)) ||
+    (role === "reception" &&
+      ["calendar", "clients", "sales", "reports"].includes(page)) ||
     (role === "therapist" && page === "calendar")
   );
 }

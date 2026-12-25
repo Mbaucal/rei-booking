@@ -1419,6 +1419,19 @@ tr:last-child td {
   gap: 12px;
   align-items: end;
 }
+.voucher-exact-lookup {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.voucher-exact-lookup label {
+  flex: 1 1 220px;
+  max-width: 360px;
+}
+.sales-today-heading {
+  margin-top: 24px;
+}
 .sale-layout {
   display: grid;
   grid-template-columns: minmax(0, 1.3fr) minmax(320px, 1fr);

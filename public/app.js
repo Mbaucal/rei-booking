@@ -57,6 +57,7 @@ import { renderMonthly } from "./monthly.js";
 import { avatar, mountPhotoEditor } from "./photos.js";
 import { openVoucherRedemption } from "./voucher-redemption.js";
 import { renderReports } from "./reports.js";
+import { renderReceptionToday } from "./reception-today.js";
 import { renderVoucherImport, renderVoucherSales } from "./voucher-sales.js";
 import { renderReportAccess } from "./report-access.js";
 import { renderSales } from "./sales.js";
@@ -728,6 +729,14 @@ async function setPage(page, initialFilters = null, navigation = {}) {
         initialFilters,
         navigation.reportId || null,
       );
+    } else if (page === "reports" && state.user.role === "reception") {
+      const version = state.version;
+      await renderReceptionToday({
+        root: $("page-content"),
+        api,
+        isCurrent: () =>
+          state.version === version && state.user?.role === "reception",
+      });
     } else if (page === "reports" || page === "dashboard") {
       const version = state.version;
       await renderReports(
@@ -783,13 +792,14 @@ async function setPage(page, initialFilters = null, navigation = {}) {
       const version = state.version;
       await renderSales({
         root: $("page-content"),
+        role: state.user.role,
         api,
         esc,
         money,
         stamp,
         today,
         packageRequests,
-        isCurrent: () => state.version === version && owner(),
+        isCurrent: () => state.version === version && operator(),
         showDrawer,
         closeDrawer,
         toast,
@@ -933,10 +943,7 @@ function mobileMenu() {
     ["sales", "Sales"],
     ["reports", "Reports"],
     ["users", "Accounts"],
-  ].filter(
-    ([page]) =>
-      owner() || page === "calendar" || (operator() && page === "clients"),
-  );
+  ].filter(([page]) => canOpenPage(page, state.user.role));
   showDrawer(
     "Menu",
     "Rei Booking",
@@ -1749,7 +1756,12 @@ async function appointmentDialog(existing = null, defaults = {}) {
         <h3 id="booking-treatment-heading" class="booking-section-heading">Treatment &amp; time</h3>
         <div class="fields booking-section-fields">
           <label class="wide"><span>Massage</span><select name="serviceId" id="booking-service">${state.catalogue.services
-            .filter((s) => s.active || s.id === a.serviceId)
+            .filter(
+              (s) =>
+                s.active ||
+                s.id === a.serviceId ||
+                requiresCalendarCorrection(today(), openingDate),
+            )
             .map(
               (s) =>
                 `<option value="${esc(s.id)}" ${s.id === a.serviceId ? "selected" : ""}>${esc(s.name)} · ${s.duration} min</option>`,
@@ -1773,7 +1785,7 @@ async function appointmentDialog(existing = null, defaults = {}) {
           <label><span>Table</span><select name="bed" id="booking-bed"></select></label>
         </div>
       </section>
-      ${owner() ? '<section class="booking-form-section" aria-labelledby="booking-pricing-heading"><h3 id="booking-pricing-heading" class="booking-section-heading">Pricing</h3><div class="fields booking-section-fields">' + input("grossCents", "Full price (RSD)", (a.grossCents / 100).toFixed(2), "number", 'min="0" step="0.01" required') + input("netCents", "After discount (RSD)", (a.netCents / 100).toFixed(2), "number", 'min="0" step="0.01" required') + "</div></section>" : ""}
+      <section class="booking-form-section" aria-labelledby="booking-pricing-heading"><h3 id="booking-pricing-heading" class="booking-section-heading">Pricing</h3><div class="fields booking-section-fields">${input("grossCents", "Full price (RSD)", (a.grossCents / 100).toFixed(2), "number", 'min="0" step="0.01" required')}${input("netCents", "After discount (RSD)", (a.netCents / 100).toFixed(2), "number", 'min="0" step="0.01" required')}</div></section>
       <section class="booking-form-section" aria-labelledby="booking-notes-heading">
         <h3 id="booking-notes-heading" class="booking-section-heading">Requests &amp; notes</h3>
         <div class="fields booking-section-fields">
@@ -1877,7 +1889,7 @@ async function appointmentDialog(existing = null, defaults = {}) {
     feedback.setAttribute("aria-live", "polite");
     form.elements.bed.closest(".fields").after(feedback);
   }
-  if (existing && owner()) {
+  if (paymentEnabled && existing && (owner() || existing.date === today())) {
     const button = document.createElement("button");
     button.type = "button";
     button.className = "btn";
@@ -1898,6 +1910,7 @@ async function appointmentDialog(existing = null, defaults = {}) {
       }
       openVoucherRedemption(
         {
+          role: state.user.role,
           api,
           esc,
           money,
@@ -1906,7 +1919,7 @@ async function appointmentDialog(existing = null, defaults = {}) {
           showDrawer,
           closeDrawer,
           toast,
-          isCurrent: () => state.version === version && owner(),
+          isCurrent: () => state.version === version && operator(),
         },
         { appointmentId: existing.id },
       ).catch((error) => toast(error.message));
@@ -1949,10 +1962,9 @@ async function appointmentDialog(existing = null, defaults = {}) {
       return;
     }
     form.elements.duration.value = s.duration;
-    if (owner())
-      form.elements.grossCents.value = form.elements.netCents.value = (
-        s.priceCents / 100
-      ).toFixed(2);
+    form.elements.grossCents.value = form.elements.netCents.value = (
+      s.priceCents / 100
+    ).toFixed(2);
     refreshSummary();
   };
   const showClientPhoto = () => {
@@ -2029,14 +2041,12 @@ async function appointmentDialog(existing = null, defaults = {}) {
         clientId: fd.get("clientId") || null,
         requestedTherapistId: fd.get("requestedTherapistId") || null,
         note: fd.get("note"),
+        grossCents: Math.round(Number(fd.get("grossCents")) * 100),
+        netCents: Math.round(Number(fd.get("netCents")) * 100),
         ...(payment ? { payment } : {}),
         ...correctionFields(fd),
         ...(existing ? { version: existing.version } : {}),
       };
-      if (owner()) {
-        body.grossCents = Math.round(Number(fd.get("grossCents")) * 100);
-        body.netCents = Math.round(Number(fd.get("netCents")) * 100);
-      }
       if (!existing && $("new-client-check").checked)
         body.newClient = {
           name: fd.get("newName"),
@@ -2408,6 +2418,14 @@ async function importedAppointmentDialog(a) {
         ? values.statusLabel
         : "Unknown",
   });
+  const amountField = (name, label) =>
+    input(
+      name,
+      label,
+      values[name] == null ? "" : (values[name] / 100).toFixed(2),
+      "number",
+      'min="0" step="0.01"',
+    );
   showDrawer(
     "Edit imported appointment",
     prettyDate(values.date),
@@ -2439,6 +2457,15 @@ async function importedAppointmentDialog(a) {
           <label><span>Table · optional</span><select name="bed"></select></label>
         </div>
       </section>
+      ${
+        owner()
+          ? `<section class="booking-form-section" aria-labelledby="imported-pricing-heading">
+        <h3 id="imported-pricing-heading" class="booking-section-heading">Recorded pricing</h3>
+        <div class="fields booking-section-fields">${amountField("grossCents", "Full price (RSD)")}${amountField("netCents", "After discount (RSD)")}</div>
+        <p class="hint">Leave an amount blank to use the original value from the report, where available.</p>
+      </section>`
+          : ""
+      }
       <section class="booking-form-section" aria-labelledby="imported-notes-heading">
         <h3 id="imported-notes-heading" class="booking-section-heading">Requests &amp; notes</h3>
         <div class="fields booking-section-fields">
@@ -2534,6 +2561,13 @@ async function importedAppointmentDialog(a) {
         throw new Error(
           "Choose a start time and duration that end on the same day.",
         );
+      if (owner()) {
+        for (const key of ["grossCents", "netCents"]) {
+          const amount = data.get(key);
+          const cents = amount === "" ? null : Math.round(Number(amount) * 100);
+          if (cents !== (values[key] ?? null)) selected[key] = cents;
+        }
+      }
       const changes = Object.fromEntries(
         Object.entries(selected).filter(
           ([key, value]) => value !== baseline[key],

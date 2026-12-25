@@ -769,4 +769,93 @@ test("Imported calendar projection uses real D1 source evidence, explicit mappin
       ]);
     },
   );
+
+  await t.test(
+    "Owner corrects imported pricing without changing source evidence or native revenue",
+    async () => {
+      const date = "2026-09-01";
+      const id = "imported-price";
+      await insert(id, {
+        date,
+        status: "Completed",
+        completion: "completed",
+        record: {
+          currency: "RSD",
+          interpretation: { money: { minorUnitDigits: 2 } },
+        },
+      });
+      const path = `/api/history/appointments/${id}`;
+      const request = async (role, route, body, status = 200) => {
+        const response = await mf.dispatchFetch(origin + route, {
+          method: body ? "PATCH" : "GET",
+          headers: {
+            ...sessions[role],
+            ...(body ? { "content-type": "application/json" } : {}),
+          },
+          ...(body ? { body: JSON.stringify(body) } : {}),
+        });
+        const result = await response.json();
+        assert.equal(response.status, status, JSON.stringify(result));
+        return result;
+      };
+      const original = await request("owner", path);
+      assert.equal(original.values.grossCents, null);
+      assert.equal(original.values.netCents, 470000);
+      const reception = await request("reception", path);
+      assert.equal(Object.hasOwn(reception.values, "grossCents"), false);
+      assert.equal(Object.hasOwn(reception.values, "netCents"), false);
+      const change = {
+        version: original.version,
+        changes: { grossCents: 500000, netCents: 420000 },
+      };
+      await request("reception", path, change, 403);
+      await request(
+        "owner",
+        path,
+        { ...change, changes: { grossCents: 400000 } },
+        400,
+      );
+      const saved = await request("owner", path, change);
+      await request("owner", path, change, 409);
+      const amended = await request("owner", path);
+      assert.equal(amended.values.grossCents, 500000);
+      assert.equal(amended.values.netCents, 420000);
+
+      const reportPath = `/api/reports/appointments?preset=custom&from=${date}&to=${date}&source=history`;
+      const report = await request("owner", reportPath);
+      assert.equal(report.details[0].grossCents, 500000);
+      assert.equal(report.details[0].netCents, 420000);
+      assert.equal(report.details[0].moneyBasis, "owner-corrected");
+      assert.equal(report.totals.sourceNetSales[0].amountMinor, 420000);
+      assert.equal(report.totals.revenueCents, 0);
+      assert.equal(report.totals.totalBonusCents, 0);
+      assert.equal(report.totals.unavailableFullPriceRows, 0);
+      assert.equal(
+        (
+          await sql(
+            "SELECT json_extract(record_json,'$.sourceNetSalesMinor') AS amount FROM history_archive WHERE id=?",
+            id,
+          ).first()
+        ).amount,
+        470000,
+      );
+
+      await request("reception", path, {
+        version: saved.version,
+        changes: { note: "Corrected by reception" },
+      });
+      const later = await request("owner", path);
+      assert.equal(later.values.netCents, 420000);
+      await request("owner", path, {
+        version: later.version,
+        changes: { grossCents: null, netCents: null },
+      });
+      const reverted = await request("owner", path);
+      assert.equal(reverted.values.grossCents, null);
+      assert.equal(reverted.values.netCents, 470000);
+      const sourceReport = await request("owner", reportPath);
+      assert.equal(sourceReport.details[0].moneyBasis, "source");
+      assert.equal(sourceReport.totals.sourceNetSales[0].amountMinor, 470000);
+    },
+  );
 });

@@ -128,8 +128,8 @@ function historicalDetail(row) {
     serviceId: row.service_id,
     treatment: row.service_name,
     room: row.room_name || null,
-    grossCents: null,
-    netCents: null,
+    grossCents: row.gross_cents ?? null,
+    netCents: row.net_cents ?? null,
     createdAt: null,
     cancelledAt: null,
     sourceCreatedAt: row.source_created_at || null,
@@ -324,7 +324,7 @@ function aggregate(records, options, parts = {}) {
       out.historicalTreatments++;
       out.historicalMinutes += r.duration;
       out.totalMinutes += r.duration;
-      out.unavailableFullPriceRows++;
+      if (r.grossCents === null) out.unavailableFullPriceRows++;
       out.unavailableBonusRows++;
       dates.add(r.date);
       visits.add(r.visitKey);

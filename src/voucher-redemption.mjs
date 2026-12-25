@@ -32,7 +32,7 @@ export function redemptionError(error) {
     if (message.includes(code)) fail(409, explanation);
   voucherChangeError(error);
 }
-export function redemptionView(r) {
+export function redemptionView(r, reception = false) {
   const snapshot = JSON.parse(r.appointment_json);
   return {
     id: r.id,
@@ -46,9 +46,11 @@ export function redemptionView(r) {
     appliedCents: r.applied_cents,
     debitedCents: r.debited_cents,
     createdAt: r.created_at,
-    createdBy: r.actor_name,
     reversedAt: r.reversed_at || null,
-    reversedBy: r.reversed_by || null,
+    ...(!reception && {
+      createdBy: r.actor_name,
+      reversedBy: r.reversed_by || null,
+    }),
     reason: r.reason || "",
   };
 }
@@ -58,7 +60,7 @@ FROM voucher_redemptions r JOIN gift_vouchers v ON v.id=r.voucher_id
 JOIN appointments a ON a.id=r.appointment_id JOIN users u ON u.id=r.created_by
 LEFT JOIN voucher_redemption_reversals x ON x.redemption_id=r.id
 LEFT JOIN users reverse_actor ON reverse_actor.id=x.created_by`;
-export async function redemptionHistory(db, field, id) {
+export async function redemptionHistory(db, field, id, reception = false) {
   if (!["voucher_id", "appointment_id"].includes(field))
     throw new Error("Invalid history field");
   return (
@@ -67,7 +69,7 @@ export async function redemptionHistory(db, field, id) {
       HISTORY + ` WHERE r.${field}=? ORDER BY r.created_at DESC,r.id DESC`,
       id,
     )
-  ).map(redemptionView);
+  ).map((row) => redemptionView(row, reception));
 }
 const APPOINTMENTS = `SELECT a.*,c.name AS client_name,t.name AS therapist_name,
  COALESCE((SELECT SUM(applied_cents) FROM active_voucher_redemptions WHERE appointment_id=a.id),0) AS covered_cents
@@ -98,12 +100,18 @@ export async function redemptionAppointments(db, date) {
     )
   ).map(appointmentView);
 }
-export async function redemptionAppointment(db, id) {
+export async function redemptionAppointment(db, id, today = null) {
   const row = await one(db, APPOINTMENTS + " WHERE a.id=?", id);
-  if (!row) fail(404, "Appointment not found.");
+  if (!row || (today && row.date !== today))
+    fail(404, "Appointment not found.");
   return {
     appointment: appointmentView(row),
-    redemptions: await redemptionHistory(db, "appointment_id", id),
+    redemptions: await redemptionHistory(
+      db,
+      "appointment_id",
+      id,
+      Boolean(today),
+    ),
   };
 }
 async function replay(db, table, key, hash) {
@@ -115,7 +123,7 @@ async function replay(db, table, key, hash) {
     );
   return row;
 }
-export async function redeemVoucher(db, user, body) {
+export async function redeemVoucher(db, user, body, today = null) {
   const input = {
     requestId: requestId(body.requestId),
     voucherId: text(body.voucherId, 100, "voucher"),
@@ -137,10 +145,13 @@ export async function redeemVoucher(db, user, body) {
     hash,
   );
   const response = async (id, replayed) => ({
-    redemption: redemptionView(await one(db, HISTORY + " WHERE r.id=?", id)),
+    redemption: redemptionView(
+      await one(db, HISTORY + " WHERE r.id=?", id),
+      Boolean(today),
+    ),
     replayed,
   });
-  if (existing) return response(existing.id, true);
+  if (existing && !today) return response(existing.id, true);
   const voucher = await one(
     db,
     "SELECT * FROM gift_vouchers WHERE id=?",
@@ -152,7 +163,9 @@ export async function redeemVoucher(db, user, body) {
     APPOINTMENTS + " WHERE a.id=?",
     input.appointmentId,
   );
-  if (!appointment) fail(404, "Appointment not found.");
+  if (!appointment || (today && appointment.date !== today))
+    fail(404, "Appointment not found.");
+  if (existing) return response(existing.id, true);
   if (appointment.version !== input.appointmentVersion)
     fail(409, "This appointment changed. Refresh and review it.");
   const id = randomUUID(),
@@ -171,7 +184,7 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
       input.appointmentVersion,
       input.appliedCents,
       voucher.kind === "treatment" ? voucher.price_cents : input.appliedCents,
-      belgradeToday(),
+      today || belgradeToday(),
       JSON.stringify(appointmentView(appointment)),
       user.id,
       time,
@@ -188,7 +201,7 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
   }
   return response(id, false);
 }
-export async function reverseRedemption(db, user, id, body) {
+export async function reverseRedemption(db, user, id, body, today = null) {
   const input = {
     id: text(id, 100, "voucher use"),
     requestId: requestId(body.requestId),
@@ -201,6 +214,19 @@ export async function reverseRedemption(db, user, id, body) {
       400,
       "Confirm this correction. It restores voucher value and does not refund a payment.",
     );
+  if (today) {
+    const record = await one(
+      db,
+      `SELECT v.code, json_extract(r.appointment_json, '$.date') AS date
+       FROM voucher_redemptions r JOIN gift_vouchers v ON v.id=r.voucher_id WHERE r.id=?`,
+      id,
+    );
+    const code =
+      typeof body.voucherCode === "string" &&
+      body.voucherCode.trim().toUpperCase();
+    if (!record || (record.date !== today && record.code !== code))
+      fail(404, "Voucher use not found.");
+  }
   const hash = digest(JSON.stringify(input));
   if (await replay(db, "voucher_redemption_reversals", input.requestId, hash))
     return { ok: true, replayed: true };

@@ -1,5 +1,6 @@
 import { reportAccessRoutes, performanceApi } from "./report-access.mjs";
 import { loadPerformanceReport } from "./report-data.mjs";
+import { receptionToday } from "./reception-today.mjs";
 import { ensureAccountAccessSchema } from "./account-access-schema.mjs";
 import {
   loginIdentifier,
@@ -94,7 +95,12 @@ import {
   massagePackageWriteError,
 } from "./massage-packages.mjs";
 import { emailWebhook } from "./voucher-email.mjs";
-import { bonusInput, reportOptions, reportCSV } from "./reports.mjs";
+import {
+  belgradeToday,
+  bonusInput,
+  reportOptions,
+  reportCSV,
+} from "./reports.mjs";
 
 const now = () => new Date().toISOString();
 const json = (value, status = 200, headers = {}) =>
@@ -372,7 +378,7 @@ ON CONFLICT(therapist_id) DO UPDATE SET mode=excluded.mode,regular_rate=excluded
 }
 async function appointmentResponse(db, role, id, status) {
   const row = await one(db, APP_SELECT_FOR_BOOKING + " WHERE a.id=?", id);
-  return json({ appointment: projectAppointment(row, role) }, status);
+  return json({ appointment: projectAppointment(row, role, true) }, status);
 }
 async function saveAppointment(db, user, body, id) {
   requireRole(user, "owner", "reception");
@@ -414,15 +420,21 @@ async function saveAppointment(db, user, body, id) {
     integer(body.version, 1, 100000000, "record version");
     if (old.version !== body.version) fail(409, CONFLICT_MESSAGE);
   }
+  const date = isoDate(body.date),
+    today = belgradeToday();
+  // A closed day keeps the treatments it had, even when they are archived now.
+  const closedDay = date < today && (!old || old.date < today);
   const variant = await one(
     db,
     "SELECT * FROM services WHERE id=?",
     text(body.serviceId, 100, "treatment"),
   );
-  if (!variant || (!variant.active && variant.id !== old?.service_id))
+  if (
+    !variant ||
+    (!variant.active && variant.id !== old?.service_id && !closedDay)
+  )
     fail(400, "Choose an active treatment.");
-  const date = isoDate(body.date),
-    start = integer(body.start, 600, 1315, "start time"),
+  const start = integer(body.start, 600, 1315, "start time"),
     duration = integer(body.duration, 5, 720, "duration");
   if (start % 5 || duration % 5 || start + duration > 1320)
     fail(400, "Use 5-minute steps within 10:00–22:00.");
@@ -432,13 +444,10 @@ async function saveAppointment(db, user, body, id) {
   const serviceChanged = !old || old.service_id !== variant.id;
   let gross = serviceChanged ? variant.price_cents : old.gross_cents,
     net = serviceChanged ? variant.price_cents : old.net_cents;
-  if (user.role === "owner") {
-    if (body.grossCents !== undefined)
-      gross = integer(body.grossCents, 0, 100000000, "full price");
-    if (body.netCents !== undefined)
-      net = integer(body.netCents, 0, gross, "price after discount");
-  } else if (body.grossCents !== undefined || body.netCents !== undefined)
-    fail(403, "Only the owner can change financial values.");
+  if (body.grossCents !== undefined)
+    gross = integer(body.grossCents, 0, 100000000, "full price");
+  if (body.netCents !== undefined)
+    net = integer(body.netCents, 0, gross, "price after discount");
   if (net > gross) fail(400, "Discounted price cannot exceed the full price.");
   if (body.newClient && (id || body.clientId))
     fail(
@@ -709,7 +718,7 @@ async function routes(request, env) {
   if (photoMatch)
     return photoRoute(request, db, user, photoMatch[1], photoMatch[2]);
   if (path.startsWith("/api/sales/")) {
-    requireRole(user, "owner");
+    requireRole(user, "owner", "reception");
     await ensureMassagePackageSchema(db);
     return salesRoutes(request, env, user);
   }
@@ -717,6 +726,8 @@ async function routes(request, env) {
   if (packageResponse) return packageResponse;
   if (path.startsWith("/api/reports/voucher-import/"))
     return voucherSalesImportRoutes(request, db, user);
+  if (path === "/api/reports/today" && method === "GET")
+    return receptionToday(request, db, user);
   if (
     ["/api/reports/vouchers", "/api/reports/vouchers.csv"].includes(path) &&
     method === "GET"
@@ -748,7 +759,9 @@ async function routes(request, env) {
         color: s.color,
         active: !!s.active,
         version: s.version,
-        ...(user.role === "owner" ? { priceCents: s.price_cents } : {}),
+        ...(user.role === "owner" || user.role === "reception"
+          ? { priceCents: s.price_cents }
+          : {}),
       })),
     });
   }
@@ -901,7 +914,7 @@ async function routes(request, env) {
       to,
     );
     return json({
-      appointments: rows.map((a) => projectAppointment(a, user.role)),
+      appointments: rows.map((a) => projectAppointment(a, user.role, true)),
       blocks: await listCalendarBlocks(db, user.role, from, to),
       history: await loadCalendarHistory(db, { from, to }, user.role),
     });

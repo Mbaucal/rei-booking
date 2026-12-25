@@ -47,6 +47,7 @@ test("real Worker + D1: authenticated booking workflow, privacy and persistence"
       "tag-schema.mjs",
       "client-calendar-context.mjs",
       "client-staff-alert-schema.mjs",
+      "reception-today.mjs",
       "report-data.mjs",
       "treatment-colours.mjs",
       "history-preview.mjs",
@@ -658,7 +659,10 @@ test("real Worker + D1: authenticated booking workflow, privacy and persistence"
         const bonusCatalogue = (await request("/catalogue", session)).data;
         assert.ok(bonusCatalogue.therapists.every((t) => !("bonus" in t)));
         const catalogue = (await request("/catalogue", session)).data;
-        assert.equal("priceCents" in catalogue.services[0], false);
+        assert.equal(
+          "priceCents" in catalogue.services[0],
+          session === reception,
+        );
         assert.doesNotMatch(
           JSON.stringify(catalogue),
           /Private HR note|fullName|"email"/,
@@ -670,23 +674,177 @@ test("real Worker + D1: authenticated booking workflow, privacy and persistence"
         await request("/appointments?from=" + DATE, reception)
       ).data;
       assert.ok(receptionData.appointments.some((a) => a.clientName));
-      assert.equal("grossCents" in receptionData.appointments[0], false);
-      await create("/appointments", makeBooking({ start: 1080 }), reception);
+      assert.equal(receptionData.appointments[0].grossCents, 470000);
+      const { appointment } = await create(
+        "/appointments",
+        makeBooking({ start: 1080, grossCents: 400000, netCents: 380000 }),
+        reception,
+      );
+      assert.equal(appointment.grossCents, 400000);
+      assert.equal(appointment.netCents, 380000);
+      const edited = await request(
+        "/appointments/" + appointment.id,
+        reception,
+        "PUT",
+        { ...appointment, grossCents: 420000, netCents: 350000 },
+      );
+      assert.equal(edited.status, 200, JSON.stringify(edited.data));
+      assert.equal(edited.data.appointment.netCents, 350000);
+      const priceAudit = await db
+        .prepare(
+          "SELECT actor_id,before_json,after_json FROM audit_log WHERE entity_id=? AND action='update'",
+        )
+        .bind(appointment.id)
+        .first();
+      assert.equal(priceAudit.actor_id, receptionId);
+      assert.equal(JSON.parse(priceAudit.before_json).net, 380000);
+      assert.equal(JSON.parse(priceAudit.after_json).net, 350000);
       assert.equal(
         (
           await request(
             "/appointments",
             reception,
             "POST",
-            makeBooking({ start: 1140, grossCents: 1 }),
+            makeBooking({ start: 1140, grossCents: 1, netCents: 2 }),
           )
         ).status,
-        403,
+        400,
       );
       assert.equal(
         (await request("/therapists", reception, "POST", { name: "Denied" }))
           .status,
         403,
+      );
+    },
+  );
+  await t.test(
+    "owner and reception correct a closed day with a reason after staff and availability change",
+    async () => {
+      const date = "2024-12-14";
+      const therapist = await create("/therapists", {
+        name: "Former therapist",
+      });
+      const archived = await create("/services", {
+        name: "Archived treatment",
+        duration: 60,
+        priceCents: 450000,
+        color: "#4f8a78",
+      });
+      const correctionReason = "Correct a fictional closed day";
+      const { appointment: historical } = await create(
+        "/appointments",
+        makeBooking({
+          date,
+          therapistId: therapist.id,
+          roomId: "r2",
+          correctionReason,
+        }),
+      );
+      await create(
+        "/appointments",
+        makeBooking({ date, start: 720, roomId: "r2", correctionReason }),
+      );
+      const deactivate = await request(
+        "/therapists/" + therapist.id,
+        owner,
+        "PUT",
+        {
+          name: "Former therapist",
+          version: 1,
+          active: false,
+          timeOff: [date],
+        },
+      );
+      assert.equal(deactivate.status, 200, JSON.stringify(deactivate.data));
+      const archive = await request("/services/" + archived.id, owner, "PUT", {
+        name: "Archived treatment",
+        duration: 60,
+        priceCents: 450000,
+        color: "#4f8a78",
+        version: 1,
+        active: false,
+      });
+      assert.equal(archive.status, 200, JSON.stringify(archive.data));
+
+      const path = "/appointments/" + historical.id;
+      for (const session of [owner, reception]) {
+        const unexplained = await request(path, session, "PUT", {
+          ...historical,
+          status: "done",
+        });
+        assert.equal(unexplained.status, 400, JSON.stringify(unexplained.data));
+        assert.match(unexplained.data.error, /reason for correcting/);
+      }
+      const correction = await request(path, reception, "PUT", {
+        ...historical,
+        correctionReason,
+        start: 780,
+        serviceId: archived.id,
+        status: "done",
+        grossCents: 450000,
+        netCents: 400000,
+      });
+      assert.equal(correction.status, 200, JSON.stringify(correction.data));
+      const saved = correction.data.appointment;
+      assert.equal(saved.createdAt, historical.createdAt);
+      assert.equal(saved.therapistId, therapist.id);
+      assert.equal(saved.serviceName, "Archived treatment");
+      assert.equal(saved.start, 780);
+      assert.equal(saved.netCents, 400000);
+      assert.equal(saved.version, historical.version + 1);
+
+      const overlap = await request(path, owner, "PUT", {
+        ...saved,
+        start: 720,
+        correctionReason,
+      });
+      assert.equal(overlap.status, 409, JSON.stringify(overlap.data));
+      assert.match(overlap.data.error, /already booked/);
+      const stale = await request(path, owner, "PUT", {
+        ...historical,
+        correctionReason,
+      });
+      assert.equal(stale.status, 409, JSON.stringify(stale.data));
+      const future = await request(path, owner, "PUT", {
+        ...saved,
+        date: DATE,
+        status: "booked",
+        serviceId,
+        correctionReason,
+      });
+      assert.equal(future.status, 409, JSON.stringify(future.data));
+      assert.match(future.data.error, /not available/);
+      const forgotten = await create(
+        "/appointments",
+        makeBooking({
+          date,
+          therapistId: therapist.id,
+          serviceId: archived.id,
+          roomId: "r3",
+          status: "done",
+          correctionReason,
+        }),
+        reception,
+      );
+      assert.equal(forgotten.appointment.therapistId, therapist.id);
+      assert.equal(
+        (
+          await db
+            .prepare(
+              "SELECT min(minute) AS m FROM booking_slots WHERE appointment_id=?",
+            )
+            .bind(historical.id)
+            .first()
+        ).m,
+        780,
+      );
+      assert.equal(
+        (
+          await db
+            .prepare("SELECT count(*) AS n FROM calendar_correction_context")
+            .first()
+        ).n,
+        0,
       );
     },
   );

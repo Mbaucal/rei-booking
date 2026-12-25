@@ -162,6 +162,7 @@ function historyEdit(f, item) {
         bed: item.bed,
         requestState: item.requestState,
         note: "Fictional original Rei note",
+        ...(f.role === "owner" ? { grossCents: null, netCents: 470000 } : {}),
       },
     });
   return f.historyEdits.get(item.id);
@@ -1055,6 +1056,13 @@ try {
           "Fictional original Rei note",
         );
         assert.equal(await input("roomId").inputValue(), "");
+        if (device.isMobile) {
+          assert.equal(await input("grossCents").count(), 0);
+          assert.equal(await input("netCents").count(), 0);
+        } else {
+          assert.equal(await input("grossCents").inputValue(), "");
+          assert.equal(await input("netCents").inputValue(), "4700.00");
+        }
         await save.click();
         await form.waitFor({ state: "hidden" });
         assert.deepEqual(
@@ -1078,6 +1086,10 @@ try {
           await input("status").selectOption("no_show");
           await input("note").fill("Fictional edited Rei note");
           await input("roomId").selectOption("r1");
+          if (!device.isMobile) {
+            await input("grossCents").fill("5000");
+            await input("netCents").fill("4400");
+          }
           assert.equal(await input("bed").isEnabled(), true);
           assert.equal(await input("bed").inputValue(), "");
         };
@@ -1144,6 +1156,9 @@ try {
               status: "no_show",
               note: "Fictional edited Rei note",
               roomId: "r1",
+              ...(!device.isMobile
+                ? { grossCents: 500000, netCents: 440000 }
+                : {}),
             },
           },
         });
@@ -1154,6 +1169,11 @@ try {
         await page.locator(".is-imported-summary").waitFor();
         assert.match(await drawer.innerText(), /No Show/);
         assert.match(await drawer.innerText(), /Fictional room/);
+        if (!device.isMobile) {
+          await editButton.click();
+          assert.equal(await input("grossCents").inputValue(), "5000.00");
+          assert.equal(await input("netCents").inputValue(), "4400.00");
+        }
         await page.locator("#drawer-close").click();
         await selectMode(page, "rooms");
         await page
