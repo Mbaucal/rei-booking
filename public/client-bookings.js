@@ -13,11 +13,25 @@ const statuses = new Set([
 /** Native booking counts are lifetime totals, never inferred from page rows. */
 export function renderClientBookings(
   data,
-  { esc, prettyDate, clock, statusName, therapistName, roomName },
+  {
+    esc,
+    prettyDate,
+    clock,
+    statusName,
+    therapistName,
+    roomName,
+    canOpen = false,
+  },
 ) {
   const safe = (value) => esc(String(value ?? "")),
     summary = data.appointmentSummary,
-    pagination = data.appointmentPagination;
+    pagination = data.appointmentPagination,
+    heading = (a) => {
+      const time = `${safe(prettyDate(a.date))} · ${safe(clock(a.start))}`;
+      return canOpen
+        ? `<button type="button" class="client-booking-open" data-open-booking="${safe(a.id)}" data-booking-date="${safe(a.date)}" aria-label="Open booking, ${time}">${time}</button>`
+        : `<strong>${time}</strong>`;
+    };
   return `<section aria-label="Bookings in Rei">
     <h3 class="form-section">Bookings in Rei</h3>
     <strong>${count(summary.completed)} completed ${summary.completed === 1 ? "visit" : "visits"}</strong>
@@ -28,7 +42,7 @@ export function renderClientBookings(
       data.appointments
         .map(
           (a) =>
-            `<article data-client-booking="${safe(a.id)}"><strong>${safe(prettyDate(a.date))} · ${safe(clock(a.start))}</strong><p>${safe(a.serviceName)} · ${safe(a.duration)} min</p><p>${safe(therapistName(a.therapistId) || "Therapist unknown")} · ${safe(roomName(a.roomId) || "Room unknown")}</p><p><span class="status ${statuses.has(a.status) ? a.status : ""}">${safe(statusName(a.status))}</span>${a.requestedTherapistId ? " · ♥ Requested" : ""}</p></article>`,
+            `<article data-client-booking="${safe(a.id)}">${heading(a)}<p>${safe(a.serviceName)} · ${safe(a.duration)} min</p><p>${safe(therapistName(a.therapistId) || "Therapist unknown")} · ${safe(roomName(a.roomId) || "Room unknown")}</p><p><span class="status ${statuses.has(a.status) ? a.status : ""}">${safe(statusName(a.status))}</span>${a.requestedTherapistId ? " · ♥ Requested" : ""}</p></article>`,
         )
         .join("") || '<p class="hint">No appointments yet.</p>'
     }</div>
@@ -52,6 +66,7 @@ export function mountClientBookings({
   clientId,
   initialData,
   isCurrent,
+  onOpen,
 }) {
   let generation = 0,
     disposed = false,
@@ -64,6 +79,7 @@ export function mountClientBookings({
       statusName,
       therapistName,
       roomName,
+      canOpen: Boolean(onOpen),
     },
     current = (version) => !disposed && isCurrent() && version === generation,
     $ = (id) => root.querySelector(`#${id}`);
@@ -75,6 +91,27 @@ export function mountClientBookings({
     if (previous)
       previous.onclick = () => load(data.appointmentPagination.page - 1);
     if (next) next.onclick = () => load(data.appointmentPagination.page + 1);
+  }
+
+  function showError(error, retry) {
+    $("client-bookings-error").innerHTML =
+      `<p>${esc(String(error.message || "Bookings could not be loaded."))}</p><button type="button" class="btn" id="client-bookings-retry">Try again</button>`;
+    $("client-bookings-error").hidden = false;
+    $("client-bookings-retry").onclick = retry;
+  }
+
+  async function open(booking) {
+    if (busy || disposed || !isCurrent()) return;
+    const version = generation;
+    busy = true;
+    $("client-bookings-error").hidden = true;
+    try {
+      await onOpen(booking);
+    } catch (error) {
+      if (current(version)) showError(error, () => open(booking));
+    } finally {
+      busy = false;
+    }
   }
 
   async function load(page) {
@@ -100,10 +137,7 @@ export function mountClientBookings({
     } catch (error) {
       if (!current(version)) return;
       render(lastData);
-      $("client-bookings-error").innerHTML =
-        `<p>${esc(String(error.message || "Bookings could not be loaded."))}</p><button type="button" class="btn" id="client-bookings-retry">Try again</button>`;
-      $("client-bookings-error").hidden = false;
-      $("client-bookings-retry").onclick = () => load(page);
+      showError(error, () => load(page));
     } finally {
       if (current(version)) {
         busy = false;
@@ -113,10 +147,20 @@ export function mountClientBookings({
     }
   }
 
+  if (onOpen)
+    root.onclick = (event) => {
+      const button = event.target.closest?.("[data-open-booking]");
+      if (button)
+        void open({
+          id: button.dataset.openBooking,
+          date: button.dataset.bookingDate,
+        });
+    };
   render(initialData);
   return () => {
     disposed = true;
     generation++;
+    root.onclick = null;
     for (const id of [
       "client-bookings-prev",
       "client-bookings-next",

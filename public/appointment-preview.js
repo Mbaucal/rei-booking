@@ -13,6 +13,7 @@ import {
 } from "./calendar-event.js";
 import { renderTagSummary } from "./tag-editor.js";
 import { leadingGraphemes } from "./display-text.js";
+import { isReleasedBooking } from "./booking-status.js";
 
 const escape = (value) =>
   String(value ?? "").replace(
@@ -58,6 +59,25 @@ export function appointmentTagIndicator({
 const tagsRegion =
   '<div class="appointment-preview-tags tag-groups tag-summary" aria-live="polite"><p class="hint">Loading tags…</p></div>';
 
+// Cancelled and no-show bookings are outside the schedule: they can be restored,
+// not moved. Details opened away from their calendar day link to that day.
+function actionsHTML(a, { inCalendar, clientLink }) {
+  const released = isReleasedBooking(a);
+  const action = (id, label, extra = "") =>
+    `<button class="btn${extra}" type="button" id="appointment-summary-${id}">${label}</button>`;
+  return `<div class="appointment-summary-actions">${[
+    released ? action("restore", "Restore booking", " primary") : "",
+    action("edit", "Edit appointment", released ? "" : " primary"),
+    !released && !inCalendar ? action("show", "Show in calendar") : "",
+    inCalendar && ["booked", "confirmed"].includes(a.status)
+      ? action("reschedule", "Reschedule")
+      : "",
+    clientLink && a.clientId
+      ? action("client", "Open client profile", " appointment-profile-action")
+      : "",
+  ].join("")}</div>`;
+}
+
 // Whitelist again at rendering time, including when a caller accidentally passes
 // an owner-shaped object to a therapist or reception view. No client fetches.
 export function appointmentDetailsHTML(
@@ -69,6 +89,8 @@ export function appointmentDetailsHTML(
     clientContext = null,
     showClientName = true,
     showTags = false,
+    inCalendar = true,
+    clientLink = true,
   },
 ) {
   if (isImportedAppointment(appointment))
@@ -116,7 +138,7 @@ export function appointmentDetailsHTML(
     ${requested ? `<p class="appointment-request ${fulfilled ? "is-fulfilled" : "is-reassigned"}">${requestedTherapistHeart()}<span><strong>${escape(requestedName)} requested</strong>${!fulfilled ? `<small>Assigned to ${escape(therapist)}</small>` : ""}</span></p>` : '<p class="appointment-no-request">No specific therapist request</p>'}
     ${!preview && operator && a.note ? `<section class="appointment-summary-note"><span class="appointment-detail-label">Appointment note</span><p>${escape(a.note)}</p></section>` : ""}
     ${!preview && operator && a.createdAt && !Number.isNaN(Date.parse(a.createdAt)) ? `<p class="appointment-created">Booked on ${escape(new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: "Europe/Belgrade" }).format(new Date(a.createdAt)))}</p>` : ""}
-    ${!preview && operator ? `<div class="appointment-summary-actions"><button class="btn primary" type="button" id="appointment-summary-edit">Edit appointment</button>${["booked", "confirmed"].includes(a.status) ? '<button class="btn" type="button" id="appointment-summary-reschedule">Reschedule</button>' : ""}${a.clientId ? '<button class="btn appointment-profile-action" type="button" id="appointment-summary-client">Open client profile</button>' : ""}</div>` : ""}
+    ${!preview && operator ? actionsHTML(a, { inCalendar, clientLink }) : ""}
   </article>`;
 }
 

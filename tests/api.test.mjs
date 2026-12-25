@@ -528,7 +528,44 @@ test("real Worker + D1: authenticated booking workflow, privacy and persistence"
       );
       assert.equal(cancelled.status, 200);
       assert.ok(cancelled.data.appointment.cancelledAt);
-      await create("/appointments", makeBooking({ start: 900 }));
+      const taken = (await create("/appointments", makeBooking({ start: 900 })))
+        .appointment;
+
+      // A booking cancelled by mistake can come back while its time is free.
+      const restore = () =>
+        request("/appointments/" + made.id, owner, "PUT", {
+          ...cancelled.data.appointment,
+          status: "booked",
+        });
+      const summary = async () =>
+        (await request("/clients/" + made.clientId, owner)).data
+          .appointmentSummary;
+      assert.equal((await restore()).status, 409);
+      assert.deepEqual(await summary(), {
+        total: 1,
+        completed: 0,
+        cancelled: 1,
+        noShow: 0,
+      });
+      assert.equal(
+        (
+          await request("/appointments/" + taken.id, owner, "PUT", {
+            ...taken,
+            status: "no_show",
+          })
+        ).status,
+        200,
+      );
+      const restored = await restore();
+      assert.equal(restored.status, 200);
+      assert.equal(restored.data.appointment.status, "booked");
+      assert.equal(restored.data.appointment.cancelledAt, null);
+      assert.deepEqual(await summary(), {
+        total: 1,
+        completed: 0,
+        cancelled: 0,
+        noShow: 0,
+      });
     },
   );
   await t.test(

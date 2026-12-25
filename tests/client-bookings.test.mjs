@@ -274,3 +274,50 @@ test("closing the profile or changing the current client ignores delayed page re
     cleanup();
   }
 });
+
+test("profile rows open their booking, and a failed opening can be tried again", async () => {
+  const root = rootElement(),
+    opened = [];
+  assert.doesNotMatch(
+    renderClientBookings(data(), display),
+    /data-open-booking/,
+  );
+  let failure = new Error("<b>Booking moved</b>");
+  const cleanup = mountClientBookings({
+    root,
+    ...display,
+    clientId: "client-a",
+    initialData: data(),
+    isCurrent: () => true,
+    api: async () => data(),
+    onOpen: async (booking) => {
+      opened.push(booking);
+      if (failure) throw failure;
+    },
+  });
+  assert.match(
+    root.innerHTML,
+    /data-open-booking="booking-one" data-booking-date="2026-01-01" aria-label="Open booking, 2026-01-01 · 10:00"/,
+  );
+  const button = {
+    dataset: { openBooking: "booking-one", bookingDate: "2026-01-01" },
+  };
+  const click = (match) =>
+    root.onclick({ target: { closest: () => (match ? button : null) } });
+  click(false);
+  assert.deepEqual(opened, []);
+  click(true);
+  click(true);
+  assert.deepEqual(opened, [{ id: "booking-one", date: "2026-01-01" }]);
+  await tick();
+  const error = root.querySelector("#client-bookings-error");
+  assert.equal(error.hidden, false);
+  assert.match(error.innerHTML, /&lt;b&gt;Booking moved/);
+  failure = null;
+  root.querySelector("#client-bookings-retry").onclick();
+  await tick();
+  assert.equal(opened.length, 2);
+  assert.equal(error.hidden, true);
+  cleanup();
+  assert.equal(root.onclick, null);
+});

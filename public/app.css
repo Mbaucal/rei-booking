@@ -174,7 +174,8 @@ textarea {
   background: #e6eee6;
   color: var(--green);
 }
-.status.cancelled {
+.status.cancelled,
+.status.no_show {
   color: #943b35;
   background: #f8e5df;
 }
@@ -334,6 +335,78 @@ main {
   flex-wrap: wrap;
   color: var(--muted);
   border-bottom: 1px solid var(--line);
+}
+.calendar-meta .btn.link {
+  min-height: 0;
+  margin-right: auto;
+  padding: 0;
+  color: var(--ink);
+  font-size: inherit;
+}
+.released-bookings {
+  display: grid;
+  gap: 10px;
+  margin: 18px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.released-booking {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px 14px;
+  width: 100%;
+  min-height: 64px;
+  padding: 11px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+  color: var(--ink);
+  font: inherit;
+  text-align: start;
+}
+.released-booking:hover {
+  border-color: var(--control);
+  background: #f7f8f0;
+}
+.released-booking-time {
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.released-booking-details {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.released-booking-details strong {
+  color: var(--green-dark);
+}
+.released-booking-details span {
+  color: var(--muted);
+  font-size: 12px;
+}
+.booking-status-form {
+  display: grid;
+  gap: 18px;
+}
+.booking-status-summary {
+  display: grid;
+  gap: 4px;
+  padding: 14px 16px;
+  border: 1px solid #d6ddcf;
+  border-left: 4px solid var(--green);
+  border-radius: 10px;
+  background: #f0f3eb;
+  color: var(--green-dark);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.booking-status-summary strong {
+  font-size: 16px;
+}
+.booking-status-form .calendar-correction-field {
+  margin-top: 0;
 }
 .booking-availability {
   padding: 12px 14px;
@@ -1150,6 +1223,30 @@ tr:last-child td {
   border-radius: 8px;
   padding: 14px;
 }
+.client-booking-open {
+  position: static;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  font-weight: 700;
+  text-align: start;
+}
+/* The whole row opens the booking; the button keeps the keyboard and its name. */
+.client-booking-open::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 8px;
+}
+.history article:has(.client-booking-open) {
+  position: relative;
+}
+.history article:has(.client-booking-open):hover {
+  border-color: var(--control);
+  background: #f7f8f0;
+}
 .history article p {
   font-size: 12px;
   color: var(--muted);
@@ -1167,6 +1264,20 @@ tr:last-child td {
   border-radius: 10px;
   max-width: 90vw;
   font-size: 13px;
+}
+.toast-action {
+  margin: -8px -8px -8px 10px;
+  min-height: 36px;
+  padding: 6px 12px;
+  border: 0;
+  border-radius: 7px;
+  background: #ffffff1f;
+  color: white;
+  font: inherit;
+  font-weight: 700;
+}
+.toast-action:hover {
+  background: #ffffff38;
 }
 .login-screen {
   display: grid;
@@ -2683,9 +2794,26 @@ body:has(.is-rescheduling) .calendar-today-floating {
     min-height: 48px;
   }
 }
+.calendar-event.is-highlighted {
+  z-index: 3;
+  outline: 3px solid var(--gold);
+  outline-offset: 1px;
+  animation: calendar-highlight 2.4s ease-out;
+}
+@keyframes calendar-highlight {
+  70% {
+    outline-color: var(--gold);
+  }
+  100% {
+    outline-color: transparent;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   .calendar-event {
     transition: none;
+  }
+  .calendar-event.is-highlighted {
+    animation: none;
   }
 }
 

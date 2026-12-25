@@ -54,6 +54,14 @@ import { renderHistorySalon } from "./history-salon.js";
 import { renderHistoryLinking } from "./history-linking.js";
 import { mountClientHistory } from "./client-history.js";
 import { mountClientBookings } from "./client-bookings.js";
+import {
+  bookingStatusChange,
+  bookingStatusFormHTML,
+  isReleasedBooking,
+  releasedBookings,
+  releasedBookingsHTML,
+  restoredBookingStatus,
+} from "./booking-status.js";
 import { renderMonthly } from "./monthly.js";
 import { avatar, mountPhotoEditor } from "./photos.js";
 import { openVoucherRedemption } from "./voucher-redemption.js";
@@ -131,6 +139,10 @@ const prettyDate = (value) =>
     year: "numeric",
     timeZone: "UTC",
   }).format(new Date(value + "T12:00:00Z"));
+const nowMinute = () => {
+  const { hour, minute } = dateParts();
+  return Number(hour) * 60 + Number(minute);
+};
 const stamp = (value) =>
   new Intl.DateTimeFormat("en-GB", {
     dateStyle: "medium",
@@ -216,11 +228,24 @@ const opts = (items, value, empty = "") =>
     .join("");
 const input = (name, label, value = "", type = "text", extra = "") =>
   `<label><span>${label}</span><input name="${name}" type="${type}" value="${esc(value)}" ${extra}></label>`;
-function toast(message) {
-  $("toast").textContent = message;
-  $("toast").hidden = false;
+function toast(message, action = null) {
+  const root = $("toast"),
+    session = sessionEpoch;
+  root.textContent = message;
+  if (action) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "toast-action";
+    button.textContent = action.label;
+    button.onclick = () => {
+      root.hidden = true;
+      if (session === sessionEpoch) action.run();
+    };
+    root.append(button);
+  }
+  root.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => ($("toast").hidden = true), 4500);
+  toastTimer = setTimeout(() => (root.hidden = true), action ? 10000 : 4500);
 }
 async function api(path, { method = "GET", body } = {}) {
   if (
@@ -1092,10 +1117,14 @@ function bindCalendarDisplayControls(prefix) {
 }
 function calendarOptions() {
   if (!state.user || state.page !== "calendar") return;
+  const releasedCount =
+    operator() && state.calendarDataDate === state.date
+      ? releasedBookings(state.appointments).length
+      : 0;
   showDrawer(
     "Calendar view",
     "View and options",
-    `<div class="calendar-mobile-options">${calendarDisplayControls("mobile-calendar")}<div class="mobile-menu-list">${[
+    `<div class="calendar-mobile-options">${releasedCount ? `<button type="button" class="btn" id="mobile-calendar-released">${releasedBookingsLabel(releasedCount)}</button>` : ""}${calendarDisplayControls("mobile-calendar")}<div class="mobile-menu-list">${[
       ["all", "All resources"],
       ["therapists", "Therapists"],
       ["rooms", "Rooms"],
@@ -1109,6 +1138,8 @@ function calendarOptions() {
       )}</div><button type="button" class="btn" id="mobile-calendar-refresh">Refresh calendar</button><h3>Treatments and calendar key</h3><div class="legend calendar-options-legend">${calendarLegendHTML()}</div></div>`,
   );
   bindCalendarDisplayControls("mobile-calendar");
+  if (releasedCount)
+    $("mobile-calendar-released").onclick = releasedBookingsDrawer;
   $("drawer-content")
     .querySelectorAll("[data-mobile-mode]")
     .forEach((button) => {
@@ -1195,7 +1226,7 @@ function renderCalendarShell() {
       )
       .join(
         "",
-      )}</div><button class="btn" id="calendar-refresh">Refresh</button><div class="calendar-display-options">${calendarDisplayControls("calendar")}</div></div></div>${operator() ? '<div class="calendar-add-actions"><button class="btn" id="calendar-block-add">Add blocked time</button><button class="btn primary" id="appointment-add">+ Add appointment</button></div>' : ""}</div><div class="calendar-card${operator() && !showCalendarClientNames() ? " hide-client-names" : ""}"><div class="calendar-meta"><span id="calendar-summary"></span><span>${operator() ? "Book in 15-minute steps · move in 5-minute steps · hold on touch" : "Full salon schedule · requested · read-only"}</span></div><div class="empty" id="calendar-load-state" hidden><p id="calendar-load-message" role="status"></p><button type="button" class="btn" id="calendar-load-retry" hidden>Try again</button></div><div class="calendar-scroll" id="calendar-scroll"><div class="calendar-grid" id="calendar-grid"><div class="calendar-headers" id="calendar-headers"></div><div class="calendar-body" id="calendar-body"></div></div></div></div><button class="btn calendar-today-floating" id="calendar-today-floating" aria-label="Return to today" ${state.date === today() ? "hidden" : ""}><svg width="21" height="21" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 2v4m8-4v4M3 9h18M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M9 15h6m-3-3v6" fill="none" stroke="currentColor" stroke-width="1.7"/></svg><span>Today</span></button><div class="legend">${calendarLegendHTML()}</div>`;
+      )}</div><button class="btn" id="calendar-refresh">Refresh</button><div class="calendar-display-options">${calendarDisplayControls("calendar")}</div></div></div>${operator() ? '<div class="calendar-add-actions"><button class="btn" id="calendar-block-add">Add blocked time</button><button class="btn primary" id="appointment-add">+ Add appointment</button></div>' : ""}</div><div class="calendar-card${operator() && !showCalendarClientNames() ? " hide-client-names" : ""}"><div class="calendar-meta"><span id="calendar-summary"></span>${operator() ? '<button type="button" class="btn link" id="calendar-released" aria-haspopup="dialog" hidden></button>' : ""}<span>${operator() ? "Book in 15-minute steps · move in 5-minute steps · hold on touch" : "Full salon schedule · requested · read-only"}</span></div><div class="empty" id="calendar-load-state" hidden><p id="calendar-load-message" role="status"></p><button type="button" class="btn" id="calendar-load-retry" hidden>Try again</button></div><div class="calendar-scroll" id="calendar-scroll"><div class="calendar-grid" id="calendar-grid"><div class="calendar-headers" id="calendar-headers"></div><div class="calendar-body" id="calendar-body"></div></div></div></div><button class="btn calendar-today-floating" id="calendar-today-floating" aria-label="Return to today" ${state.date === today() ? "hidden" : ""}><svg width="21" height="21" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 2v4m8-4v4M3 9h18M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M9 15h6m-3-3v6" fill="none" stroke="currentColor" stroke-width="1.7"/></svg><span>Today</span></button><div class="legend">${calendarLegendHTML()}</div>`;
   if (previousScroll) {
     $("calendar-scroll").dataset.initialized = "true";
     // The full grid has not been rendered yet; restore once its height exists.
@@ -1226,6 +1257,7 @@ function renderCalendarShell() {
   };
   $("calendar-view-options").onclick = calendarOptions;
   if (operator()) {
+    $("calendar-released").onclick = releasedBookingsDrawer;
     $("appointment-add").onclick = () => appointmentDialog();
     $("calendar-block-add").onclick = () => calendarBlockDialog();
   }
@@ -1386,6 +1418,11 @@ function renderCalendar() {
   );
   $("calendar-summary").textContent =
     `${prettyDate(state.date)} · ${counts.appointments} appointments${counts.imported ? ` · ${counts.imported} imported` : ""}`;
+  if ($("calendar-released")) {
+    const count = releasedBookings(state.appointments).length;
+    $("calendar-released").hidden = !count;
+    $("calendar-released").textContent = releasedBookingsLabel(count);
+  }
   if (
     state.mode === "rooms" &&
     state.history.appointments.some((a) => !a.roomId)
@@ -1654,7 +1691,7 @@ function updateClock() {
     $("calendar-today-floating").hidden =
       state.date === today() || !!calendarReschedule?.isActive();
   if (!$("now-line")) return;
-  const m = Number(p.hour) * 60 + Number(p.minute);
+  const m = nowMinute();
   $("now-line").hidden = state.date !== today() || m < START || m >= END;
   $("now-line").style.top = calendarTop(m) + "px";
   $("now-time").textContent = clock(m);
@@ -1857,6 +1894,7 @@ async function appointmentDialog(existing = null, defaults = {}) {
   });
   const updateClientContext = () =>
     setClientContext(selectedTagClient().id || null);
+  form.elements.correctionReason.value = defaults.correctionReason || "";
   const correctionFields = mountCalendarCorrectionField(
     form,
     today,
@@ -2084,11 +2122,14 @@ async function appointmentDialog(existing = null, defaults = {}) {
         body.payment.requestId = packageSubmission.requestId;
       }
       availability?.suspend();
+      let saved;
       try {
-        await api("/appointments" + (existing ? "/" + existing.id : ""), {
-          method: existing ? "PUT" : "POST",
-          body,
-        });
+        saved = (
+          await api("/appointments" + (existing ? "/" + existing.id : ""), {
+            method: existing ? "PUT" : "POST",
+            body,
+          })
+        )?.appointment;
       } catch (error) {
         if (isCurrent() && formCurrent()) void availability?.resume();
         throw error;
@@ -2096,7 +2137,17 @@ async function appointmentDialog(existing = null, defaults = {}) {
       if (!isCurrent() || !formCurrent()) return;
       closeDrawer();
       await loadCalendar();
-      toast("Appointment saved.");
+      if (existing && !isReleasedBooking(existing) && isReleasedBooking(saved))
+        toast(
+          saved.status === "cancelled"
+            ? "Appointment cancelled."
+            : "Appointment marked as no-show.",
+          {
+            label: "Undo",
+            run: () => undoBookingStatus(saved, existing.status),
+          },
+        );
+      else toast("Appointment saved.");
     },
     "Save appointment",
   );
@@ -2619,8 +2670,11 @@ async function importedAppointmentDialog(a) {
   );
 }
 
-function appointmentDetails(a) {
+// Another list or profile can open these details: `back` returns to it, and
+// `afterStatus` reopens it once a restored booking changed what it shows.
+function appointmentDetails(a, options = {}) {
   if (!a) return;
+  const { back = null, backLabel = "Back", fromClient = false } = options;
   const imported = isImportedAppointment(a);
   showDrawer(
     imported ? "Imported appointment" : "Appointment",
@@ -2634,8 +2688,16 @@ function appointmentDetails(a) {
           role: state.user.role,
           catalogue: state.catalogue,
           variant: "summary",
+          inCalendar:
+            state.page === "calendar" && state.calendarDataDate === a.date,
+          clientLink: !fromClient,
         }),
   );
+  if (back) {
+    $("drawer-footer").innerHTML =
+      `<button class="btn" type="button" id="appointment-details-back">${esc(backLabel)}</button>`;
+    $("appointment-details-back").onclick = back;
+  }
   if (operator() && !imported) {
     const client = $("drawer-content").querySelector(
         ".appointment-summary-client",
@@ -2691,12 +2753,146 @@ function appointmentDetails(a) {
       importedAppointmentDialog(a).catch(showAppError);
   if ($("appointment-summary-client"))
     $("appointment-summary-client").onclick = () =>
-      clientProfile(a.clientId, () => appointmentDetails(a));
+      clientProfile(a.clientId, () => appointmentDetails(a, options));
   if ($("appointment-summary-reschedule"))
     $("appointment-summary-reschedule").onclick = () => {
       closeDrawer();
       calendarReschedule?.begin(a.id);
     };
+  if ($("appointment-summary-show"))
+    $("appointment-summary-show").onclick = () =>
+      showBookingInCalendar(a).catch(showAppError);
+  if ($("appointment-summary-restore"))
+    $("appointment-summary-restore").onclick = () =>
+      restoreBookingDialog(a, options);
+}
+const releasedBookingsLabel = (count) => `Cancelled and no-show (${count})`;
+function releasedBookingsDrawer() {
+  if (!operator() || state.calendarDataDate !== state.date) return;
+  const bookings = releasedBookings(state.appointments);
+  if (!bookings.length) {
+    closeDrawer();
+    return;
+  }
+  showDrawer(
+    "Cancelled and no-show",
+    prettyDate(state.date),
+    `<p class="hint">These bookings no longer hold a time in the calendar. Open one to see its details or restore it.</p>${releasedBookingsHTML(
+      bookings,
+      {
+        esc,
+        clock,
+        statusName,
+        therapistName: (id) => therapist(id)?.name || "Unknown therapist",
+      },
+    )}`,
+  );
+  $("drawer-content")
+    .querySelectorAll("[data-released-booking]")
+    .forEach((button) => {
+      button.onclick = () =>
+        appointmentDetails(
+          bookings.find((a) => a.id === button.dataset.releasedBooking),
+          { back: releasedBookingsDrawer, backLabel: "Back to list" },
+        );
+    });
+}
+function restoreBookingDialog(a, { afterStatus = null, selected } = {}) {
+  if (!operator()) return;
+  const statuses = ["booked", "confirmed", "done"];
+  showDrawer(
+    "Restore booking",
+    prettyDate(a.date),
+    bookingStatusFormHTML(a, {
+      esc,
+      clock,
+      statusName,
+      therapistName: (id) => therapist(id)?.name || "Unknown therapist",
+      roomName: (id) => room(id)?.name || "Unknown room",
+      label: "Restore as",
+      statuses,
+      selected:
+        selected ||
+        restoredBookingStatus(a, { today: today(), minute: nowMinute() }),
+      reasonField: calendarCorrectionField("booking-status-reason"),
+      errorField: errorBox(),
+    }),
+  );
+  const form = $("booking-status-form"),
+    edit = $("booking-status-edit"),
+    correction = mountCalendarCorrectionField(form, today, a.date);
+  // The old time may be taken by now. The full form can move the booking.
+  edit.onclick = () =>
+    appointmentDialog(
+      { ...a, status: form.elements.status.value },
+      { correctionReason: form.elements.correctionReason.value },
+    ).catch(showAppError);
+  bindForm(
+    "booking-status-form",
+    async (fd, current) => {
+      const status = fd.get("status"),
+        extra = correction(fd);
+      try {
+        await saveBookingStatus(a, status, extra);
+      } catch (error) {
+        if (current() && error.status === 409) edit.hidden = false;
+        throw error;
+      }
+      if (!current()) return;
+      await bookingStatusSaved(a, "Booking restored.", { afterStatus });
+    },
+    "Restore booking",
+  );
+}
+async function saveBookingStatus(a, status, extra) {
+  const { appointment } = await api(
+    "/appointments/" + encodeURIComponent(a.id),
+    { method: "PUT", body: bookingStatusChange(a, status, extra) },
+  );
+  return appointment;
+}
+async function bookingStatusSaved(a, message, { afterStatus = null } = {}) {
+  if (afterStatus) afterStatus();
+  else closeDrawer();
+  if (state.page === "calendar" && state.date === a.date) {
+    await loadCalendar();
+    if (!afterStatus) highlightCalendarBooking(a.id);
+  }
+  toast(message);
+}
+// One tap puts back a booking that was cancelled by mistake a moment ago.
+async function undoBookingStatus(saved, status) {
+  if (!operator()) return;
+  if (requiresCalendarCorrection(today(), saved.date)) {
+    restoreBookingDialog(saved, { selected: status });
+    return;
+  }
+  try {
+    await saveBookingStatus(saved, status);
+    await bookingStatusSaved(saved, "Booking restored.");
+  } catch (error) {
+    toast(error.message);
+  }
+}
+function highlightCalendarBooking(id) {
+  const cards = [
+    ...($("calendar-body")?.querySelectorAll("[data-appointment]") || []),
+  ].filter((card) => card.dataset.appointment === id);
+  cards[0]?.scrollIntoView({ block: "center", inline: "nearest" });
+  for (const card of cards) card.classList.add("is-highlighted");
+  setTimeout(() => {
+    for (const card of cards) card.classList.remove("is-highlighted");
+  }, 2400);
+}
+async function showBookingInCalendar(a) {
+  closeDrawer();
+  if (state.page === "calendar") await changeCalendarDate(a.date);
+  else {
+    state.date = a.date;
+    await setPage("calendar");
+  }
+  if (state.page === "calendar" && state.calendarDataDate === a.date)
+    highlightCalendarBooking(a.id);
 }
 
 async function renderClients() {
@@ -2879,6 +3075,26 @@ async function clientProfile(id, back = null) {
       clientId: c.id,
       initialData: profile,
       isCurrent: () => bookingsRoot.isConnected && isProfileCurrent(),
+      onOpen: async ({ id: bookingId, date }) => {
+        // Load the day again: the profile rows carry no prices, and the booking
+        // may have changed since this profile was opened.
+        const { appointments } = await api(
+          `/appointments?from=${date}&to=${date}`,
+        );
+        if (!isProfileCurrent()) return;
+        const booking = appointments.find((a) => a.id === bookingId);
+        if (!booking)
+          throw new Error(
+            "This booking was moved to another day. Open the client again to refresh the list.",
+          );
+        const reopen = () => clientProfile(c.id, back);
+        appointmentDetails(booking, {
+          back: reopen,
+          backLabel: "Back to client",
+          fromClient: true,
+          afterStatus: reopen,
+        });
+      },
     });
     clientHistoryCleanup = mountClientHistory({
       root: historyRoot,
