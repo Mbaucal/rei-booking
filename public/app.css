@@ -264,8 +264,16 @@ select:not([multiple]) {
   display: flex;
   min-height: 100vh;
 }
+/* Stays in view on a long page, with the account and Sign out at its end. */
 .rail {
+  position: sticky;
+  top: 0;
+  align-self: flex-start;
   width: 200px;
+  height: 100vh;
+  height: 100dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   flex-shrink: 0;
   background:
     radial-gradient(120% 60% at 0% 0%, #2a4d41 0%, transparent 60%),
@@ -1423,7 +1431,7 @@ tr:last-child td {
 }
 /* Beside an open drawer where there is room, otherwise above its buttons. */
 .drawer > .toast {
-  bottom: calc(86px + env(safe-area-inset-bottom));
+  bottom: calc(var(--drawer-footer, 74px) + 12px);
 }
 @media (min-width: 960px) {
   .drawer > .toast {
@@ -1565,6 +1573,15 @@ tr:last-child td {
   .drawer-content {
     padding: 20px;
   }
+  .drawer > footer {
+    flex-wrap: wrap;
+    padding-inline: 20px;
+  }
+  .drawer > footer > .btn {
+    flex: 1 1 auto;
+    justify-content: center;
+    white-space: nowrap;
+  }
   .fields {
     gap: 13px;
   }
@@ -1607,6 +1624,11 @@ tr:last-child td {
 }
 .report-period {
   margin: 14px 0;
+}
+@media (max-width: 700px) {
+  #report-period {
+    min-height: 2lh;
+  }
 }
 .report-metrics {
   display: grid;
@@ -1808,6 +1830,10 @@ tr:last-child td {
   }
 }
 
+/* Export CSV waits below the screen instead of being pushed there. */
+#voucher-report-results[aria-busy="true"] {
+  min-height: 80vh;
+}
 /* Net sales lead and the four amounts behind them follow. An amount never
    breaks in the middle, so its size depends on the width of its card. */
 #voucher-report-metrics,
@@ -2400,6 +2426,11 @@ tr:last-child td {
   border-radius: 12px;
   background: #faf6ef;
   margin: 16px 0;
+}
+.voucher-preview.is-loading,
+.voucher-preview.is-loading ~ *,
+.voucher-detail-overview:has(> .is-loading) ~ * {
+  visibility: hidden;
 }
 .voucher-detail,
 .voucher-detail-overview,
@@ -3167,6 +3198,12 @@ tr:last-child td {
 .appointment-summary-package dd {
   overflow-wrap: anywhere;
 }
+.appointment-summary-package small {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 11px;
+}
 .appointment-summary-resources dd {
   margin: 0;
   color: var(--green-dark);
@@ -3228,23 +3265,19 @@ tr:last-child td {
   font-size: 13px;
   line-height: 1.6;
 }
+/* In the footer: one row where there is room, otherwise two. */
 .appointment-summary-actions {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
   gap: 10px;
-  padding-top: 6px;
-}
-.appointment-summary-actions > .btn:only-child,
-.appointment-summary-actions
-  > .btn:first-child:has(+ .appointment-profile-action),
-.appointment-profile-action {
-  grid-column: 1 / -1;
 }
 /* The drawer's own heading already names the day. */
 .drawer .appointment-summary-date {
   display: none;
 }
 .appointment-summary-actions > .btn {
+  flex: 1 1 auto;
   justify-content: center;
   min-height: 46px;
   font-size: 13px;
@@ -3499,10 +3532,6 @@ body:has(.is-rescheduling) .calendar-today-floating {
   flex-direction: column;
   min-height: 0;
   padding: 16px 20px 10px;
-}
-.shell[data-page="calendar"] > .rail {
-  overflow-y: auto;
-  overscroll-behavior: contain;
 }
 .shell[data-page="calendar"] .calendar-page-top {
   flex-shrink: 0;
@@ -3993,9 +4022,6 @@ body:has(.is-rescheduling) .calendar-today-floating {
   }
   .drawer:has(.booking-form) > footer .btn {
     min-height: 48px;
-  }
-  .drawer:has(.booking-form) #form-save {
-    flex: 1;
   }
 }
 

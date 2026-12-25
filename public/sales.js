@@ -106,13 +106,22 @@ export async function renderSales(ctx) {
     const frame = $("voucher-preview");
     if (!frame) return;
     // The card sets the height: no empty space under a short gift and no
-    // second scrollbar for a long one.
+    // second scrollbar for a long one. What follows appears once the height is
+    // known, so that no button moves away from under a finger.
+    const ready = () => frame.classList.remove("is-loading");
+    const late = setTimeout(ready, 1500);
+    frame.classList.add("is-loading");
     frame.onload = () => {
       const card = frame.contentDocument?.body;
-      if (card)
-        new ResizeObserver(() => {
+      if (card) {
+        const fit = () => {
           frame.style.height = `${card.offsetHeight + 2}px`;
-        }).observe(card);
+        };
+        fit();
+        new ResizeObserver(fit).observe(card);
+      }
+      clearTimeout(late);
+      ready();
     };
     frame.srcdoc = html;
   }

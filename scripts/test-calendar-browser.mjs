@@ -317,7 +317,7 @@ const server = createServer(async (req, res) => {
         query: url.search,
         method: req.method,
       });
-      if (url.pathname === "/api/session" && !f.authenticated)
+      if (!f.authenticated && url.pathname !== "/api/login")
         return json({ error: "Fictional signed-out session" }, 401);
       if (url.pathname === "/api/login") {
         const body = await accessBody(req),
@@ -2137,7 +2137,16 @@ try {
       await page.locator("#use-this-voucher").click();
       const use = page.locator("#voucher-use");
       await use.getByText(older.serviceName, { exact: true }).waitFor();
-      assert.equal(await use.locator('input[type="date"]').inputValue(), date);
+      const day = use.locator('input[type="date"]');
+      assert.equal(await day.inputValue(), date);
+      // A date typed by hand changes several times before it is complete.
+      await day.focus();
+      await day.evaluate((input) => input.dispatchEvent(new Event("change")));
+      assert.equal(
+        await day.evaluate((input) => document.activeElement === input),
+        true,
+        "The date field keeps the cursor",
+      );
       await use.locator("[data-select]").selectOption(completed.id);
       await use.locator('[name="amount"]').fill("1200.50");
       await use.locator('[name="confirmed"]').check();
@@ -3701,6 +3710,168 @@ try {
         assert.equal(f.writes.length, 5);
       },
     );
+  for (const device of [desktop, phone])
+    await scenario(
+      "an ended session keeps the open form, its text and its place",
+      device,
+      async ({ page, f, open }) => {
+        f.appointments = [booking("visit", "tA", "r1", 0, 960)];
+        await open();
+        const scroll = page.locator("#calendar-scroll"),
+          card = page.locator('[data-appointment="visit"]').first();
+        await card.click();
+        await page.locator("#appointment-summary-edit").click();
+        const note = control(page, "note");
+        await note.fill("Fictional note typed before the session ended");
+        const place = await scroll.evaluate((element) => element.scrollTop);
+        assert.ok(place > 0);
+        // Requests that were under way report the ended session as well.
+        f.authenticated = false;
+        await page.evaluate(() => {
+          window.dispatchEvent(new Event("focus"));
+        });
+        await page.locator("#login-screen").waitFor();
+        await page
+          .locator("#login-error")
+          .filter({ hasText: "to return to your form" })
+          .waitFor();
+        await page.waitForTimeout(400);
+        assert.equal(await page.locator("#appointment-hover").count(), 1);
+        assert.equal(
+          await page.locator("#appointment-hover").isVisible(),
+          false,
+          "No booking details over the sign-in form",
+        );
+        assert.equal(await page.locator("#appointment-form").count(), 0);
+        await page
+          .locator('#login-form [name="email"]')
+          .fill("owner@example.test");
+        await page
+          .locator('#login-form [name="password"]')
+          .fill("FictionalQAOwner123");
+        await page.locator('#login-form button[type="submit"]').click();
+        await note.waitFor();
+        assert.equal(
+          await note.inputValue(),
+          "Fictional note typed before the session ended",
+        );
+        assert.equal(
+          await scroll.evaluate((element) => element.scrollTop),
+          place,
+        );
+        await page.locator("#form-save").click();
+        await page
+          .locator("#toast")
+          .filter({ hasText: "Appointment saved." })
+          .waitFor();
+        assert.equal(f.writes.length, 1);
+        assert.equal(
+          f.writes[0].body.note,
+          "Fictional note typed before the session ended",
+        );
+      },
+    );
+  await scenario(
+    "booking details follow what was saved from the profile, by someone else or without a reload",
+    desktop,
+    async ({ page, f, open }) => {
+      f.appointments = [
+        booking("visit", "tA", "r1", 0),
+        booking("yesterday", "tB", "r2", 0, 600, 60, "2026-09-30"),
+      ];
+      await page.clock.setFixedTime(new Date(date + "T10:30:00Z"));
+      await open();
+      const card = page.locator('[data-appointment="visit"]').first(),
+        toast = page.locator("#toast"),
+        undo = toast.locator(".toast-action"),
+        status = page.locator(".appointment-status"),
+        mark = (name) =>
+          page.locator(`[data-booking-status="${name}"]`).click();
+
+      // Actions stay in place while tags and the staff alert arrive.
+      const alert = deferred();
+      f.delayed.set("tags:visit", alert);
+      await card.click();
+      const edit = page.locator("#appointment-summary-edit"),
+        before = await edit.boundingBox();
+      alert.release();
+      await page.locator("#summary-tags .hint").waitFor({ state: "detached" });
+      assert.deepEqual(await edit.boundingBox(), before);
+
+      // Back from the client's profile, where the booking was completed.
+      await page.locator("#appointment-summary-client").click();
+      await page.locator('[data-client-booking="visit"]').click();
+      await mark("done");
+      await toast.filter({ hasText: "Appointment completed." }).waitFor();
+      await page.locator("#profile-back").click();
+      await status.filter({ hasText: "Completed" }).waitFor();
+      await mark("no_show");
+      await toast.filter({ hasText: "marked as no-show" }).waitFor();
+      assert.deepEqual(
+        f.writes.map(({ body }) => [body.status, body.version]),
+        [
+          ["done", 1],
+          ["no_show", 2],
+        ],
+      );
+      await undo.click();
+      await toast.filter({ hasText: "Booking restored." }).waitFor();
+
+      // Someone else saved the booking first.
+      await card.click();
+      Object.assign(f.appointments[0], { status: "booked", version: 9 });
+      f.failNextWrite = true;
+      await mark("cancelled");
+      await page
+        .locator("#form-error")
+        .filter({ hasText: "changed a moment ago" })
+        .waitFor();
+      await status.filter({ hasText: "Booked" }).waitFor();
+      await mark("cancelled");
+      await toast.filter({ hasText: "Appointment cancelled." }).waitFor();
+      assert.equal(f.writes.at(-1).body.version, 9);
+      await undo.click();
+      await toast.filter({ hasText: "Booking restored." }).waitFor();
+
+      // The keyboard stays on the booking.
+      const press = async (locator) => {
+        await locator.focus();
+        await page.keyboard.press("Enter");
+      };
+      await press(card);
+      await press(page.locator('[data-booking-status="done"]'));
+      await toast.filter({ hasText: "Appointment completed." }).waitFor();
+      assert.equal(
+        await page.evaluate(() => document.activeElement.dataset.appointment),
+        "visit",
+      );
+
+      // The change is saved although the calendar cannot load again.
+      await press(card);
+      await page.locator('[data-booking-status="confirmed"]').waitFor();
+      f.failDates.add(date);
+      await press(page.locator('[data-booking-status="confirmed"]'));
+      await toast
+        .filter({
+          hasText: "Appointment confirmed. Refresh the calendar to see it.",
+        })
+        .waitFor();
+      f.failDates.delete(date);
+      await undo.click();
+      await toast.filter({ hasText: "Change undone." }).waitFor();
+      assert.equal(f.appointments[0].status, "done");
+
+      // An earlier day comes back with a written reason, not with one tap.
+      await page.locator("#calendar-prev").click();
+      await page.locator('[data-appointment="yesterday"]').first().click();
+      await edit.click();
+      await control(page, "status").selectOption("cancelled");
+      await control(page, "correctionReason").fill("Fictional late call");
+      await page.locator("#form-save").click();
+      await toast.filter({ hasText: "Appointment cancelled." }).waitFor();
+      assert.equal(await undo.count(), 0);
+    },
+  );
   await scenario(
     "Recent sales aligns every day along the date axis",
     desktop,
@@ -6981,6 +7152,32 @@ try {
         1,
         "Already-authorized save finishes once, without new phantom writes",
       );
+    },
+  );
+  await scenario(
+    "a move on an earlier day waits with its reason while another window is open",
+    desktop,
+    async ({ page, f, open }) => {
+      f.appointments = [
+        booking("yesterday", "tA", "r1", 0, 600, 60, "2026-09-30"),
+      ];
+      await page.clock.setFixedTime(new Date(date + "T10:30:00Z"));
+      await open();
+      await page.locator("#calendar-prev").click();
+      await page.locator('[data-appointment="yesterday"]').first().click();
+      await page.locator("#appointment-summary-reschedule").click();
+      await shiftKeyboardDraft(page, "ArrowDown");
+      const reason = page.locator("#calendar-reschedule-reason");
+      await reason.fill("Fictional late start");
+      await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+      assert.equal(await reason.inputValue(), "Fictional late start");
+      await page.locator("#calendar-reschedule-save").click();
+      await page
+        .locator("#calendar-reschedule-bar")
+        .waitFor({ state: "detached" });
+      assert.equal(f.writes.length, 1);
+      assert.equal(f.writes[0].body.start, 605);
+      assert.equal(f.writes[0].body.correctionReason, "Fictional late start");
     },
   );
   await scenario(

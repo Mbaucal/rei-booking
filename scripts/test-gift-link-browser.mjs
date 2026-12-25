@@ -229,7 +229,27 @@ try {
   });
   const sales = await owner.newPage();
   await sales.goto(origin + "/#page=sales");
+  // Actions below the gift stay in place from the moment they can be used.
+  await sales.evaluate(() => {
+    window.places = new Set();
+    const watch = () => {
+      const button = document.querySelector("#copy-gift-link");
+      if (button && getComputedStyle(button).visibility === "visible")
+        window.places.add(Math.round(button.getBoundingClientRect().top));
+      window.watching = requestAnimationFrame(watch);
+    };
+    watch();
+  });
   await sales.locator(`[data-voucher="${voucher.id}"]`).click();
+  await sales.locator("#copy-gift-link").waitFor();
+  await sales.waitForTimeout(500);
+  assert.equal(
+    await sales.evaluate(() => {
+      cancelAnimationFrame(window.watching);
+      return window.places.size;
+    }),
+    1,
+  );
   const url = await copyGiftLink(sales, voucher.id);
   console.log("PASS owner copies the bearer link from Sales");
 

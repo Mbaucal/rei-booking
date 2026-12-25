@@ -13,6 +13,10 @@
   background: var(--panel);
   min-width: 0;
 }
+/* About the height of the finished card, so the page below does not jump. */
+.recent-sales.is-loading {
+  min-height: 740px;
+}
 .recent-sales-header,
 .recent-sales-chart-head,
 .recent-sales-selection {

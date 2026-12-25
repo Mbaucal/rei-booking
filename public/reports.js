@@ -105,7 +105,7 @@ export async function renderReports(ctx, dashboard = false, snapshot = null) {
     const openReport = () => openVoucherReport(options);
     holdHeight(vouchers);
     vouchers.innerHTML =
-      '<section class="recent-sales"><h2>Recent sales</h2><p class="hint" role="status">Loading sales…</p></section>';
+      '<section class="recent-sales is-loading"><h2>Recent sales</h2><p class="hint" role="status">Loading sales…</p></section>';
     try {
       const query = new URLSearchParams({ ...options, appointments: "1" });
       const data = await api("/reports/vouchers?" + query);
@@ -654,6 +654,26 @@ export async function renderReports(ctx, dashboard = false, snapshot = null) {
         ...Object.fromEntries(new FormData(filter)),
         bonuses: viewState.bonuses,
       });
+  }
+  // The first load measures these empty cards before it removes them, so what
+  // stands below them is in place before the numbers arrive.
+  if (!snapshot) {
+    const none = { difference: 0, percent: 0, previous: 0 },
+      card = (label, parts = []) =>
+        metric(label, "0", none, String, { parts: parts.map((n) => [n, 0]) });
+    $("report-metrics").innerHTML = [
+      ...(form.source === "history"
+        ? []
+        : [
+            card("Money received", ["Direct", "Packages", "Vouchers"]),
+            card("Treatment revenue", ["Direct", "Packages", "Vouchers"]),
+          ]),
+      card("Completed massages"),
+      card("Completed massage hours"),
+      ...(!dashboard && form.bonuses && form.source !== "history"
+        ? [card("Earned bonuses")]
+        : []),
+    ].join("");
   }
   await load();
 }

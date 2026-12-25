@@ -174,7 +174,7 @@ test("appointment summaries show package coverage only to booking operators", ()
   for (const role of ["owner", "reception"])
     assert.match(
       appointmentDetailsHTML(booking, { role, catalogue }),
-      /Massage package.*Relax &amp; Restore · PKG-EXAMPLE.*Package use.*Counted/,
+      /Massage package.*Relax &amp; Restore.*PKG-EXAMPLE.*Package use.*Counted/,
     );
   assert.doesNotMatch(
     appointmentDetailsHTML(booking, { role: "therapist", catalogue }),

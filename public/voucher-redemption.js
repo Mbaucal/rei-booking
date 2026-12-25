@@ -167,7 +167,7 @@ export async function openVoucherRedemption(ctx, options = {}) {
       )
       .join(
         "",
-      )}</dl><p class="hint">Other payment methods are not included in this voucher balance.</p></section>${reason ? `<p class="hint">${e(reason)}</p>` : `<form data-confirm class="sales-form">${voucher.kind === "amount" ? `<label>Apply voucher amount (RSD)<input name="amount" type="number" min="0.01" max="${(limit / 100).toFixed(2)}" step="0.01" value="${(limit / 100).toFixed(2)}" required></label>` : `<p>This voucher covers the whole treatment: ${money(a.netCents)}.</p>`}<label class="sales-check"><input name="confirmed" type="checkbox" required>I confirm this voucher is being used for this appointment.</label><button class="btn primary" type="submit">Confirm voucher use</button></form>`}`;
+      )}</dl><p class="hint">Other payment methods are not included in this voucher balance.</p></section>${reason ? `<p class="hint">${e(reason)}</p>` : `<form data-confirm class="sales-form">${voucher.kind === "amount" ? `<label>Apply voucher amount (RSD)<input name="amount" type="number" min="0.01" max="${(limit / 100).toFixed(2)}" step="0.01" value="${limit / 100}" required></label>` : `<p>This voucher covers the whole treatment: ${money(a.netCents)}.</p>`}<label class="sales-check"><input name="confirmed" type="checkbox" required>I confirm this voucher is being used for this appointment.</label><button class="btn primary" type="submit">Confirm voucher use</button></form>`}`;
     const form = $("[data-confirm]");
     if (form) form.onsubmit = save;
   }
@@ -206,21 +206,30 @@ export async function openVoucherRedemption(ctx, options = {}) {
     history = null;
     review();
     renderHistory();
-    $("[data-appointment]").innerHTML =
-      `<label>Treatment date<input data-date type="date" value="${e(date)}" max="${today()}" required></label><p class="hint" data-appointment-loading>Loading completed appointments…</p>`;
-    $("[data-date]").onchange = (event) => {
-      if (event.target.value) void chooseDate(event.target.value);
-    };
+    clearError();
+    // The date field stays in place: a date typed by hand changes several times
+    // before it is complete.
+    if (!$("[data-date]")) {
+      $("[data-appointment]").innerHTML =
+        `<label>Treatment date<input data-date type="date" value="${e(date)}" max="${today()}" required></label><div data-day></div>`;
+      $("[data-date]").onchange = (event) => {
+        if (event.target.value) void chooseDate(event.target.value);
+      };
+    }
+    $("[data-day]").innerHTML =
+      '<p class="hint">Loading completed appointments…</p>';
     try {
       const result = await api(
         "/sales/redemption-appointments?" + new URLSearchParams({ date }),
       );
       if (!alive() || n !== sequence) return;
-      $("[data-appointment-loading]").outerHTML =
+      $("[data-day]").innerHTML =
         `<label>Completed appointment<select data-select><option value="">Select an appointment</option>${result.appointments.map((a) => `<option value="${e(a.id)}">${time(a.start)} · ${e(a.clientName)} · ${e(a.serviceName)} · ${e(a.therapistName)}</option>`).join("")}</select></label>${result.appointments.length ? "" : '<p class="hint">No completed appointments on this date.</p>'}`;
       $("[data-select]").onchange = (event) =>
         selectAppointment(event.target.value);
     } catch (error) {
+      if (!alive() || n !== sequence) return;
+      $("[data-day]").replaceChildren();
       showError(error);
     }
   }

@@ -4,15 +4,15 @@ export const moreFiltersButton = (id, controls) =>
   `<button class="btn more-filters-toggle" type="button" id="${id}" aria-expanded="false" aria-controls="${controls}"></button>`;
 
 export function mountMoreFilters(button, countUsed) {
+  const open = () => button.getAttribute("aria-expanded") === "true";
   function label() {
     const used = countUsed();
-    button.textContent =
-      button.ariaExpanded === "true"
-        ? "Fewer filters"
-        : `More filters${used ? ` (${used})` : ""}`;
+    button.textContent = open()
+      ? "Fewer filters"
+      : `More filters${used ? ` (${used})` : ""}`;
   }
   button.onclick = () => {
-    button.ariaExpanded = String(button.ariaExpanded !== "true");
+    button.setAttribute("aria-expanded", String(!open()));
     label();
   };
   label();

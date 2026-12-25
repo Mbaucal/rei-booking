@@ -127,6 +127,6 @@ export function calendarHistoryDetailsHTML(
     <section class="appointment-summary-treatment"><span class="appointment-detail-label">Treatment</span><h3>${esc(a.serviceName || "Treatment not recorded")}</h3><div class="appointment-treatment-meta"><span>${esc(a.duration)} minutes</span></div></section>
     <dl class="appointment-summary-resources">${field("Therapist", a.therapistName || "Not recorded")}${field(a.roomId ? "Room" : "Room (source)", room)}</dl>
     ${request}
-    ${!preview && operator(role) && (editable || a.clientId) ? `<div class="appointment-summary-actions">${editable ? '<button class="btn primary" type="button" id="appointment-summary-edit-imported">Edit imported appointment</button>' : ""}${a.clientId ? '<button class="btn appointment-profile-action" type="button" id="appointment-summary-client">Open client profile</button>' : ""}</div>` : ""}
+    ${!preview && operator(role) && (editable || a.clientId) ? `<div class="appointment-summary-actions">${editable ? '<button class="btn primary" type="button" id="appointment-summary-edit-imported">Edit imported appointment</button>' : ""}${a.clientId ? '<button class="btn" type="button" id="appointment-summary-client">Open client profile</button>' : ""}</div>` : ""}
   </article>`;
 }

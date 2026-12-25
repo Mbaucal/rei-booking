@@ -224,13 +224,14 @@ export async function renderVoucherSales({
       input.disabled = !custom;
     });
   }
-  function resetReport(message) {
+  function resetReport(message, busy = false) {
     loadedQuery = "";
     exportButton.disabled = true;
     show("voucher-report-status", message);
     show("voucher-report-error", "");
     $("voucher-report-metrics").replaceChildren();
     $("voucher-report-results").replaceChildren();
+    $("voucher-report-results").setAttribute("aria-busy", busy);
   }
   function netValue(row) {
     if (!row.unknownNetRows) return amount(row.netCents);
@@ -332,7 +333,7 @@ export async function renderVoucherSales({
   async function loadReport() {
     if (!isCurrent() || !filter.reportValidity()) return;
     const sequence = ++reportSequence;
-    resetReport("Loading sales…");
+    resetReport("Loading sales…", true);
     const values = new FormData(filter);
     const query = new URLSearchParams(values).toString();
     try {
@@ -349,6 +350,7 @@ export async function renderVoucherSales({
       show("voucher-report-status", "");
       show("voucher-report-error", error.message);
     }
+    $("voucher-report-results").setAttribute("aria-busy", false);
   }
 
   $("voucher-report-back").onclick = () => openReports();

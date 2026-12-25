@@ -265,8 +265,14 @@ function toast(message, action = null) {
 // An open drawer covers the page and switches off everything outside it, so a
 // message shown meanwhile has to live inside the drawer.
 function placeToast() {
-  const host = $("drawer").open ? $("drawer") : document.body;
+  const drawer = $("drawer"),
+    host = drawer.open ? drawer : document.body;
   if ($("toast").parentElement !== host) host.append($("toast"));
+  if (drawer.open)
+    $("toast").style.setProperty(
+      "--drawer-footer",
+      `${$("drawer-footer").offsetHeight}px`,
+    );
 }
 async function api(path, { method = "GET", body, signal } = {}) {
   if (
@@ -374,6 +380,8 @@ function signInNotice(message) {
 // The server no longer accepts this session. Only someone who was signed in
 // gets the notice; a first visit just shows the sign-in form.
 function endSession() {
+  // A request that was still under way must not throw away the kept form.
+  if (heldForm) return;
   const working = !!state.user;
   if (holdOpenForm()) return;
   signOutView();
@@ -398,10 +406,15 @@ function holdOpenForm() {
       "drawer-content",
       "drawer-footer",
     ].map((id) => [$(id), [...$(id).childNodes]]),
+    pageTop: window.scrollY,
+    scrolled: [$("calendar-scroll"), $("drawer-content")]
+      .filter(Boolean)
+      .map((element) => [element, element.scrollTop, element.scrollLeft]),
   };
   // Keep the original form and its staged controls in memory, outside the
   // document until the same account and role have authenticated again.
   drawer.close();
+  appointmentPreview?.dismiss();
   for (const [root] of heldForm.contents) root.replaceChildren();
   authRequestEpoch++;
   calendarLoadEpoch++;
@@ -438,6 +451,9 @@ function restoreOpenForm(session) {
   for (const [root, contents] of draft.contents)
     root.replaceChildren(...contents);
   $("drawer").showModal();
+  window.scrollTo(0, draft.pageTop);
+  for (const [element, top, left] of draft.scrolled)
+    element.scrollTo(left, top);
   draft.focus?.focus({ preventScroll: true });
   draft.form.dispatchEvent(new Event("formrestored"));
   startSessionRefresh();
@@ -2222,7 +2238,10 @@ async function appointmentDialog(existing = null, defaults = {}) {
     };
   if (existing?.clientId)
     $("booking-open-profile").onclick = () =>
-      clientProfile(existing.clientId, () => appointmentDialog(existing));
+      clientProfile(
+        existing.clientId,
+        reopenBooking(existing, (booking) => appointmentDialog(booking)),
+      );
   const appointmentPayment = paymentEnabled
     ? mountAppointmentPayment({
         form,
@@ -2288,19 +2307,27 @@ async function appointmentDialog(existing = null, defaults = {}) {
       }
       if (!isCurrent() || !formCurrent()) return;
       closeDrawer();
-      await loadCalendar();
+      const session = sessionEpoch,
+        shown = await reloadCalendarAfterSave(state.date);
+      if (sessionEpoch !== session || !state.user) return;
       if (saved?.date === state.date) highlightCalendarBooking(saved.id);
       if (existing && !isReleasedBooking(existing) && isReleasedBooking(saved))
-        toast(bookingStatusMessage(saved.status, existing), {
-          label: "Undo",
-          run: () => undoBookingStatus(saved, existing.status),
-        });
+        // On an earlier day it comes back with a written reason instead.
+        toast(
+          savedMessage(bookingStatusMessage(saved.status, existing), shown),
+          requiresCalendarCorrection(today(), saved.date)
+            ? null
+            : {
+                label: "Undo",
+                run: () => undoBookingStatus(saved, existing.status),
+              },
+        );
       else if (saved && state.page === "calendar" && saved.date !== state.date)
         toast(`Appointment saved. ${prettyDate(saved.date)}`, {
           label: "Show",
           run: () => showBookingInCalendar(saved).catch(showAppError),
         });
-      else toast("Appointment saved.");
+      else toast(savedMessage("Appointment saved.", shown));
     },
     "Save appointment",
   );
@@ -2562,8 +2589,10 @@ function calendarBlockDialog(existing = null, defaults = {}) {
       );
       if (!current() || !formCurrent()) return;
       closeDrawer();
-      await loadCalendar();
-      toast("Calendar entry saved.");
+      const session = sessionEpoch,
+        shown = await reloadCalendarAfterSave(state.date);
+      if (sessionEpoch === session && state.user)
+        toast(savedMessage("Calendar entry saved.", shown));
     },
     "Save calendar entry",
   );
@@ -2842,6 +2871,23 @@ async function importedAppointmentDialog(a) {
   );
 }
 
+// The booking as it is saved now. What a list or an open drawer holds may be
+// older, or carry no prices.
+async function latestBooking({ id, date }) {
+  const { appointments } = await api(`/appointments?from=${date}&to=${date}`);
+  const booking = appointments.find((a) => a.id === id);
+  if (!booking)
+    throw new Error(
+      "This booking was moved to another day. Refresh to see its new date.",
+    );
+  return booking;
+}
+// The way back from a client's profile, where the booking may have changed.
+const reopenBooking = (a, open) => async (isCurrent) => {
+  const booking = await latestBooking(a);
+  if (isCurrent()) await open(booking);
+};
+
 // Another list or profile can open these details: `back` returns to it, and
 // `afterStatus` reopens it once a restored booking changed what it shows.
 function appointmentDetails(a, options = {}) {
@@ -2878,10 +2924,23 @@ function appointmentDetails(a, options = {}) {
       button.onclick = () =>
         changeBookingStatus(a, button.dataset.bookingStatus, options);
   }
+  // Tags and a staff alert arrive a moment later. In the footer the actions stay
+  // where they are, with the main one last, as in every other form.
+  const actions = $("drawer-content").querySelector(
+    ".appointment-summary-actions",
+  );
+  if (actions) {
+    actions.replaceChildren(...[...actions.children].reverse());
+    $("drawer-footer").append(actions);
+  }
   if (back) {
-    $("drawer-footer").innerHTML =
-      `<button class="btn" type="button" id="appointment-details-back">${esc(backLabel)}</button>`;
-    $("appointment-details-back").onclick = back;
+    const button = document.createElement("button");
+    button.className = "btn";
+    button.type = "button";
+    button.id = "appointment-details-back";
+    button.textContent = backLabel;
+    button.onclick = back;
+    (actions || $("drawer-footer")).prepend(button);
   }
   if (operator() && !imported) {
     const client = $("drawer-content").querySelector(
@@ -2938,7 +2997,10 @@ function appointmentDetails(a, options = {}) {
       importedAppointmentDialog(a).catch(showAppError);
   if ($("appointment-summary-client"))
     $("appointment-summary-client").onclick = () =>
-      clientProfile(a.clientId, () => appointmentDetails(a, options));
+      clientProfile(
+        a.clientId,
+        reopenBooking(a, (booking) => appointmentDetails(booking, options)),
+      );
   if ($("appointment-summary-reschedule"))
     $("appointment-summary-reschedule").onclick = () => {
       closeDrawer();
@@ -3025,11 +3087,23 @@ function bookingStatusDialog(
   // For an earlier day only the reason is left to write.
   form.elements.correctionReason.focus();
   // The old time may be taken by now. The full form can move the booking.
-  edit.onclick = () =>
-    appointmentDialog(
-      { ...a, status: form.elements.status.value },
-      { correctionReason: form.elements.correctionReason.value },
-    ).catch(showAppError);
+  edit.onclick = async () => {
+    const epoch = drawerEpoch,
+      current = () => $("drawer").open && drawerEpoch === epoch;
+    edit.disabled = true;
+    try {
+      const booking = await latestBooking(a);
+      if (!current()) return;
+      await appointmentDialog(
+        { ...booking, status: form.elements.status.value },
+        { correctionReason: form.elements.correctionReason.value },
+      );
+    } catch (error) {
+      if (current()) formError(error);
+    } finally {
+      edit.disabled = false;
+    }
+  };
   bindForm(
     "booking-status-form",
     async (fd, current) => {
@@ -3049,8 +3123,9 @@ function bookingStatusDialog(
     title,
   );
 }
-async function changeBookingStatus(a, status, { afterStatus = null } = {}) {
+async function changeBookingStatus(a, status, options = {}) {
   if (!operator()) return;
+  const { afterStatus = null } = options;
   if (requiresCalendarCorrection(today(), a.date)) {
     bookingStatusDialog(a, {
       title: "Change status",
@@ -3086,6 +3161,19 @@ async function changeBookingStatus(a, status, { afterStatus = null } = {}) {
       undo: { status: a.status, afterStatus },
     });
   } catch (error) {
+    // Someone else saved this booking first: show what it says now.
+    const changed =
+      error.status === 409 && (await latestBooking(a).catch(() => null));
+    if (changed && changed.version !== a.version && current()) {
+      appointmentDetails(changed, options);
+      formError(
+        new Error(
+          "This booking was changed a moment ago. These are its current details.",
+        ),
+      );
+      void reloadCalendarAfterSave(changed.date);
+      return;
+    }
     if (current()) formError(error);
     else if (sessionEpoch === session) toast(error.message);
     for (const button of buttons) {
@@ -3101,6 +3189,21 @@ async function saveBookingStatus(a, status, extra) {
   );
   return appointment;
 }
+// What was saved stays saved when the calendar behind it cannot load again.
+// Someone working with the keyboard keeps their place on the booking.
+async function reloadCalendarAfterSave(date) {
+  if (state.page !== "calendar" || state.date !== date) return true;
+  try {
+    await loadCalendar({
+      preserveEventFocus: !!document.activeElement?.matches(":focus-visible"),
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+const savedMessage = (message, shown) =>
+  shown ? message : `${message} Refresh the calendar to see it.`;
 // `refresh` settles the drawer first: close it, show the client again, or leave
 // what has been opened since.
 async function bookingStatusSaved(
@@ -3108,13 +3211,14 @@ async function bookingStatusSaved(
   message,
   { refresh = null, undo = null } = {},
 ) {
+  const session = sessionEpoch;
   await refresh?.();
-  if (state.page === "calendar" && state.date === a.date) {
-    await loadCalendar();
-    if (!$("drawer").open) highlightCalendarBooking(a.id);
-  }
+  const shown = await reloadCalendarAfterSave(a.date);
+  if (sessionEpoch !== session || !state.user) return;
+  if (state.page === "calendar" && !$("drawer").open)
+    highlightCalendarBooking(a.id);
   toast(
-    message,
+    savedMessage(message, shown),
     undo && {
       label: "Undo",
       run: () => undoBookingStatus(a, undo.status, undo.afterStatus),
@@ -3367,18 +3471,9 @@ async function clientProfile(id, back = null) {
       clientId: c.id,
       initialData: profile,
       isCurrent: () => bookingsRoot.isConnected && isProfileCurrent(),
-      onOpen: async ({ id: bookingId, date }) => {
-        // Load the day again: the profile rows carry no prices, and the booking
-        // may have changed since this profile was opened.
-        const { appointments } = await api(
-          `/appointments?from=${date}&to=${date}`,
-        );
+      onOpen: async (row) => {
+        const booking = await latestBooking(row);
         if (!isProfileCurrent()) return;
-        const booking = appointments.find((a) => a.id === bookingId);
-        if (!booking)
-          throw new Error(
-            "This booking was moved to another day. Open the client again to refresh the list.",
-          );
         const reopen = () => clientProfile(c.id, back);
         appointmentDetails(booking, {
           back: reopen,
@@ -3399,9 +3494,17 @@ async function clientProfile(id, back = null) {
     $("drawer-footer").innerHTML =
       `${back ? '<button class="btn" id="profile-back">Back to appointment</button>' : ""}<button class="btn" id="profile-photo">Upload / change photo</button><button class="btn primary" id="profile-edit">Edit client</button>`;
     if (back)
-      $("profile-back").onclick = () => {
-        back();
-        refreshCalendarAfterTagEdit();
+      $("profile-back").onclick = async (event) => {
+        const button = event.currentTarget;
+        button.disabled = true;
+        try {
+          await back(isProfileCurrent);
+          refreshCalendarAfterTagEdit();
+        } catch (error) {
+          if (isProfileCurrent()) toast(error.message);
+        } finally {
+          button.disabled = false;
+        }
       };
     $("profile-edit").onclick = () => clientDialog(c);
     $("profile-photo").onclick = () => {

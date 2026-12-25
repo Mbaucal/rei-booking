@@ -919,9 +919,14 @@ export function mountCalendarReschedule({
       cancel();
     }
   });
-  listen(win, "blur", () => cancel());
+  // Leaving the window ends a drag. A move that waits for its reason or for Save
+  // stays as it is, with everything already typed.
+  const leave = () => {
+    if (!draft || gesture || saving) cancel();
+  };
+  listen(win, "blur", leave);
   listen(doc, "visibilitychange", () => {
-    if (doc.hidden) cancel();
+    if (doc.hidden) leave();
   });
   listen(doc, "keydown", (event) => {
     if (!draft || saving || !current()) return;
