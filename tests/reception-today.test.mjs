@@ -47,6 +47,7 @@ test("today's report follows Belgrade midnight and counts prepaid sales and trea
     timeZone: "Europe/Belgrade",
     salesCents: 0,
     treatmentCents: 0,
+    refundsCents: 0,
   });
 
   run(
@@ -96,12 +97,25 @@ test("today's report follows Belgrade midnight and counts prepaid sales and trea
   issue("last", "2026-03-29T21:59:59.999Z", 40000);
   issue("next", "2026-03-29T22:00:00.000Z", 41000);
   issue("refund", stamp, 16000);
-  run(
-    `INSERT INTO voucher_changes(id,voucher_id,request_id,request_hash,kind,expected_remaining_cents,
+  issue("earlier", "2026-03-20T10:00:00.000Z", 25000);
+  issue("settled", "2026-03-20T10:00:00.000Z", 27000);
+  const refund = (id, cents, at) =>
+    run(
+      `INSERT INTO voucher_changes(id,voucher_id,request_id,request_hash,kind,expected_remaining_cents,
       amount_cents,reason,payment_method,created_by,created_at)
-     VALUES('refund','refund','refund','hash','refund',16000,16000,'Test correction','cash','desk',?)`,
-    stamp,
-  );
+     VALUES(?,?,?,'hash','refund',?,?,'Test correction','cash','desk',?)`,
+      id,
+      id,
+      id,
+      cents,
+      cents,
+      at,
+    );
+  // Sold and refunded today: today's sales already exclude it.
+  refund("refund", 16000, stamp);
+  // Sold earlier and refunded today: the money left the register today.
+  refund("earlier", 25000, "2026-03-29T21:59:59.999Z");
+  refund("settled", 27000, "2026-03-28T22:59:59.999Z");
 
   const appointment = (id, day, start, status, net) =>
     run(
@@ -155,6 +169,7 @@ test("today's report follows Belgrade midnight and counts prepaid sales and trea
     timeZone: "Europe/Belgrade",
     salesCents: 170000,
     treatmentCents: 11000,
+    refundsCents: 25000,
   });
 
   const nextDay = await receptionToday(
@@ -168,5 +183,6 @@ test("today's report follows Belgrade midnight and counts prepaid sales and trea
     timeZone: "Europe/Belgrade",
     salesCents: 41000,
     treatmentCents: 0,
+    refundsCents: 0,
   });
 });

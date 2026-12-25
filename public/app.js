@@ -23,6 +23,7 @@ import {
 } from "./calendar-geometry.js";
 import { mountCalendarReschedule } from "./calendar-reschedule.js";
 import {
+  appointmentPriceChangeText,
   calendarCorrectionField,
   mountCalendarCorrectionField,
   requiresCalendarCorrection,
@@ -424,20 +425,36 @@ function showCalendarCorrectionSummary(entity, id) {
     session = sessionEpoch;
   const query = new URLSearchParams({ entity, id });
   void api(`/calendar-corrections?${query}`)
-    .then(({ correction }) => {
+    .then(({ correction, priceChanges = [] }) => {
       if (
-        !correction ||
         !owner() ||
         !$("drawer").open ||
         drawerEpoch !== epoch ||
         sessionEpoch !== session
       )
         return;
-      const summary = document.createElement("p");
-      summary.id = "calendar-correction-summary";
-      summary.className = "calendar-correction-summary";
-      summary.textContent = `Corrected by ${correction.actorName}, ${stamp(correction.createdAt)}: ${correction.reason}`;
-      $("drawer-content").append(summary);
+      if (correction) {
+        const summary = document.createElement("p");
+        summary.id = "calendar-correction-summary";
+        summary.className = "calendar-correction-summary";
+        summary.textContent = `Corrected by ${correction.actorName}, ${stamp(correction.createdAt)}: ${correction.reason}`;
+        $("drawer-content").append(summary);
+      }
+      if (!priceChanges.length) return;
+      const history = document.createElement("section");
+      history.id = "appointment-price-history";
+      history.className = "calendar-correction-summary";
+      history.innerHTML =
+        '<h3 class="appointment-detail-label">Price history</h3><ul></ul>';
+      for (const change of priceChanges) {
+        const line = document.createElement("li");
+        line.textContent = appointmentPriceChangeText(
+          change,
+          stamp(change.createdAt),
+        );
+        history.querySelector("ul").append(line);
+      }
+      $("drawer-content").append(history);
     })
     .catch(() => {
       // Correction history is supplemental to the drawer's primary action.

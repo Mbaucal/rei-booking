@@ -53,6 +53,64 @@ export function calendarCorrectionStatements(
   ];
 }
 
+// Keep synchronized with migrations/0033_appointment_price_history.sql.
+export const PRICE_HISTORY_SCHEMA = [
+  "CREATE INDEX IF NOT EXISTS audit_entity_history ON audit_log(entity,entity_id,id)",
+];
+const priceHistoryReady = new WeakMap();
+async function ensurePriceHistorySchema(db) {
+  let pending = priceHistoryReady.get(db);
+  if (!pending) {
+    pending = db
+      .batch(PRICE_HISTORY_SCHEMA.map((sql) => db.prepare(sql)))
+      .catch((error) => {
+        priceHistoryReady.delete(db);
+        throw error;
+      });
+    priceHistoryReady.set(db, pending);
+  }
+  await pending;
+}
+
+// The audit log keeps every version of an appointment. A booking entered with a
+// discount counts as a change from its full price.
+async function appointmentPriceChanges(db, id) {
+  await ensurePriceHistorySchema(db);
+  const value = (row, key) => `json_extract(a.${row}_json,'$.${key}')`;
+  const { results } = await db
+    .prepare(
+      `SELECT COALESCE(u.name,'Unknown user') AS actorName,a.action,a.created_at AS createdAt,
+   ${["before", "after"]
+     .flatMap((row) =>
+       ["gross", "net", "service", "duration"].map(
+         (key) => `${value(row, key)} AS ${row}_${key}`,
+       ),
+     )
+     .join(",")}
+   FROM audit_log a LEFT JOIN users u ON u.id=a.actor_id
+   WHERE a.entity='appointment' AND a.entity_id=? AND (
+    (a.action='create' AND ${value("after", "net")}!=${value("after", "gross")}) OR
+    (a.action='update' AND (${["gross", "net"]
+      .map((key) => `${value("before", key)}!=${value("after", key)}`)
+      .join(" OR ")}))
+   ) ORDER BY a.id DESC LIMIT 20`,
+    )
+    .bind(id)
+    .all();
+  const version = (row, prefix) => ({
+    grossCents: row[prefix + "_gross"],
+    netCents: row[prefix + "_net"],
+    serviceName: row[prefix + "_service"],
+    duration: row[prefix + "_duration"],
+  });
+  return results.map((row) => ({
+    actorName: row.actorName,
+    createdAt: row.createdAt,
+    from: row.action === "create" ? null : version(row, "before"),
+    to: version(row, "after"),
+  }));
+}
+
 export async function calendarCorrectionResponse(db, user, params) {
   requireRole(user, "owner");
   const entity = params.get("entity");
@@ -68,5 +126,10 @@ export async function calendarCorrectionResponse(db, user, params) {
     )
     .bind(entities[entity].auditName, id)
     .first();
-  return Response.json({ correction: row ?? null });
+  return Response.json({
+    correction: row ?? null,
+    ...(entity === "appointment"
+      ? { priceChanges: await appointmentPriceChanges(db, id) }
+      : {}),
+  });
 }

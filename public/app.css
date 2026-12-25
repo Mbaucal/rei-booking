@@ -1075,6 +1075,16 @@ tr:last-child td {
   border-radius: 9px;
   overflow-wrap: anywhere;
 }
+.calendar-correction-summary h3 {
+  margin: 0 0 8px;
+}
+.calendar-correction-summary ul {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
 .fields {
   display: grid;
   grid-template-columns: 1fr 1fr;

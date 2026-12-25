@@ -30,7 +30,9 @@ export async function receptionToday(request, db, user, now = new Date()) {
 
   // Use the voucher register's sale-date accounting. Prepaid voucher and package
   // amounts belong to their sales, so only the uncovered treatment amount is included.
-  const { salesCents, treatmentCents } = await db
+  // Money returned today for an earlier sale lowers that earlier day in reports,
+  // so it is listed separately to explain what left the register today.
+  const { salesCents, treatmentCents, refundsCents } = await db
     .prepare(
       `SELECT COALESCE((
         SELECT SUM(v.net_sale_cents) FROM sales s
@@ -48,17 +50,19 @@ export async function receptionToday(request, db, user, now = new Date()) {
           SELECT 1 FROM appointment_package_payments p
           WHERE p.appointment_id=a.id AND p.units=1
         )
-      ), 0) AS treatmentCents`,
+      ), 0) AS treatmentCents,
+      COALESCE((
+        SELECT SUM(c.amount_cents) FROM voucher_changes c
+        JOIN gift_vouchers v ON v.id=c.voucher_id JOIN sales s ON s.id=v.sale_id
+        WHERE c.kind='refund' AND c.created_at>=? AND c.created_at<? AND s.created_at<?
+      ), 0) AS refundsCents`,
     )
-    .bind(start, end, date, date)
+    .bind(start, end, date, date, start, end, start)
     .first();
-  if (
-    !Number.isSafeInteger(salesCents) ||
-    !Number.isSafeInteger(treatmentCents)
-  )
+  if (![salesCents, treatmentCents, refundsCents].every(Number.isSafeInteger))
     fail(422, "Today's amounts exceed the report limit.");
   return Response.json(
-    { date, timeZone, salesCents, treatmentCents },
+    { date, timeZone, salesCents, treatmentCents, refundsCents },
     { headers: { "Cache-Control": "no-store" } },
   );
 }

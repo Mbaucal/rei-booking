@@ -5,7 +5,10 @@ import { resolve } from "node:path";
 import test from "node:test";
 import { Log, LogLevel, Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { CALENDAR_CORRECTION_SCHEMA } from "../src/calendar-corrections-schema.mjs";
-import { calendarCorrection } from "../src/calendar-corrections.mjs";
+import {
+  PRICE_HISTORY_SCHEMA,
+  calendarCorrection,
+} from "../src/calendar-corrections.mjs";
 import { defaultWeek } from "../src/domain.mjs";
 import { belgradeToday } from "../src/reports.mjs";
 import { digest, token } from "../src/security.mjs";
@@ -848,6 +851,102 @@ test("Calendar corrections Worker + D1", async (t) => {
       assert.deepEqual((await calendar(saved.date)).appointments[0], saved);
       assert.deepEqual(await audit(saved.id), savedAudit);
       assert.deepEqual(await audit(saved.clientId), savedClientAudit);
+    },
+  );
+
+  await t.test(
+    "the owner sees who changed a price, when, and from what to what",
+    async () => {
+      const longer = (
+        await create("/services", {
+          name: "Fictional longer treatment",
+          duration: 90,
+          priceCents: 590000,
+          color: "#2e87a0",
+        })
+      ).id;
+      const priceChanges = async (id) =>
+        expect(await request(correctionPath("appointment", id)), 200)
+          .priceChanges;
+      const date = shiftDay(today, 9);
+      const plain = await addAppointment({ date }, "reception");
+      assert.deepEqual(await priceChanges(plain.id), []);
+      const noted = expect(
+        await editAppointment(plain, { note: "Price unchanged" }, "reception"),
+        200,
+      ).appointment;
+      assert.deepEqual(await priceChanges(plain.id), []);
+
+      const discounted = expect(
+        await editAppointment(
+          noted,
+          { grossCents: 470000, netCents: 420000 },
+          "reception",
+        ),
+        200,
+      ).appointment;
+      expect(
+        await editAppointment(discounted, {
+          serviceId: longer,
+          duration: 90,
+          grossCents: 590000,
+          netCents: 590000,
+        }),
+        200,
+      );
+      const changes = await priceChanges(plain.id);
+      const first = {
+        serviceName: "Fictional calendar treatment",
+        duration: 60,
+        grossCents: 470000,
+      };
+      assert.deepEqual(
+        changes.map(({ createdAt, ...change }) => {
+          assert.ok(!Number.isNaN(Date.parse(createdAt)));
+          return change;
+        }),
+        [
+          {
+            actorName: "Fixture owner",
+            from: { ...first, netCents: 420000 },
+            to: {
+              serviceName: "Fictional longer treatment",
+              duration: 90,
+              grossCents: 590000,
+              netCents: 590000,
+            },
+          },
+          {
+            actorName: "Fixture reception",
+            from: { ...first, netCents: 470000 },
+            to: { ...first, netCents: 420000 },
+          },
+        ],
+      );
+      expect(
+        await request(correctionPath("appointment", plain.id), {
+          role: "reception",
+        }),
+        403,
+      );
+
+      const booked = await addAppointment(
+        { date, start: 900, grossCents: 470000, netCents: 400000 },
+        "reception",
+      );
+      const [discount] = await priceChanges(booked.id);
+      assert.equal(discount.actorName, "Fixture reception");
+      assert.equal(discount.from, null);
+      assert.deepEqual(discount.to, { ...first, netCents: 400000 });
+      assert.deepEqual(
+        statements(
+          await readFile(
+            "migrations/0033_appointment_price_history.sql",
+            "utf8",
+          ),
+        ),
+        PRICE_HISTORY_SCHEMA.map((statement) => statement + ";"),
+      );
     },
   );
 

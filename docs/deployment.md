@@ -120,7 +120,7 @@ No salon production environment or automatic deployment to a production database
 - Two different therapists can share a couple room on separate tables. A third booking or an overlapping booking for either therapist is rejected.
 - Two separate browser sessions try to reserve the same table; one succeeds and the other receives a clear conflict.
 - Therapist sees the whole schedule and requested hearts, without client names, initials, photos, contacts, notes or financial fields. Confirm API responses as well as the visible screen.
-- Reception can operate bookings and clients, with financial values hidden in this first release. Owner-only configuration remains inaccessible.
+- Reception can operate bookings, prices, clients and gift vouchers, and sees today's totals. Earnings reports, packages, team and account settings remain inaccessible.
 - Refresh, sign out/in and restart the deployment: records persist. Disabled accounts immediately lose access.
 
 ## Backups and recovery before production

@@ -30,6 +30,11 @@ export async function renderReceptionToday({
         <strong id="today-treatments"></strong>
         <small>Recorded prices after discounts, excluding amounts covered by vouchers or packages.</small>
       </article>
+      <article class="report-metric">
+        <span>Refunds paid today</span>
+        <strong id="today-refunds"></strong>
+        <small>Money returned today for earlier sales. Reports lower the day of the original sale.</small>
+      </article>
     </div>`;
   const refresh = root.querySelector("#today-refresh");
   const date = root.querySelector("#today-date");
@@ -48,6 +53,9 @@ export async function renderReceptionToday({
       );
       root.querySelector("#today-treatments").textContent = reportAmount.format(
         report.treatmentCents / 100,
+      );
+      root.querySelector("#today-refunds").textContent = reportAmount.format(
+        report.refundsCents / 100,
       );
       date.textContent = `${reportDate.format(new Date(`${report.date}T00:00:00Z`))} · Belgrade`;
       metrics.hidden = false;
