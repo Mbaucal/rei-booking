@@ -60,8 +60,8 @@ export function requireRole(user, ...roles) {
   if (!roles.includes(user.role))
     fail(403, "You do not have access to this action.");
 }
-export function sessionCookie(value, secure, expired = false) {
-  return `${secure ? "__Host-rei_session" : "rei_session"}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${expired ? 0 : 43200}${secure ? "; Secure" : ""}`;
+export function sessionCookie(value, secure, maxAge) {
+  return `${secure ? "__Host-rei_session" : "rei_session"}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure ? "; Secure" : ""}`;
 }
 export function readSessionToken(request) {
   const name =

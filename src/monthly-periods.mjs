@@ -1,5 +1,5 @@
 import { fail } from "./security.mjs";
-import { reportOptions, belgradeToday } from "./reports.mjs";
+import { reportOptions, belgradeToday, csvCell } from "./reports.mjs";
 export function month(value) {
   if (typeof value !== "string" || !/^20\d{2}-(0[1-9]|1[0-2])$/.test(value))
     fail(400, "Choose a month between 2000 and 2099.");
@@ -65,16 +65,14 @@ export function scheduleFilters(input = {}) {
       .concat([["bonuses", input.bonuses !== false]]),
   );
 }
-const cell = (value) => {
-  const s = String(value ?? "");
-  return (
-    '"' + (/^[\s]*[=+@-]/.test(s) ? "'" : "") + s.replaceAll('"', '""') + '"'
-  );
-};
 export const csv = (rows) =>
-  "\uFEFF" + rows.map((row) => row.map(cell).join(",")).join("\r\n");
+  "\uFEFF" + rows.map((row) => row.map(csvCell).join(",")).join("\r\n");
 export function comparisonCSV(report, bonuses = true) {
   const labels = {
+    receivedCents: "Money received RSD",
+    directCents: "Treatments paid directly RSD",
+    packageSalesCents: "Package sales RSD",
+    voucherSalesCents: "Voucher sales RSD",
     revenueCents: "Treatment revenue RSD",
     completed: "Completed massages",
     totalMinutes: "Included massage hours",

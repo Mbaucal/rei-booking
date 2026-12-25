@@ -1,7 +1,7 @@
 import { voucherChangeError } from "./voucher-changes.mjs";
 import { randomUUID } from "node:crypto";
 import { fail, digest } from "./security.mjs";
-import { integer, text } from "./domain.mjs";
+import { characters, integer, text } from "./domain.mjs";
 import { belgradeToday } from "./reports.mjs";
 
 const stmt = (db, sql, ...args) => db.prepare(sql).bind(...args);
@@ -20,7 +20,7 @@ export function redemptionError(error) {
     redemption_appointment_changed:
       "Choose a completed appointment dated today or earlier. Refresh if it was edited.",
     redemption_voucher_unavailable:
-      "This voucher has expired or its remaining value changed. Refresh and review it.",
+      "This voucher was no longer valid on the treatment date, or its remaining value changed. Refresh and review it.",
     redemption_amount_exceeded:
       "This amount exceeds the appointment's remaining value. Refresh and review it.",
     redemption_entitlement_mismatch:
@@ -32,7 +32,7 @@ export function redemptionError(error) {
     if (message.includes(code)) fail(409, explanation);
   voucherChangeError(error);
 }
-export function redemptionView(r) {
+export function redemptionView(r, reception = false) {
   const snapshot = JSON.parse(r.appointment_json);
   return {
     id: r.id,
@@ -46,9 +46,11 @@ export function redemptionView(r) {
     appliedCents: r.applied_cents,
     debitedCents: r.debited_cents,
     createdAt: r.created_at,
-    createdBy: r.actor_name,
     reversedAt: r.reversed_at || null,
-    reversedBy: r.reversed_by || null,
+    ...(!reception && {
+      createdBy: r.actor_name,
+      reversedBy: r.reversed_by || null,
+    }),
     reason: r.reason || "",
   };
 }
@@ -58,7 +60,7 @@ FROM voucher_redemptions r JOIN gift_vouchers v ON v.id=r.voucher_id
 JOIN appointments a ON a.id=r.appointment_id JOIN users u ON u.id=r.created_by
 LEFT JOIN voucher_redemption_reversals x ON x.redemption_id=r.id
 LEFT JOIN users reverse_actor ON reverse_actor.id=x.created_by`;
-export async function redemptionHistory(db, field, id) {
+export async function redemptionHistory(db, field, id, reception = false) {
   if (!["voucher_id", "appointment_id"].includes(field))
     throw new Error("Invalid history field");
   return (
@@ -67,7 +69,7 @@ export async function redemptionHistory(db, field, id) {
       HISTORY + ` WHERE r.${field}=? ORDER BY r.created_at DESC,r.id DESC`,
       id,
     )
-  ).map(redemptionView);
+  ).map((row) => redemptionView(row, reception));
 }
 const APPOINTMENTS = `SELECT a.*,c.name AS client_name,t.name AS therapist_name,
  COALESCE((SELECT SUM(applied_cents) FROM active_voucher_redemptions WHERE appointment_id=a.id),0) AS covered_cents
@@ -98,12 +100,12 @@ export async function redemptionAppointments(db, date) {
     )
   ).map(appointmentView);
 }
-export async function redemptionAppointment(db, id) {
+export async function redemptionAppointment(db, id, reception = false) {
   const row = await one(db, APPOINTMENTS + " WHERE a.id=?", id);
   if (!row) fail(404, "Appointment not found.");
   return {
     appointment: appointmentView(row),
-    redemptions: await redemptionHistory(db, "appointment_id", id),
+    redemptions: await redemptionHistory(db, "appointment_id", id, reception),
   };
 }
 async function replay(db, table, key, hash) {
@@ -115,7 +117,7 @@ async function replay(db, table, key, hash) {
     );
   return row;
 }
-export async function redeemVoucher(db, user, body) {
+export async function redeemVoucher(db, user, body, reception = false) {
   const input = {
     requestId: requestId(body.requestId),
     voucherId: text(body.voucherId, 100, "voucher"),
@@ -137,7 +139,10 @@ export async function redeemVoucher(db, user, body) {
     hash,
   );
   const response = async (id, replayed) => ({
-    redemption: redemptionView(await one(db, HISTORY + " WHERE r.id=?", id)),
+    redemption: redemptionView(
+      await one(db, HISTORY + " WHERE r.id=?", id),
+      reception,
+    ),
     replayed,
   });
   if (existing) return response(existing.id, true);
@@ -188,19 +193,32 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
   }
   return response(id, false);
 }
-export async function reverseRedemption(db, user, id, body) {
+export async function reverseRedemption(db, user, id, body, today = null) {
   const input = {
     id: text(id, 100, "voucher use"),
     requestId: requestId(body.requestId),
     reason: text(body.reason, 500, "correction reason"),
   };
-  if (input.reason.length < 3)
+  if (characters(input.reason) < 3)
     fail(400, "Give a reason for this correction (at least 3 characters).");
   if (body.confirmed !== true)
     fail(
       400,
       "Confirm this correction. It restores voucher value and does not refund a payment.",
     );
+  if (today) {
+    const record = await one(
+      db,
+      `SELECT v.code, json_extract(r.appointment_json, '$.date') AS date
+       FROM voucher_redemptions r JOIN gift_vouchers v ON v.id=r.voucher_id WHERE r.id=?`,
+      id,
+    );
+    const code =
+      typeof body.voucherCode === "string" &&
+      body.voucherCode.trim().toUpperCase();
+    if (!record || (record.date !== today && record.code !== code))
+      fail(404, "Voucher use not found.");
+  }
   const hash = digest(JSON.stringify(input));
   if (await replay(db, "voucher_redemption_reversals", input.requestId, hash))
     return { ok: true, replayed: true };

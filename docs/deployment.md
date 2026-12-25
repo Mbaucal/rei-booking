@@ -10,6 +10,16 @@ Release `0.6.0` adds private client/team portraits. `0006_profile_photos.sql` in
 
 Release `0.7.0` adds monthly report schedules, immutable archives and guarded email notifications. Its empty additive tables and indexes (`0007_monthly_reports.sql`) initialize on the first authorized monthly-report request or scheduled run; tracked migration parity is tested. The same Worker now has a `*/15 * * * *` Cron Trigger in both root and `env.test` configuration. It handles local Belgrade month boundaries and catches up after missed runs. No existing data, owner password or binding is replaced, and no manual SQL is needed for this update. `EMAIL_ENABLED` remains `false`; archive generation works independently. See [monthly reports](monthly-reports.md) and [email setup](email-setup.md).
 
+Release `0.21.0` adds reception sales, one rule for past days, restored bookings, package money in reports, package voids and refunds, dated bonuses, voucher validity on the treatment date, gift links and sessions without a fixed end. Its schema (`0020`, `0022`–`0024` and `0033`–`0036`) initializes at runtime when a screen first needs it. The same tracked migrations can be applied before or after the Worker is deployed. Both orders were rehearsed on a local copy of release `0.20.0` with fictional bookings, sales, bonuses and a saved monthly report: every existing row stayed unchanged, report totals and saved CSV files were identical, and the previous Worker still ran on the updated database. No password reset, new secret or console SQL is needed.
+
+After this deployment, check in order:
+
+1. Sign in as owner. **Reports** for the last closed month shows the same revenue and bonuses as before, plus package and voucher money received.
+2. Each profile in **Team** shows the bonus that is in use now.
+3. A cancelled booking can be restored from **Cancelled and no-show** in the calendar.
+4. Reception can open **Sales** and **Reports**, and a therapist's calendar opens on their own column.
+5. Open a gift link on a physical iPhone and an Android phone before sending one to a client (MBA-482).
+
 ## Recover a deployment blocked by Cron quota
 
 The initial `0.7.0` deployment on 24 September passed its build and uploaded the Worker, then failed while updating `/schedules` because the account had reached its Workers Free Cron Trigger limit. Cloudflare reported that successful trigger changes were not rolled back. A working application or a new version number therefore does not, by itself, confirm that monthly scheduling is active.
@@ -120,19 +130,73 @@ No salon production environment or automatic deployment to a production database
 - Two different therapists can share a couple room on separate tables. A third booking or an overlapping booking for either therapist is rejected.
 - Two separate browser sessions try to reserve the same table; one succeeds and the other receives a clear conflict.
 - Therapist sees the whole schedule and requested hearts, without client names, initials, photos, contacts, notes or financial fields. Confirm API responses as well as the visible screen.
-- Reception can operate bookings and clients, with financial values hidden in this first release. Owner-only configuration remains inaccessible.
+- Reception can operate bookings, prices, clients and gift vouchers, and sees today's totals. Earnings reports, packages, team and account settings remain inaccessible.
 - Refresh, sign out/in and restart the deployment: records persist. Disabled accounts immediately lose access.
 
 ## Backups and recovery before production
 
-Persistence is not a backup. The integration test proves local D1 survives a Worker restart, not remote disaster recovery.
+### Prepare a restore file
 
-- Agree who owns backup storage, retention and restore access before importing clients.
-- Export the remote test database to a protected path using `npx wrangler d1 export rei-booking-test --env test --remote --output private/rei-booking-test-backup.sql`.
-- Create a separate restore database. Import that export there, never over the live database during a restore drill.
-- Compare client, appointment, occupancy-slot and audit counts; check sample dates, prices and requested flags.
-- Revoke restored sessions before allowing users onto the recovered environment.
-- Record the successful restore date, recovery steps and measured recovery time. Remote export/restore and an automated backup schedule are still pending.
+D1 exports portraits as hexadecimal SQL literals. The app accepts JPEGs up to 150 KiB, so one portrait can produce an insert over D1’s 100 KB SQL statement limit. The restore preparation script keeps the schema, business rows, portrait edit versions and audit history. It clears JPEG bytes and their image dimensions from the restore file. Profiles remain editable and their portraits can be uploaded again. The original export is preserved and still contains any portraits.
+
+Agree who owns encrypted backup storage, retention and restore access. Both SQL files can contain private client records, password hashes and session data. Keep the files and command logs outside the repository in restricted storage. Use the existing authenticated Cloudflare CLI on an authorized administrator’s computer.
+
+From the repository with its locked dependencies installed, use a restricted directory on that storage. Choose a quiet period for the export and keep Wrangler’s confirmation prompt. Exporting can make the active database briefly unavailable.
+
+```sh
+umask 077
+rei_backup_root=/absolute/path/to/restricted/backup-storage
+rei_backup_dir=$(mktemp -d "$rei_backup_root/rei-booking.XXXXXX") &&
+  npx --no-install wrangler d1 export rei-booking-test --env test --remote --output "$rei_backup_dir/original.sql" &&
+  node scripts/prepare-d1-backup.mjs "$rei_backup_dir/original.sql" "$rei_backup_dir/restore.sql"
+```
+
+Use the complete SQL export generated by the pinned Wrangler version. The script creates a new private file and reports statement and portrait counts. If it reports an unsupported export format or an oversized non-portrait statement, retain the original in restricted storage and resolve that error before starting a restore. No partial restore file is published. Record the UTC time, source database and application revision with the backup.
+
+### Rehearse on a separate Cloudflare D1 database
+
+1. In the same Cloudflare account, create a new empty database with a unique name such as `rei-booking-restore-drill-YYYYMMDD`. Do not bind a Worker to it during the drill. In the restricted backup directory, save the following as `restore.wrangler.json` with the new database’s actual name and UUID. Verify the UUID differs from the source in the repository’s `wrangler.json`.
+
+   ```json
+   {
+     "name": "rei-booking-restore-drill",
+     "compatibility_date": "2026-09-22",
+     "d1_databases": [
+       {
+         "binding": "DB",
+         "database_name": "REPLACE_WITH_NEW_RESTORE_DB_NAME",
+         "database_id": "REPLACE_WITH_NEW_RESTORE_DB_UUID"
+       }
+     ]
+   }
+   ```
+
+2. Use only this separate configuration for the rehearsal. Check that this command identifies the new database and returns no application tables.
+
+   ```sh
+   rei_restore_config="$rei_backup_dir/restore.wrangler.json"
+   npx --no-install wrangler d1 execute DB --config "$rei_restore_config" --remote --command "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%'"
+   ```
+
+   Once the identity and empty result are verified, import the prepared SQL into that database and record the elapsed time.
+
+   ```sh
+   time npx --no-install wrangler d1 execute DB --config "$rei_restore_config" --remote --file "$rei_backup_dir/restore.sql"
+   ```
+
+3. Compare the restored client, appointment, occupancy slot, audit and portrait-record counts against counts taken around the export. Check sample appointment dates, prices and requested flags. Account for any source changes that occurred after the snapshot. These queries also check that the prepared restore has no JPEG bytes and no foreign key violations.
+
+   ```sh
+   npx --no-install wrangler d1 execute DB --config "$rei_restore_config" --remote --command 'SELECT (SELECT COUNT(*) FROM clients) AS clients, (SELECT COUNT(*) FROM appointments) AS appointments, (SELECT COUNT(*) FROM booking_slots) AS slots, (SELECT COUNT(*) FROM audit_log) AS audit_entries, (SELECT COUNT(*) FROM profile_photos) AS portrait_records, (SELECT COUNT(*) FROM profile_photos WHERE jpeg IS NOT NULL) AS portrait_images; PRAGMA foreign_key_check;'
+   ```
+
+4. Revoke all restored sessions on the isolated database and confirm the result is zero. This also removes any associated account previews.
+
+   ```sh
+   npx --no-install wrangler d1 execute DB --config "$rei_restore_config" --remote --command 'DELETE FROM sessions; SELECT COUNT(*) AS remaining_sessions FROM sessions;'
+   ```
+
+5. Record the outcome, elapsed time and any discrepancies. Keep the restore database private and apply the agreed retention to both backup files. The existing CI test job runs a local Wrangler rehearsal with fictional records, including a 150 KiB JPEG and a portrait edit record. Run it separately with `node --test tests/d1-backup*.test.mjs`. The separate Cloudflare rehearsal and its measured recovery time are still pending.
 
 ## Recovery limitations in 0.1.0
 

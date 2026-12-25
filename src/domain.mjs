@@ -1,12 +1,15 @@
 import { fail } from "./security.mjs";
+// Counts characters the way the database does: an emoji is one character.
+export const characters = (value) => [...value].length;
 export function text(value, max, label, optional = false) {
+  const clean = typeof value === "string" ? value.trim() : null;
   if (
-    typeof value !== "string" ||
-    value.trim().length > max ||
-    (!optional && !value.trim())
+    clean === null ||
+    (clean.length > max && characters(clean) > max) ||
+    (!optional && !clean)
   )
     fail(400, `Enter a valid ${label}.`);
-  return value.trim();
+  return clean;
 }
 export function integer(value, min, max, label) {
   if (!Number.isSafeInteger(value) || value < min || value > max)
@@ -117,7 +120,7 @@ export function serviceInput(input) {
     active: input.active === false ? 0 : 1,
   };
 }
-export function projectAppointment(row, role) {
+export function projectAppointment(row, role, includeReceptionPricing = false) {
   const out = {
     id: row.id,
     therapistId: row.therapist_id,
@@ -142,6 +145,10 @@ export function projectAppointment(row, role) {
       updatedAt: row.updated_at,
       cancelledAt: row.cancelled_at,
     });
+  if (role === "owner" || (role === "reception" && includeReceptionPricing)) {
+    out.grossCents = row.gross_cents;
+    out.netCents = row.net_cents;
+  }
   if (role === "owner" || role === "reception") {
     if (row.has_tags !== undefined) out.hasTags = Boolean(row.has_tags);
     if (row.payment_method === "cash") out.payment = { method: "cash" };
@@ -154,11 +161,6 @@ export function projectAppointment(row, role) {
         applied: row.payment_package_units === 1,
       };
   }
-  if (role === "owner")
-    Object.assign(out, {
-      grossCents: row.gross_cents,
-      netCents: row.net_cents,
-    });
   return out;
 }
 export function projectTherapist(row, role) {
@@ -176,11 +178,6 @@ export function projectTherapist(row, role) {
       email: row.email,
       phone: row.phone,
       note: row.note,
-      bonus: {
-        mode: row.bonus_mode || "hourly",
-        regularRate: row.regular_rate ?? 10000,
-        requestedRate: row.requested_rate ?? 50000,
-      },
     });
   return out;
 }

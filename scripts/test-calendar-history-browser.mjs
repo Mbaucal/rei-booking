@@ -5,6 +5,7 @@ import { readFile, mkdir } from "node:fs/promises";
 import { resolve, extname, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { TREATMENT_COLOURS } from "../src/treatment-colours.mjs";
+import { reportFailure } from "./browser-failure.mjs";
 
 if (!process.env.REI_PLAYWRIGHT_MODULE)
   throw new Error(
@@ -162,6 +163,7 @@ function historyEdit(f, item) {
         bed: item.bed,
         requestState: item.requestState,
         note: "Fictional original Rei note",
+        ...(f.role === "owner" ? { grossCents: null, netCents: 470000 } : {}),
       },
     });
   return f.historyEdits.get(item.id);
@@ -237,6 +239,8 @@ const server = createServer(async (req, res) => {
             : {}),
         });
       if (url.pathname === "/api/catalogue") return json(f.catalogue);
+      if (url.pathname === "/api/calendar-corrections" && req.method === "GET")
+        return json({ correction: null });
       if (url.pathname === "/api/reports/appointments")
         return json({
           options: { from: date, to: date },
@@ -381,7 +385,8 @@ const server = createServer(async (req, res) => {
     });
     res.end(body);
   } catch (error) {
-    f?.unexpected.push(error.message);
+    // A reload may interrupt a request; that is not a fixture error.
+    if (error.code !== "ECONNRESET") f?.unexpected.push(error.message);
     if (!res.headersSent) json({ error: error.message }, 500);
     else res.end();
   }
@@ -480,6 +485,7 @@ async function scenario(name, device, run) {
   const context = await browser.newContext({
     ...options,
     timezoneId: "Europe/Belgrade",
+    reducedMotion: "reduce",
     extraHTTPHeaders: { "x-history-fixture": key },
   });
   await context.route("**/*", (route) =>
@@ -489,6 +495,7 @@ async function scenario(name, device, run) {
   );
   const page = await context.newPage(),
     errors = [];
+  await page.clock.install({ time: new Date("2026-09-30T12:00:00Z") });
   page.on("pageerror", (e) => errors.push(e.message));
   page.setDefaultTimeout(10000);
   const open = async () => {
@@ -513,7 +520,7 @@ async function scenario(name, device, run) {
     console.log(`PASS ${device.name}: ${name}`);
   } catch (error) {
     failures.push({ name, device: device.name, error: error.message });
-    console.error(`FAIL ${device.name}: ${name}\n${error.stack || error}`);
+    reportFailure(`${device.name}: ${name}`, error);
     await capture(page, key.replace(/[^a-z0-9]+/gi, "-") + "-failure").catch(
       () => {},
     );
@@ -1052,6 +1059,13 @@ try {
           "Fictional original Rei note",
         );
         assert.equal(await input("roomId").inputValue(), "");
+        if (device.isMobile) {
+          assert.equal(await input("grossCents").count(), 0);
+          assert.equal(await input("netCents").count(), 0);
+        } else {
+          assert.equal(await input("grossCents").inputValue(), "");
+          assert.equal(await input("netCents").inputValue(), "4700.00");
+        }
         await save.click();
         await form.waitFor({ state: "hidden" });
         assert.deepEqual(
@@ -1075,6 +1089,10 @@ try {
           await input("status").selectOption("no_show");
           await input("note").fill("Fictional edited Rei note");
           await input("roomId").selectOption("r1");
+          if (!device.isMobile) {
+            await input("grossCents").fill("5000");
+            await input("netCents").fill("4400");
+          }
           assert.equal(await input("bed").isEnabled(), true);
           assert.equal(await input("bed").inputValue(), "");
         };
@@ -1141,6 +1159,9 @@ try {
               status: "no_show",
               note: "Fictional edited Rei note",
               roomId: "r1",
+              ...(!device.isMobile
+                ? { grossCents: 500000, netCents: 440000 }
+                : {}),
             },
           },
         });
@@ -1151,6 +1172,11 @@ try {
         await page.locator(".is-imported-summary").waitFor();
         assert.match(await drawer.innerText(), /No Show/);
         assert.match(await drawer.innerText(), /Fictional room/);
+        if (!device.isMobile) {
+          await editButton.click();
+          assert.equal(await input("grossCents").inputValue(), "5000.00");
+          assert.equal(await input("netCents").inputValue(), "4400.00");
+        }
         await page.locator("#drawer-close").click();
         await selectMode(page, "rooms");
         await page

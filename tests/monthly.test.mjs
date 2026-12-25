@@ -179,6 +179,7 @@ test("Monthly Worker + D1: immutable archive, scheduler, privacy and reliable no
   const a = (
     await create("/appointments", {
       date: period + "-05",
+      correctionReason: "Set up the closed-month report fixture",
       start: 600,
       duration: 90,
       therapistId: therapist,
@@ -195,6 +196,7 @@ test("Monthly Worker + D1: immutable archive, scheduler, privacy and reliable no
   ).appointment;
   await create("/appointments", {
     date: prior + "-03",
+    correctionReason: "Set up the comparison-month report fixture",
     start: 600,
     duration: 90,
     therapistId: therapist,
@@ -305,6 +307,39 @@ test("Monthly Worker + D1: immutable archive, scheduler, privacy and reliable no
       );
     },
   );
+  // A package sold in the reported month pays for its completed massage.
+  async function sellPackage(id, soldOn, amountCents) {
+    const stamp = new Date().toISOString();
+    await db.batch([
+      sql(
+        `INSERT INTO massage_packages(id,code,buyer_client_id,request_id,request_hash,mutation_id,created_by,created_at,updated_by,updated_at)
+         VALUES(?,?,?,?,'fixture',?,'owner',?,'owner',?)`,
+        id,
+        id,
+        client,
+        id,
+        id,
+        stamp,
+        stamp,
+      ),
+      sql("INSERT INTO massage_package_services VALUES(?,?,90)", id, service),
+      sql(
+        "INSERT INTO massage_package_sales VALUES(?,?,'cash',?)",
+        id,
+        amountCents,
+        soldOn,
+      ),
+    ]);
+  }
+  await sellPackage("PRIVATE-PACKAGE", period + "-04", 4000000);
+  await sellPackage("PRIVATE-OLDER", prior + "-04", 3000000);
+  await sql(
+    `INSERT INTO appointment_package_payments VALUES(?,'package','PRIVATE-PACKAGE',?,?,90,1,'owner',?)`,
+    a.id,
+    client,
+    service,
+    new Date().toISOString(),
+  ).run();
   await t.test(
     "concurrent generation freezes reconciled current/prior values and formula-safe CSV without client identity",
     async () => {
@@ -325,6 +360,11 @@ test("Monthly Worker + D1: immutable archive, scheduler, privacy and reliable no
       assert.equal(p.report.totals.requestedMinutes, 90);
       assert.equal(p.report.totals.requestedBonusCents, 75000);
       assert.equal(p.report.comparison.revenueCents.previous, 590000);
+      assert.equal(p.report.totals.packageCents, 570000);
+      assert.equal(p.report.totals.directCents, 0);
+      assert.equal(p.report.totals.receivedCents, 4000000);
+      assert.equal(p.report.sales.package.count, 1);
+      assert.equal(p.report.comparison.receivedCents.previous, 3590000);
       const row = await sql(
         "SELECT * FROM report_snapshots WHERE id=?",
         archiveId,
@@ -339,7 +379,25 @@ test("Monthly Worker + D1: immutable archive, scheduler, privacy and reliable no
         (await sql("SELECT COUNT(*) n FROM report_snapshots").first()).n,
         1,
       );
+      // The saved inputs still explain the totals.
+      const { fields, values } = JSON.parse(row.inputs_json).rows;
+      const inputs = values.map((value) =>
+        Object.fromEntries(fields.map((field, i) => [field, value[i]])),
+      );
+      assert.equal(
+        inputs
+          .filter(
+            ({ status, date }) =>
+              status === "done" && date.startsWith(p.period),
+          )
+          .reduce((sum, { net_cents }) => sum + net_cents, 0),
+        570000,
+      );
       assert.match(row.details_csv, /'=SUM/);
+      assert.match(
+        row.comparison_csv,
+        /"Money received RSD"(?:,"[^"]*"){4},"40000.00","35900.00","4100.00"/,
+      );
       for (const view of ["summary", "details", "comparison"])
         assert.deepEqual(
           Buffer.from(

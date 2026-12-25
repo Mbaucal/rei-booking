@@ -133,7 +133,8 @@ export function mountPackageConfirmation({ root, api, isCurrent }) {
       }
       draft = packageConfirmation(item);
       message.value = draft.message;
-      root.hidden = false;
+      // A purchase entered by mistake must not be confirmed to the client.
+      root.hidden = item.voided === true;
       updateMail();
       void fillRecipient();
     },

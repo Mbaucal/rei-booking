@@ -47,6 +47,8 @@ Each grouped row has a stable `key`, typed `dimensions`, a display `label`, its 
 | `bonus_cents`, `regular_bonus_cents`, `requested_bonus_cents`                         | Optional known earned Rei bonuses only; omitted when bonuses are not requested                      |
 | `missing`, `excluded_native_overlap`                                                  | Unknown source evidence and exclusions, preserved explicitly                                        |
 
+Package sales, gift voucher sales, money received and the payment split of treatment revenue are shown in Reports and its CSV exports. They are not part of this API version, so existing sheets keep their columns.
+
 Imported attendance excludes only No Show and Canceled/Cancelled when a source status is supplied. Missing status stays unknown. Counting a source visit does not assert verified completion, full price, request fulfillment or bonus. Unknown historical bonuses are represented by the missing counters and are never treated as known zero; `bonus_cents` describes native bonuses only. An empty `source_net_sales` array with missing source-money rows means unavailable imported money, not zero source revenue.
 
 Totals are independently recomputed from matching records. Do not add averages, distinct visit/day counts or alternative snapshots. Prior comparisons use the immediately preceding equal-length period for these explicit custom dates. If the selected period includes today or the future, complete-day comparison is unavailable and `previous`/`comparison` are null.

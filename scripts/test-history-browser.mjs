@@ -6,6 +6,7 @@ import { extname, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { normalizeHistoryRows } from "../src/history-normalize.mjs";
 import { planHistoryImport } from "../src/history-import-plan.mjs";
+import { reportFailure } from "./browser-failure.mjs";
 
 if (!process.env.REI_PLAYWRIGHT_MODULE)
   throw new Error(
@@ -830,7 +831,8 @@ const server = createServer(async (req, res) => {
     });
     res.end(await readFile(file));
   } catch (error) {
-    if (f) f.unexpected.push(error.message);
+    // A reload may interrupt a request; that is not a fixture error.
+    if (f && error.code !== "ECONNRESET") f.unexpected.push(error.message);
     if (!res.headersSent) json({ error: "Fixture server error" }, 500);
     else res.end();
   }
@@ -1180,6 +1182,7 @@ async function scenario(name, device, run) {
     isMobile: device.isMobile || false,
     hasTouch: device.hasTouch || false,
     timezoneId: "Europe/Belgrade",
+    reducedMotion: "reduce",
     extraHTTPHeaders: { "x-rei-fixture": id },
   });
   await context.route("**/*", (route) =>
@@ -1215,7 +1218,7 @@ async function scenario(name, device, run) {
       id.toLowerCase().replace(/[^a-z0-9]+/g, "-") + "-failure",
     ).catch(() => {});
     failures.push({ name, device: device.name, message: error.message });
-    console.error(`FAIL ${device.name}: ${name}\n${error.stack || error}`);
+    reportFailure(`${device.name}: ${name}`, error);
   } finally {
     for (const delay of f.delays.values()) delay.release();
     for (const wait of f.waits) wait.release();
@@ -1824,10 +1827,11 @@ try {
         false,
         "A recovered receipt is success even when its temporary preview is gone",
       );
-      assert.equal(
-        await page.locator("[data-history-receipt-client]").first().isEnabled(),
-        true,
-      );
+      // The receipt renders while its page of rows is still loading.
+      await page
+        .locator("[data-history-receipt-client]:not(:disabled)")
+        .first()
+        .waitFor();
       const requests = f.writes.filter((r) => r.path.endsWith("/step"));
       assert.equal(requests.length, 3);
       assert.deepEqual(requests[1].body, requests[2].body);
@@ -1940,6 +1944,8 @@ try {
           await page.locator("#history-confirm-import").isEnabled(),
           false,
         );
+        // The ready summary renders before its page of rows arrives.
+        await page.locator("[data-history-import-row]").first().waitFor();
         assert.equal(
           await page.locator("[data-history-import-row]").count(),
           50,

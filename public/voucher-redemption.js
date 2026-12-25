@@ -1,3 +1,5 @@
+import { validityDate } from "./voucher-validity.js";
+
 const time = (minutes) =>
   `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
 const errorHTML = '<p class="error" role="alert" data-error hidden></p>';
@@ -12,8 +14,18 @@ const statusLabel = (v) =>
     replaced: "Replaced",
   })[v.status];
 
+/** An expired voucher still covers a treatment done by its last valid day. */
+export const voucherUsable = (v) =>
+  ["issued", "partially_redeemed", "expired"].includes(v.status);
+
+export function voucherEndpoint(id, code, action = "") {
+  const query = code ? "?" + new URLSearchParams({ code }) : "";
+  return `/sales/vouchers/${encodeURIComponent(id)}${action}${query}`;
+}
+
 export function redemptionHistoryHTML({ esc: e, money, stamp }, records) {
-  return `<h3>Voucher use history</h3><div class="history">${records.length ? records.map((r) => `<article><strong>${e(r.code)} · ${money(r.appliedCents)}</strong><p>${e(r.date)} · ${time(r.start)} · ${e(r.serviceName)} · ${r.duration} min</p><p class="hint">Recorded ${e(stamp(r.createdAt))} by ${e(r.createdBy)}</p>${r.reversedAt ? `<p>Reversed ${e(stamp(r.reversedAt))} by ${e(r.reversedBy)}</p><p>${e(r.reason)}</p>` : `<button class="btn" type="button" data-reverse-use="${e(r.id)}">Correct this use</button>`}</article>`).join("") : '<p class="hint">No voucher use recorded.</p>'}</div>`;
+  const actor = (name) => (name ? ` by ${e(name)}` : "");
+  return `<h3>Voucher use history</h3><div class="history">${records.length ? records.map((r) => `<article><strong>${e(r.code)} · ${money(r.appliedCents)}</strong><p>${e(validityDate(r.date))} · ${time(r.start)} · ${e(r.serviceName)} · ${r.duration} min</p><p class="hint">Recorded ${e(stamp(r.createdAt))}${actor(r.createdBy)}</p>${r.reversedAt ? `<p>Reversed ${e(stamp(r.reversedAt))}${actor(r.reversedBy)}</p><p>${e(r.reason)}</p>` : `<button class="btn" type="button" data-reverse-use="${e(r.id)}">Correct this use</button>`}</article>`).join("") : '<p class="hint">No voucher use recorded.</p>'}</div>`;
 }
 
 export function wireRedemptionHistory(ctx, container, records, refresh) {
@@ -23,7 +35,7 @@ export function wireRedemptionHistory(ctx, container, records, refresh) {
       ctx.showDrawer(
         "Correct voucher use",
         r.code,
-        `<form class="sales-form" id="reverse-use-form"><p>Restore this voucher use of ${ctx.money(r.appliedCents)} for ${ctx.esc(r.date)} at ${time(r.start)}.</p><p class="hint">This corrects the voucher record. It does not refund a payment or cancel the appointment.</p><label>Reason<textarea name="reason" required minlength="3" maxlength="500" rows="3"></textarea></label><label class="sales-check"><input name="confirmed" type="checkbox" required>I confirm this use was recorded incorrectly.</label>${errorHTML}</form>`,
+        `<form class="sales-form" id="reverse-use-form"><p>Restore this voucher use of ${ctx.money(r.appliedCents)} for ${ctx.esc(validityDate(r.date))} at ${time(r.start)}.</p><p class="hint">This corrects the voucher record. It does not refund a payment or cancel the appointment.</p><label>Reason<textarea name="reason" required minlength="3" maxlength="500" rows="3"></textarea></label><label class="sales-check"><input name="confirmed" type="checkbox" required>I confirm this use was recorded incorrectly.</label>${errorHTML}</form>`,
       );
       const form = document.getElementById("reverse-use-form");
       document.getElementById("drawer-footer").innerHTML =
@@ -38,6 +50,7 @@ export function wireRedemptionHistory(ctx, container, records, refresh) {
           requestId: crypto.randomUUID(),
           reason: form.elements.reason.value,
           confirmed: form.elements.confirmed.checked,
+          ...(ctx.role === "reception" ? { voucherCode: r.code } : {}),
         };
         busy = true;
         submit.disabled = true;
@@ -53,12 +66,13 @@ export function wireRedemptionHistory(ctx, container, records, refresh) {
           ctx.toast(
             "Voucher use reversed. The reason is saved in its history.",
           );
-          await refresh();
+          await refresh(r);
         } catch (error) {
           if (!form.isConnected || !ctx.isCurrent()) return;
           const box = form.querySelector("[data-error]");
           box.hidden = false;
           box.textContent = error.message;
+          box.scrollIntoView({ block: "nearest" });
           if (error.status >= 400 && error.status < 500) {
             payload = null;
             form.elements.reason.readOnly = false;
@@ -78,6 +92,7 @@ export function wireRedemptionHistory(ctx, container, records, refresh) {
 
 export async function openVoucherRedemption(ctx, options = {}) {
   const { api, esc: e, money, today, showDrawer, isCurrent, toast } = ctx;
+  const reception = ctx.role === "reception";
   showDrawer(
     "Use a gift voucher",
     "Sales",
@@ -88,7 +103,7 @@ export async function openVoucherRedemption(ctx, options = {}) {
   const alive = () => root.isConnected && isCurrent();
   let voucher = null,
     appointment = null,
-    history = [],
+    history = null,
     payload = null,
     busy = false,
     sequence = 0;
@@ -96,6 +111,7 @@ export async function openVoucherRedemption(ctx, options = {}) {
     if (!alive()) return;
     $("[data-error]").hidden = false;
     $("[data-error]").textContent = error.message;
+    $("[data-error]").scrollIntoView({ block: "nearest" });
   };
   const clearError = () => {
     $("[data-error]").hidden = true;
@@ -103,12 +119,13 @@ export async function openVoucherRedemption(ctx, options = {}) {
   const refresh = () =>
     openVoucherRedemption(ctx, {
       voucherId: voucher?.id,
+      voucherCode: voucher?.code,
       appointmentId: appointment?.id,
       onSaved: options.onSaved,
     });
   function review() {
     $("[data-gift]").innerHTML = voucher
-      ? `<section class="sale-panel"><strong>${e(voucher.serviceName)}</strong><p>${e(voucher.code)} · ${e(statusLabel(voucher))}</p><p>${voucher.kind === "treatment" ? `${voucher.duration} min · One matching treatment` : `Remaining: ${money(voucher.remainingCents)}`}</p><p class="hint">${voucher.expiresOn ? `Valid through ${e(voucher.expiresOn)}` : "No expiry"}</p></section>`
+      ? `<section class="sale-panel"><strong>${e(voucher.serviceName)}</strong><p>${e(voucher.code)} · ${e(statusLabel(voucher))}</p><p>${voucher.kind === "treatment" ? `${voucher.duration} min · One matching treatment` : `Remaining: ${money(voucher.remainingCents)}`}</p><p class="hint">${voucher.expiresOn ? `Valid through ${e(validityDate(voucher.expiresOn))}` : "No expiry"}</p></section>`
       : "";
     const target = $("[data-review]");
     if (!appointment) {
@@ -124,9 +141,10 @@ export async function openVoucherRedemption(ctx, options = {}) {
       reason =
         "This appointment has no remaining value to cover with a voucher.";
     else if (!voucher) reason = "Find a voucher by its code to continue.";
-    else if (!["issued", "partially_redeemed"].includes(voucher.status))
-      reason =
-        "This voucher is fully used, expired, voided, refunded or replaced.";
+    else if (!voucherUsable(voucher))
+      reason = "This voucher is fully used, voided, refunded or replaced.";
+    else if (voucher.expiresOn && voucher.expiresOn < a.date)
+      reason = `This voucher was valid through ${validityDate(voucher.expiresOn)}. The treatment was later.`;
     else if (
       voucher.kind === "treatment" &&
       (voucher.serviceId !== a.serviceId ||
@@ -138,22 +156,36 @@ export async function openVoucherRedemption(ctx, options = {}) {
     const limit = voucher
       ? Math.min(voucher.remainingCents, a.uncoveredCents)
       : 0;
-    target.innerHTML = `<section class="sale-panel"><h3>${e(a.clientName)}</h3><p>${e(a.date)} · ${time(a.start)} · ${e(a.therapistName)}</p><p>${e(a.serviceName)} · ${a.duration} min</p><p>Treatment value: ${money(a.netCents)}<br>Covered by vouchers: ${money(a.coveredCents)}<br>Not covered by vouchers: ${money(a.uncoveredCents)}</p><p class="hint">Other payment methods are not included in this voucher balance.</p></section>${reason ? `<p class="hint">${e(reason)}</p>` : `<form data-confirm class="sales-form">${voucher.kind === "amount" ? `<label>Apply voucher amount (RSD)<input name="amount" type="number" min="0.01" max="${(limit / 100).toFixed(2)}" step="0.01" value="${(limit / 100).toFixed(2)}" required></label>` : `<p>This voucher covers the whole treatment: ${money(a.netCents)}.</p>`}<label class="sales-check"><input name="confirmed" type="checkbox" required>I confirm this voucher is being used for this appointment.</label><button class="btn primary" type="submit">Confirm voucher use</button></form>`}`;
+    target.innerHTML = `<section class="sale-panel"><h3>${e(a.clientName)}</h3><p>${e(validityDate(a.date))} · ${time(a.start)} · ${e(a.therapistName)}</p><p>${e(a.serviceName)} · ${a.duration} min</p><dl class="voucher-use-values">${[
+      ["Treatment value", a.netCents],
+      ["Covered by vouchers", a.coveredCents],
+      ["Not covered by vouchers", a.uncoveredCents],
+    ]
+      .map(
+        ([label, value]) =>
+          `<div><dt>${label}</dt><dd>${money(value)}</dd></div>`,
+      )
+      .join(
+        "",
+      )}</dl><p class="hint">Other payment methods are not included in this voucher balance.</p></section>${reason ? `<p class="hint">${e(reason)}</p>` : `<form data-confirm class="sales-form">${voucher.kind === "amount" ? `<label>Apply voucher amount (RSD)<input name="amount" type="number" min="0.01" max="${(limit / 100).toFixed(2)}" step="0.01" value="${limit / 100}" required></label>` : `<p>This voucher covers the whole treatment: ${money(a.netCents)}.</p>`}<label class="sales-check"><input name="confirmed" type="checkbox" required>I confirm this voucher is being used for this appointment.</label><button class="btn primary" type="submit">Confirm voucher use</button></form>`}`;
     const form = $("[data-confirm]");
     if (form) form.onsubmit = save;
   }
   function renderHistory() {
+    if (!history) {
+      $("[data-history]").replaceChildren();
+      return;
+    }
     $("[data-history]").innerHTML = redemptionHistoryHTML(ctx, history);
-    wireRedemptionHistory(ctx, $("[data-history]"), history, async () => {
-      if (options.onSaved)
-        await options.onSaved(voucher?.id || history[0]?.voucherId);
+    wireRedemptionHistory(ctx, $("[data-history]"), history, async (record) => {
+      if (options.onSaved) await options.onSaved(record.voucherId, record.code);
       else await refresh();
     });
   }
   async function selectAppointment(id) {
     const n = ++sequence;
     appointment = null;
-    history = [];
+    history = null;
     review();
     renderHistory();
     if (!id) return;
@@ -171,22 +203,33 @@ export async function openVoucherRedemption(ctx, options = {}) {
   async function chooseDate(date) {
     const n = ++sequence;
     appointment = null;
-    history = [];
+    history = null;
     review();
     renderHistory();
-    $("[data-appointment]").innerHTML =
-      `<label>Appointment date<input data-date type="date" value="${e(date)}" max="${today()}"></label><p class="hint">Loading completed appointments…</p>`;
-    $("[data-date]").onchange = (event) => chooseDate(event.target.value);
+    clearError();
+    // The date field stays in place: a date typed by hand changes several times
+    // before it is complete.
+    if (!$("[data-date]")) {
+      $("[data-appointment]").innerHTML =
+        `<label>Treatment date<input data-date type="date" value="${e(date)}" max="${today()}" required></label><div data-day></div>`;
+      $("[data-date]").onchange = (event) => {
+        if (event.target.value) void chooseDate(event.target.value);
+      };
+    }
+    $("[data-day]").innerHTML =
+      '<p class="hint">Loading completed appointments…</p>';
     try {
       const result = await api(
         "/sales/redemption-appointments?" + new URLSearchParams({ date }),
       );
       if (!alive() || n !== sequence) return;
-      $("[data-appointment] p").outerHTML =
+      $("[data-day]").innerHTML =
         `<label>Completed appointment<select data-select><option value="">Select an appointment</option>${result.appointments.map((a) => `<option value="${e(a.id)}">${time(a.start)} · ${e(a.clientName)} · ${e(a.serviceName)} · ${e(a.therapistName)}</option>`).join("")}</select></label>${result.appointments.length ? "" : '<p class="hint">No completed appointments on this date.</p>'}`;
       $("[data-select]").onchange = (event) =>
         selectAppointment(event.target.value);
     } catch (error) {
+      if (!alive() || n !== sequence) return;
+      $("[data-day]").replaceChildren();
       showError(error);
     }
   }
@@ -206,6 +249,7 @@ export async function openVoucherRedemption(ctx, options = {}) {
       payload = {
         requestId: crypto.randomUUID(),
         voucherId: voucher.id,
+        ...(reception ? { voucherCode: voucher.code } : {}),
         appointmentId: appointment.id,
         appointmentVersion: appointment.version,
         appliedCents:
@@ -225,7 +269,7 @@ export async function openVoucherRedemption(ctx, options = {}) {
       if (!alive()) return;
       submit.textContent = "Voucher use saved";
       toast("Voucher use saved and linked to the appointment.");
-      if (options.onSaved) await options.onSaved(voucher.id);
+      if (options.onSaved) await options.onSaved(voucher.id, voucher.code);
       else await refresh();
     } catch (error) {
       if (!alive()) return;
@@ -237,6 +281,7 @@ export async function openVoucherRedemption(ctx, options = {}) {
         button.textContent = "Refresh details";
         button.onclick = () => refresh().catch(showError);
         $("[data-error]").after(button);
+        button.scrollIntoView({ block: "nearest" });
       } else {
         $("[data-error]").textContent =
           "Confirmation was interrupted. Retry the same voucher use to check its result without spending twice.";
@@ -270,7 +315,10 @@ export async function openVoucherRedemption(ctx, options = {}) {
   try {
     if (options.voucherId) {
       const result = await api(
-        "/sales/vouchers/" + encodeURIComponent(options.voucherId),
+        voucherEndpoint(
+          options.voucherId,
+          reception ? options.voucherCode : null,
+        ),
       );
       if (!alive()) return;
       voucher = result.voucher;

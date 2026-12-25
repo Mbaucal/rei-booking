@@ -3,6 +3,7 @@ import { belgradeToday, reportOptions, shiftDate } from "./reports.mjs";
 import { ensureSalesSchema } from "./sales-schema.mjs";
 import { ensureRedemptionSchema } from "./redemption-schema.mjs";
 import { ensureVoucherChangeSchema } from "./voucher-change-schema.mjs";
+import { ensureMassagePackageSchema } from "./massage-package-schema.mjs";
 import { ensureHistoricalVoucherSalesSchema } from "./voucher-sales-import.mjs";
 import { loadHistoricalReportRows } from "./history-reports.mjs";
 
@@ -15,6 +16,13 @@ const blank = () => ({
   knownNetRows: 0,
   unknownNetRows: 0,
 });
+const blankPackages = () => ({
+  count: 0,
+  originalCents: 0,
+  refundCents: 0,
+  voidCents: 0,
+  netCents: 0,
+});
 const stmt = (db, sql, ...args) => db.prepare(sql).bind(...args);
 const headers = { "Cache-Control": "no-store" };
 const sourceNames = { native: "Rei", history: "Fresha" };
@@ -23,7 +31,7 @@ function sum(target, value) {
   for (const key of Object.keys(target)) {
     target[key] += value[key];
     if (!Number.isSafeInteger(target[key]))
-      fail(422, "The selected voucher amounts exceed the report limit.");
+      fail(422, "The selected sales amounts exceed the report limit.");
   }
 }
 
@@ -88,6 +96,21 @@ async function voucherRows(db, { from, to, source }) {
   return days;
 }
 
+// Packages are sold in Rei only, so imported history has none.
+async function packageDays(db, { from, to, source }) {
+  if (source === "history") return new Map();
+  await ensureMassagePackageSchema(db);
+  const { results } = await stmt(
+    db,
+    `SELECT sold_on AS date,SUM(void_cents=0) AS count,SUM(original_cents) AS originalCents,
+       SUM(refund_cents) AS refundCents,SUM(void_cents) AS voidCents,SUM(net_cents) AS netCents
+     FROM massage_package_sale_totals WHERE sold_on BETWEEN ? AND ? GROUP BY sold_on`,
+    from,
+    to,
+  ).all();
+  return new Map(results.map(({ date, ...row }) => [date, row]));
+}
+
 async function treatmentDays(db, { from, to, source }) {
   const native =
     source === "history"
@@ -129,17 +152,25 @@ async function treatmentDays(db, { from, to, source }) {
   return days;
 }
 
-function reportCSV(daysBySource) {
+function reportCSV(daysBySource, packages) {
   const output = [
-    "Date,Source,Vouchers sold,Original sales (RSD),Refunded (RSD),Voided (RSD),Net sales (RSD),Rows with unknown net",
+    "Date,Source,Vouchers sold,Original sales (RSD),Refunded (RSD),Voided (RSD),Net sales (RSD),Rows with unknown net,Packages sold,Original package sales (RSD),Refunded packages (RSD),Voided packages (RSD),Net package sales (RSD)",
   ];
   const money = (value) => (value / 100).toFixed(2);
   const dates = [
-    ...new Set([...daysBySource.native.keys(), ...daysBySource.history.keys()]),
+    ...new Set([
+      ...daysBySource.native.keys(),
+      ...daysBySource.history.keys(),
+      ...packages.keys(),
+    ]),
   ].sort();
   for (const date of dates)
     for (const source of ["native", "history"]) {
-      const row = daysBySource[source].get(date);
+      const sold =
+        (source === "native" && packages.get(date)) || blankPackages();
+      const row =
+        daysBySource[source].get(date) ??
+        (source === "native" && packages.has(date) ? blank() : null);
       if (!row) continue;
       output.push(
         [
@@ -151,6 +182,11 @@ function reportCSV(daysBySource) {
           money(row.voidCents),
           row.unknownNetRows ? "" : money(row.netCents),
           row.unknownNetRows,
+          sold.count,
+          money(sold.originalCents),
+          money(sold.refundCents),
+          money(sold.voidCents),
+          money(sold.netCents),
         ].join(","),
       );
     }
@@ -163,8 +199,9 @@ export async function voucherSalesReport(request, db, user) {
   const options = reportOptions(searchParams, undefined, 1096);
   const { from, to, source } = options;
   const daysBySource = await voucherRows(db, options);
+  const packages = await packageDays(db, options);
   if (pathname.endsWith(".csv"))
-    return new Response(reportCSV(daysBySource), {
+    return new Response(reportCSV(daysBySource, packages), {
       headers: {
         ...headers,
         "Content-Type": "text/csv; charset=utf-8",
@@ -177,6 +214,7 @@ export async function voucherSalesReport(request, db, user) {
     : new Map();
   const totals = blank(),
     bySource = { native: blank(), history: blank() },
+    packageTotals = blankPackages(),
     days = [];
   for (let date = from; ; date = shiftDate(date, 1)) {
     const voucher = blank();
@@ -187,10 +225,13 @@ export async function voucherSalesReport(request, db, user) {
       sum(bySource[key], row);
     }
     sum(totals, voucher);
+    const sold = packages.get(date) ?? blankPackages();
+    sum(packageTotals, sold);
     const treatment = treatments.get(date);
     days.push({
       date,
       voucher,
+      ...(source === "history" ? {} : { package: sold }),
       appointmentsCents:
         showTreatments && treatment?.known !== false
           ? (treatment?.value ?? 0)
@@ -202,7 +243,15 @@ export async function voucherSalesReport(request, db, user) {
     if (date === to) break;
   }
   return Response.json(
-    { from, to, source, totals, bySource, days },
+    {
+      from,
+      to,
+      source,
+      totals,
+      bySource,
+      ...(source === "history" ? {} : { packages: packageTotals }),
+      days,
+    },
     { headers },
   );
 }

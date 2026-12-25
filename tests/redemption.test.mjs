@@ -6,9 +6,12 @@ import { resolve } from "node:path";
 import { Miniflare, Log, LogLevel, convertV4MiniflareOptions } from "miniflare";
 import { digest, token } from "../src/security.mjs";
 import { VOUCHER_CHANGE_SCHEMA } from "../src/voucher-change-schema.mjs";
-import { REDEMPTION_SCHEMA } from "../src/redemption-schema.mjs";
+import {
+  REDEMPTION_SCHEMA,
+  VOUCHER_VALIDITY_SCHEMA,
+} from "../src/redemption-schema.mjs";
 import { DEFAULT_DESIGN } from "../src/voucher-render.mjs";
-import { belgradeToday } from "../src/reports.mjs";
+import { belgradeToday, shiftDate } from "../src/reports.mjs";
 import { sendDelivery } from "../src/voucher-email.mjs";
 
 const ORIGIN = "https://redemption.example";
@@ -34,6 +37,7 @@ test("Voucher Worker + D1: balances, linked treatments, concurrent use and corre
     convertV4MiniflareOptions({
       modules: [
         "worker.mjs",
+        "reception-today.mjs",
         "massage-packages.mjs",
         "massage-package-schema.mjs",
         "account-access.mjs",
@@ -67,6 +71,8 @@ test("Voucher Worker + D1: balances, linked treatments, concurrent use and corre
         "history-normalize.mjs",
         "history-import-plan.mjs",
         "calendar-blocks.mjs",
+        "calendar-corrections.mjs",
+        "calendar-corrections-schema.mjs",
         "calendar-block-schema.mjs",
         "client-contacts.mjs",
         "client-bulk.mjs",
@@ -85,6 +91,7 @@ test("Voucher Worker + D1: balances, linked treatments, concurrent use and corre
         "domain.mjs",
         "reports.mjs",
         "report-schema.mjs",
+        "bonus-rules.mjs",
         "sales.mjs",
         "sales-schema.mjs",
         "redemption-schema.mjs",
@@ -92,6 +99,8 @@ test("Voucher Worker + D1: balances, linked treatments, concurrent use and corre
         "voucher-changes.mjs",
         "voucher-change-schema.mjs",
         "voucher-render.mjs",
+        "voucher-gift-link.mjs",
+        "voucher-code-sequence.mjs",
         "voucher-email.mjs",
       ].map((f) => ({ type: "ESModule", path: resolve("src", f) })),
       modulesRoot: resolve("src"),
@@ -134,6 +143,15 @@ test("Voucher Worker + D1: balances, linked treatments, concurrent use and corre
   }
   async function raw(path, method = "GET", body, role = "owner", headers = {}) {
     const session = sessions[role];
+    if (
+      body &&
+      /^\/appointments(?:\/[^/]+)?$/.test(path) &&
+      ["POST", "PUT"].includes(method)
+    )
+      body = {
+        correctionReason: "Set up the prior voucher appointment fixture",
+        ...body,
+      };
     return mf.dispatchFetch(ORIGIN + "/api" + path, {
       method,
       headers: {
@@ -253,9 +271,17 @@ test("Voucher Worker + D1: balances, linked treatments, concurrent use and corre
         await readFile("migrations/0004_voucher_redemptions.sql", "utf8"),
         REDEMPTION_SCHEMA.map((s) => s + ";").join("\n\n") + "\n",
       );
-      await db.batch(REDEMPTION_SCHEMA.map((s) => db.prepare(s)));
+      assert.equal(
+        await readFile("migrations/0036_voucher_validity.sql", "utf8"),
+        VOUCHER_VALIDITY_SCHEMA.map((s) => s + ";").join("\n\n") + "\n",
+      );
+      await db.batch(
+        [...REDEMPTION_SCHEMA, ...VOUCHER_VALIDITY_SCHEMA].map((s) =>
+          db.prepare(s),
+        ),
+      );
       assert.equal((await lookup(v)).id, v.id);
-      for (const role of ["reception", "therapist", "anonymous"]) {
+      for (const role of ["therapist", "anonymous"]) {
         const status = role === "anonymous" ? 401 : 403;
         for (const path of [
           "/sales/voucher-lookup?code=" + v.code,
@@ -295,6 +321,130 @@ test("Voucher Worker + D1: balances, linked treatments, concurrent use and corre
         (await request("/sales/redemption-appointments?date=bad")).status,
         400,
       );
+    },
+  );
+  await t.test(
+    "a voucher covers a treatment done by its last valid day, whenever staff record it",
+    async () => {
+      const expiresOn = shiftDate(belgradeToday(), -1);
+      const v = await gift();
+      const expired = { id: randomUUID(), code: randomUUID().toUpperCase() };
+      await sql(
+        `INSERT INTO gift_vouchers(id,sale_id,code,kind,service_name,price_cents,recipient_name,sender_name,message,expires_on,design_json,issued_at)
+SELECT ?,sale_id,?,kind,service_name,price_cents,recipient_name,sender_name,message,?,design_json,issued_at FROM gift_vouchers WHERE id=?`,
+        expired.id,
+        expired.code,
+        expiresOn,
+        v.id,
+      ).run();
+      const inTime = await booking({ date: expiresOn });
+      const late = await booking({ date: belgradeToday(), start: 1200 });
+      const get = (path) => request(path, "GET", undefined, "reception");
+      const listed = await get(
+        `/sales/redemption-appointments?date=${expiresOn}`,
+      );
+      assert.deepEqual(
+        listed.data.appointments.map((a) => a.id),
+        [inTime.id],
+      );
+      assert.equal(
+        (await get(`/sales/appointments/${inTime.id}`)).data.appointment.id,
+        inTime.id,
+      );
+      const use = (a) =>
+        redeem(
+          { ...input(expired, a), voucherCode: expired.code },
+          "reception",
+        );
+      const refused = await use(late);
+      assert.equal(refused.status, 409);
+      assert.match(refused.data.error, /no longer valid on the treatment date/);
+      for (let attempt = 0; attempt < 2; attempt++) {
+        assert.equal((await lookup(expired)).status, "expired");
+        const used = await use(inTime);
+        assert.equal(used.status, 201, JSON.stringify(used.data));
+        assert.equal((await lookup(expired)).status, "redeemed");
+        assert.equal((await reverse(used.data.redemption.id)).status, 200);
+      }
+    },
+  );
+  await t.test(
+    "reception applies an older voucher today and can correct a prior use with its exact code",
+    async () => {
+      const v = await gift();
+      const past = "2000-01-02T10:30:00.000Z";
+      const older = { id: "older-voucher", code: "R-OLDER" };
+      await db.batch([
+        sql(
+          `INSERT INTO sales(id,reference,request_id,request_hash,buyer_name,buyer_email,payment_method,payment_reference,total_cents,created_by,created_at)
+         VALUES('older-sale','OLD-SALE','older-checkout','older-hash','','','cash','',470000,'owner',?)`,
+          past,
+        ),
+        sql(
+          `INSERT INTO gift_vouchers(id,sale_id,code,kind,service_name,price_cents,recipient_name,sender_name,message,design_json,issued_at)
+         VALUES(?,'older-sale',?,'amount','Custom amount',470000,'','','',?,?)`,
+          older.id,
+          older.code,
+          JSON.stringify(DEFAULT_DESIGN),
+          past,
+        ),
+      ]);
+      const today = belgradeToday();
+      const a = await booking({ date: today });
+      const listed = await request(
+        `/sales/redemption-appointments?date=${today}`,
+        "GET",
+        undefined,
+        "reception",
+      );
+      assert.ok(listed.data.appointments.some((entry) => entry.id === a.id));
+      const body = input(older, a);
+      assert.equal((await redeem(body, "reception")).status, 404);
+      assert.equal(
+        (await redeem({ ...body, voucherCode: v.code }, "reception")).status,
+        404,
+      );
+      const applied = await redeem(
+        { ...body, voucherCode: older.code },
+        "reception",
+      );
+      assert.equal(applied.status, 201, JSON.stringify(applied.data));
+      assert.equal(applied.data.redemption.createdBy, undefined);
+      const todayPath = `/sales/appointments/${a.id}`;
+      assert.equal(
+        (await request(todayPath)).data.redemptions[0].createdBy,
+        "reception",
+      );
+      assert.equal(
+        (await request(todayPath, "GET", undefined, "reception")).data
+          .redemptions[0].createdBy,
+        undefined,
+      );
+      const asReception = (id, voucherCode) =>
+        request(
+          `/sales/redemptions/${id}/reverse`,
+          "POST",
+          {
+            requestId: randomUUID(),
+            reason: "Wrong voucher applied",
+            confirmed: true,
+            voucherCode,
+          },
+          "reception",
+        );
+      assert.equal((await asReception(applied.data.redemption.id)).status, 200);
+      assert.equal((await lookup(older)).remainingCents, 470000);
+
+      const previous = await booking();
+      const previousResult = await redeem(input(v, previous));
+      assert.equal(previousResult.status, 201);
+      const previousId = previousResult.data.redemption.id;
+      assert.equal((await asReception(previousId)).status, 404);
+      assert.equal((await asReception(previousId, older.code)).status, 404);
+      assert.equal((await asReception(previousId, v.code)).status, 200);
+      const owner = await request(`/sales/vouchers/${v.id}`);
+      assert.equal(owner.data.redemptions[0].reversedBy, "reception");
+      assert.equal((await lookup(v)).remainingCents, 470000);
     },
   );
   await t.test(
@@ -344,7 +494,28 @@ test("Voucher Worker + D1: balances, linked treatments, concurrent use and corre
         ).n,
         2,
       );
-      assert.deepEqual((await request(reportPath)).data, before);
+      // A voucher changes how the treatment was paid, never its value or count.
+      const after = (await request(reportPath)).data;
+      const withoutPayment = (report) =>
+        JSON.parse(
+          JSON.stringify(report, (key, value) =>
+            ["directCents", "voucherCents", "receivedCents"].includes(key)
+              ? undefined
+              : value,
+          ),
+        );
+      assert.deepEqual(withoutPayment(after), withoutPayment(before));
+      assert.deepEqual(
+        [before, after].map(({ totals }) => [
+          totals.directCents,
+          totals.voucherCents,
+          totals.receivedCents,
+        ]),
+        [
+          [470000, 0, 470000],
+          [0, 470000, 0],
+        ],
+      );
       assert.equal(
         (await request("/sales/orders/" + v.saleId)).data.sale.totalCents,
         470000,
@@ -505,11 +676,16 @@ SELECT ?,sale_id,?,kind,service_id,service_name,duration,price_cents,recipient_n
       });
       assert.equal(notes.status, 200);
       const updated = notes.data.appointment;
-      assert.equal((await reverse(r.id, { reason: "x" })).status, 400);
+      for (const reason of ["x", "😀x"]) {
+        const short = await reverse(r.id, { reason });
+        assert.equal(short.status, 400);
+        assert.match(short.data.error, /at least 3 characters/);
+      }
       assert.equal((await reverse(r.id, { confirmed: false })).status, 400);
       const correction = {
         requestId: randomUUID(),
-        reason: "Selected the wrong visit",
+        // An emoji counts as one character, as in the database.
+        reason: "😀xy",
         confirmed: true,
       };
       const responses = await Promise.all([
@@ -628,7 +804,7 @@ SELECT ?,sale_id,?,kind,service_id,service_name,duration,price_cents,recipient_n
   const change = (v, body, role = "owner", headers = {}) =>
     request(`/sales/vouchers/${v.id}/change`, "POST", body, role, headers);
   await t.test(
-    "voucher changes migrate repeatedly and require owner, CSRF and explicit refund/void confirmation",
+    "voucher changes migrate repeatedly and enforce role, CSRF and explicit refund/void confirmation",
     async () => {
       assert.equal(
         await readFile("migrations/0005_voucher_changes.sql", "utf8"),
@@ -640,7 +816,7 @@ SELECT ?,sale_id,?,kind,service_id,service_name,duration,price_cents,recipient_n
         await db.prepare(statement).run();
       await db.batch(VOUCHER_CHANGE_SCHEMA.map((s) => db.prepare(s)));
       const v = await gift();
-      for (const role of ["anonymous", "reception", "therapist"]) {
+      for (const role of ["anonymous", "therapist"]) {
         assert.equal(
           (await change(v, changeInput(v), role)).status,
           role === "anonymous" ? 401 : 403,
@@ -667,6 +843,10 @@ SELECT ?,sale_id,?,kind,service_id,service_name,duration,price_cents,recipient_n
         changeInput(v, "refund", { refundPaidConfirmed: false }),
         changeInput(v, "refund", { paymentMethod: "invalid" }),
         changeInput(v, "void", { reason: "x" }),
+        changeInput(v, "refund", { reason: "😀x" }),
+        changeInput(v, "refund", { reason: "😀".repeat(501) }),
+        // Refused by the database itself: still a clear answer, not an outage.
+        changeInput(v, "void", { reason: "a\0bc" }),
         changeInput(v, "void", { confirmed: false }),
       ])
         assert.equal((await change(v, body)).status, 400);
@@ -676,6 +856,27 @@ SELECT ?,sale_id,?,kind,service_id,service_name,duration,price_cents,recipient_n
         409,
       );
       assert.equal((await lookup(v)).status, "issued");
+      for (const kind of ["void", "refund"]) {
+        const giftVoucher = await gift();
+        const result = await change(
+          giftVoucher,
+          changeInput(giftVoucher, kind, {
+            reason: kind === "void" ? "😀xy" : "😀".repeat(500),
+          }),
+          "reception",
+        );
+        assert.equal(result.status, 201, JSON.stringify(result.data));
+        assert.equal(
+          (
+            await sql(
+              "SELECT actor_id FROM audit_log WHERE action=? AND entity_id=?",
+              "voucher_" + kind,
+              giftVoucher.id,
+            ).first()
+          ).actor_id,
+          "reception",
+        );
+      }
     },
   );
   await t.test(

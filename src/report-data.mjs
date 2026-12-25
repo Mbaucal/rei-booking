@@ -1,23 +1,90 @@
 import { fail } from "./security.mjs";
-import { ensureReportSchema } from "./report-schema.mjs";
+import {
+  BONUS_RULE_COLUMNS,
+  BONUS_RULE_JOIN,
+  ensureReportSchema,
+} from "./report-schema.mjs";
 import { loadHistoricalReportRows } from "./history-reports.mjs";
-import { buildReport, comparison } from "./reports.mjs";
+import { ensureMassagePackageSchema } from "./massage-package-schema.mjs";
+import { ensureVoucherChangeSchema } from "./voucher-change-schema.mjs";
+import {
+  belgradeMidnight,
+  buildReport,
+  comparison,
+  shiftDate,
+  withSales,
+} from "./reports.mjs";
 
 const stmt = (db, sql, ...args) => db.prepare(sql).bind(...args);
+
+// How a treatment was paid: a package use covers it, a voucher covers what was applied.
+export const PAYMENT_COLUMNS = `EXISTS(SELECT 1 FROM appointment_package_payments p WHERE p.appointment_id=a.id AND p.units=1) AS package_used,
+ COALESCE((SELECT SUM(r.applied_cents) FROM active_voucher_redemptions r WHERE r.appointment_id=a.id),0) AS voucher_cents`;
+
+export async function ensurePaymentSchema(db) {
+  await ensureMassagePackageSchema(db);
+  await ensureVoucherChangeSchema(db);
+}
+
+// Sales have no therapist, treatment or appointment status to filter by.
+export const includesSales = (options) =>
+  options.source !== "history" &&
+  !options.therapist &&
+  !options.service &&
+  options.requested === "all" &&
+  ["all", "done"].includes(options.status);
+
+export function salesStatements(db, from, to) {
+  const next = shiftDate(to, 1);
+  return [
+    stmt(
+      db,
+      `SELECT COUNT(CASE WHEN void_cents=0 THEN 1 END) AS count,COALESCE(SUM(original_cents),0) AS originalCents,
+ COALESCE(SUM(refund_cents),0) AS refundCents,COALESCE(SUM(void_cents),0) AS voidCents,COALESCE(SUM(net_cents),0) AS netCents
+FROM massage_package_sale_totals WHERE sold_on BETWEEN ? AND ?`,
+      from,
+      to,
+    ),
+    stmt(
+      db,
+      `SELECT COUNT(CASE WHEN v.closure_kind IS NOT 'void' THEN 1 END) AS count,COALESCE(SUM(v.price_cents),0) AS originalCents,
+ COALESCE(SUM(CASE WHEN v.closure_kind='refund' THEN v.closure_amount_cents END),0) AS refundCents,
+ COALESCE(SUM(CASE WHEN v.closure_kind='void' THEN v.closure_amount_cents END),0) AS voidCents,
+ COALESCE(SUM(v.net_sale_cents),0) AS netCents
+FROM sales s JOIN voucher_register v ON v.sale_id=s.id
+WHERE s.created_at>=? AND s.created_at<? AND v.closure_kind IS NOT 'replaced'`,
+      belgradeMidnight(from),
+      next.startsWith("+")
+        ? "9999-12-31T23:59:59.999Z"
+        : belgradeMidnight(next),
+    ),
+  ];
+}
+export function salesTotals([packages, vouchers]) {
+  const sales = { package: packages.results[0], voucher: vouchers.results[0] };
+  for (const totals of Object.values(sales))
+    if (!Object.values(totals).every(Number.isSafeInteger))
+      fail(422, "The selected sales amounts exceed the report limit.");
+  return sales;
+}
 
 // Shared by the signed-in report/CSV and the narrowly scoped integration API.
 // Historical and native projections must retain the same revision watermark.
 export async function loadPerformanceReport(db, options) {
   await ensureReportSchema(db);
+  await ensurePaymentSchema(db);
   const historical = await loadHistoricalReportRows(db, {
     from: options.compare ? options.previousFrom : options.from,
     to: options.to,
   });
+  const withSalesRows = includesSales(options);
   const inputs = await db.batch([
     stmt(
       db,
-      `SELECT a.*,t.name AS therapist_name,rt.name AS requested_name,b.mode AS bonus_mode,b.regular_rate,b.requested_rate
-FROM appointments a JOIN therapists t ON t.id=a.therapist_id LEFT JOIN therapists rt ON rt.id=a.requested_therapist_id LEFT JOIN appointment_bonus_rules b ON b.appointment_id=a.id
+      `SELECT a.*,t.name AS therapist_name,rt.name AS requested_name,${BONUS_RULE_COLUMNS},
+ ${PAYMENT_COLUMNS}
+FROM appointments a JOIN therapists t ON t.id=a.therapist_id LEFT JOIN therapists rt ON rt.id=a.requested_therapist_id
+${BONUS_RULE_JOIN}
 WHERE a.date BETWEEN ? AND ? ORDER BY a.date,a.start_minute,a.id LIMIT 20001`,
       options.compare ? options.previousFrom : options.from,
       options.to,
@@ -28,6 +95,10 @@ WHERE a.date BETWEEN ? AND ? ORDER BY a.date,a.start_minute,a.id LIMIT 20001`,
       db,
       "SELECT (SELECT revision FROM history_archive_state WHERE id=1) AS archiveRevision,(SELECT revision FROM history_salon_state WHERE id=1) AS catalogueRevision,COALESCE(MAX(id),0) AS nativeAuditId,strftime('%Y-%m-%dT%H:%M:%fZ','now') AS generatedAt FROM audit_log",
     ),
+    ...(withSalesRows ? salesStatements(db, options.from, options.to) : []),
+    ...(withSalesRows && options.compare
+      ? salesStatements(db, options.previousFrom, options.previousTo)
+      : []),
   ]);
   const clocks = inputs[3].results[0];
   if (
@@ -62,12 +133,17 @@ WHERE a.date BETWEEN ? AND ? ORDER BY a.date,a.start_minute,a.id LIMIT 20001`,
   } = historical.metadata;
   report.history = historySummary;
   report.filters = { therapists, services };
+  report.sales = withSalesRows ? salesTotals(inputs.slice(4, 6)) : null;
+  report.totals = withSales(report.totals, report.sales);
   const previous = options.compare
-    ? buildReport(
-        rows,
-        { ...options, from: options.previousFrom, to: options.previousTo },
-        therapists,
-      ).totals
+    ? withSales(
+        buildReport(
+          rows,
+          { ...options, from: options.previousFrom, to: options.previousTo },
+          therapists,
+        ).totals,
+        withSalesRows ? salesTotals(inputs.slice(6, 8)) : null,
+      )
     : null;
   return {
     report: {

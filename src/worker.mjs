@@ -1,5 +1,6 @@
 import { reportAccessRoutes, performanceApi } from "./report-access.mjs";
 import { loadPerformanceReport } from "./report-data.mjs";
+import { receptionToday } from "./reception-today.mjs";
 import { ensureAccountAccessSchema } from "./account-access-schema.mjs";
 import {
   loginIdentifier,
@@ -67,8 +68,20 @@ import {
   projectTherapist,
 } from "./domain.mjs";
 import { ensureReportSchema } from "./report-schema.mjs";
+import {
+  appointmentBonusRule,
+  bonusRuleRoutes,
+  profileBonusStatement,
+  therapistBonuses,
+} from "./bonus-rules.mjs";
 import { ensureCalendarBlockSchema } from "./calendar-block-schema.mjs";
 import { calendarBlockRoutes, listCalendarBlocks } from "./calendar-blocks.mjs";
+import { ensureCalendarCorrectionSchema } from "./calendar-corrections-schema.mjs";
+import {
+  calendarCorrection,
+  calendarCorrectionResponse,
+  calendarCorrectionStatements,
+} from "./calendar-corrections.mjs";
 import { loadCalendarHistory } from "./calendar-history.mjs";
 import { historyAppointmentCorrectionRoutes } from "./history-appointment-corrections.mjs";
 import {
@@ -78,6 +91,11 @@ import {
 import { salesRoutes } from "./sales.mjs";
 import { voucherSalesImportRoutes } from "./voucher-sales-import.mjs";
 import { voucherSalesReport } from "./voucher-sales-report.mjs";
+import {
+  giftHeaders,
+  giftLinkToken,
+  readGiftLink,
+} from "./voucher-gift-link.mjs";
 import { appointmentTagStatements, tagRoutes } from "./tags.mjs";
 import { ensureTagSchema } from "./tag-schema.mjs";
 import {
@@ -88,7 +106,12 @@ import {
   massagePackageWriteError,
 } from "./massage-packages.mjs";
 import { emailWebhook } from "./voucher-email.mjs";
-import { bonusInput, reportOptions, reportCSV } from "./reports.mjs";
+import {
+  belgradeToday,
+  bonusInput,
+  reportOptions,
+  reportCSV,
+} from "./reports.mjs";
 
 const now = () => new Date().toISOString();
 const json = (value, status = 200, headers = {}) =>
@@ -119,18 +142,55 @@ const APP_SELECT_FOR_BOOKING = `SELECT ${APP_PAYMENT_COLUMNS},(
 // Valid scrypt encoding with a fixed salt, used only to equalize missing-account work.
 const DUMMY_HASH =
   "scrypt$32768$8$3$00000000000000000000000000000000$0000000000000000000000000000000000000000000000000000000000000000";
+// Match the browser's supported persistent-cookie horizon. Ongoing signed-in
+// use renews it without a fixed end time, with at most one renewal write per day.
+const SESSION_COOKIE_SECONDS = 400 * 86400;
+const SESSION_LIFETIME_MS = SESSION_COOKIE_SECONDS * 1000;
+const SESSION_RENEWAL_STEP_MS = 86400000;
+const ELIGIBLE_ACCOUNT = "u.active=1 AND (u.role!='therapist' OR t.active=1)";
 
 async function authenticate(request, db) {
   const raw = readSessionToken(request);
   if (!/^[A-Za-z0-9_-]{43}$/.test(raw)) fail(401, "Please sign in.");
   const found = await one(
     db,
-    `SELECT u.*,s.token_hash,s.csrf_token FROM sessions s JOIN users u ON u.id=s.user_id LEFT JOIN therapists t ON t.id=u.therapist_id WHERE s.token_hash=? AND s.expires_at>? AND u.active=1 AND (u.role!='therapist' OR t.active=1)`,
+    `SELECT u.*,s.token_hash,s.csrf_token,s.expires_at AS session_expires_at FROM sessions s JOIN users u ON u.id=s.user_id LEFT JOIN therapists t ON t.id=u.therapist_id WHERE s.token_hash=? AND s.expires_at>? AND ${ELIGIBLE_ACCOUNT}`,
     digest(raw),
     Date.now(),
   );
   if (!found) fail(401, "Please sign in.");
   return found;
+}
+async function renewSessionCookie(request, db, principal) {
+  const time = Date.now();
+  const target = time + SESSION_LIFETIME_MS;
+  const renewBefore = target - SESSION_RENEWAL_STEP_MS;
+  if (principal.session_expires_at > renewBefore) return null;
+  const updated = await one(
+    db,
+    `UPDATE sessions SET expires_at=?
+       WHERE token_hash=? AND expires_at>? AND expires_at<=? AND EXISTS(
+         SELECT 1 FROM users u LEFT JOIN therapists t ON t.id=u.therapist_id
+         WHERE u.id=sessions.user_id AND ${ELIGIBLE_ACCOUNT}
+       ) RETURNING expires_at`,
+    target,
+    principal.token_hash,
+    time,
+    renewBefore,
+  );
+  // Check the current expiry when another heartbeat or a revocation won.
+  const expiresAt =
+    updated?.expires_at ?? (await authenticate(request, db)).session_expires_at;
+  const maxAge = Math.min(
+    SESSION_COOKIE_SECONDS,
+    Math.floor((expiresAt - Date.now()) / 1000),
+  );
+  if (maxAge <= 0) fail(401, "Please sign in.");
+  return sessionCookie(
+    readSessionToken(request),
+    new URL(request.url).protocol === "https:",
+    maxAge,
+  );
 }
 function checkOrigin(request, env) {
   const url = new URL(request.url);
@@ -187,13 +247,14 @@ async function login(request, env) {
   )
     fail(401, "Email, username or password is incorrect.");
   const raw = token(),
-    csrf = token();
+    csrf = token(),
+    time = Date.now();
   await env.DB.batch([
-    stmt(env.DB, "DELETE FROM sessions WHERE expires_at<=?", Date.now()),
+    stmt(env.DB, "DELETE FROM sessions WHERE expires_at<=?", time),
     stmt(
       env.DB,
       "DELETE FROM login_limits WHERE window_start<?",
-      Date.now() - 86400000,
+      time - 86400000,
     ),
     stmt(
       env.DB,
@@ -201,7 +262,7 @@ async function login(request, env) {
       digest(raw),
       user.id,
       csrf,
-      Date.now() + 43200000,
+      time + SESSION_LIFETIME_MS,
       now(),
     ),
   ]);
@@ -216,6 +277,7 @@ async function login(request, env) {
       "Set-Cookie": sessionCookie(
         raw,
         new URL(request.url).protocol === "https:",
+        SESSION_COOKIE_SECONDS,
       ),
     },
   );
@@ -278,12 +340,16 @@ async function saveEntity(db, user, entity, body, id) {
     entity === "therapists" && body.bonus !== undefined
       ? bonusInput(body.bonus)
       : null;
-  if (bonus && before)
-    before.bonus = await one(
-      db,
-      "SELECT mode,regular_rate,requested_rate FROM therapist_bonus_rules WHERE therapist_id=?",
-      id,
-    );
+  const bonusQuery =
+    bonus &&
+    (await profileBonusStatement(db, {
+      therapistId: recordId,
+      created: !id,
+      rule: bonus,
+      time,
+    }));
+  if (bonusQuery && before)
+    before.bonus = (await therapistBonuses(db, id))(id).bonus;
   const query = id
     ? stmt(
         db,
@@ -320,7 +386,7 @@ async function saveEntity(db, user, entity, body, id) {
       before,
       {
         ...values,
-        ...(bonus ? { bonus } : {}),
+        ...(bonusQuery ? { bonus } : {}),
         ...(entity === "clients" && body.instagram !== undefined
           ? { instagram }
           : {}),
@@ -339,21 +405,7 @@ async function saveEntity(db, user, entity, body, id) {
               true,
             )
           : []),
-        ...(bonus
-          ? [
-              stmt(
-                db,
-                `INSERT INTO therapist_bonus_rules(therapist_id,mode,regular_rate,requested_rate,updated_at)
-SELECT ?,?,?,?,? WHERE changes()=1
-ON CONFLICT(therapist_id) DO UPDATE SET mode=excluded.mode,regular_rate=excluded.regular_rate,requested_rate=excluded.requested_rate,updated_at=excluded.updated_at`,
-                recordId,
-                bonus.mode,
-                bonus.regular_rate,
-                bonus.requested_rate,
-                time,
-              ),
-            ]
-          : []),
+        ...(bonusQuery ? [bonusQuery] : []),
         ...(photo
           ? [photoStatement(db, user, entity, recordId, photo, true)]
           : []),
@@ -366,7 +418,7 @@ ON CONFLICT(therapist_id) DO UPDATE SET mode=excluded.mode,regular_rate=excluded
 }
 async function appointmentResponse(db, role, id, status) {
   const row = await one(db, APP_SELECT_FOR_BOOKING + " WHERE a.id=?", id);
-  return json({ appointment: projectAppointment(row, role) }, status);
+  return json({ appointment: projectAppointment(row, role, true) }, status);
 }
 async function saveAppointment(db, user, body, id) {
   requireRole(user, "owner", "reception");
@@ -404,16 +456,25 @@ async function saveAppointment(db, user, body, id) {
     ? await one(db, "SELECT * FROM appointments WHERE id=?", id)
     : null;
   if (id && !old) fail(404, "Appointment not found.");
-  if (id) integer(body.version, 1, 100000000, "record version");
+  if (id) {
+    integer(body.version, 1, 100000000, "record version");
+    if (old.version !== body.version) fail(409, CONFLICT_MESSAGE);
+  }
+  const date = isoDate(body.date),
+    today = belgradeToday();
+  // A closed day keeps the treatments it had, even when they are archived now.
+  const closedDay = date < today && (!old || old.date < today);
   const variant = await one(
     db,
     "SELECT * FROM services WHERE id=?",
     text(body.serviceId, 100, "treatment"),
   );
-  if (!variant || (!variant.active && variant.id !== old?.service_id))
+  if (
+    !variant ||
+    (!variant.active && variant.id !== old?.service_id && !closedDay)
+  )
     fail(400, "Choose an active treatment.");
-  const date = isoDate(body.date),
-    start = integer(body.start, 600, 1315, "start time"),
+  const start = integer(body.start, 600, 1315, "start time"),
     duration = integer(body.duration, 5, 720, "duration");
   if (start % 5 || duration % 5 || start + duration > 1320)
     fail(400, "Use 5-minute steps within 10:00–22:00.");
@@ -423,13 +484,10 @@ async function saveAppointment(db, user, body, id) {
   const serviceChanged = !old || old.service_id !== variant.id;
   let gross = serviceChanged ? variant.price_cents : old.gross_cents,
     net = serviceChanged ? variant.price_cents : old.net_cents;
-  if (user.role === "owner") {
-    if (body.grossCents !== undefined)
-      gross = integer(body.grossCents, 0, 100000000, "full price");
-    if (body.netCents !== undefined)
-      net = integer(body.netCents, 0, gross, "price after discount");
-  } else if (body.grossCents !== undefined || body.netCents !== undefined)
-    fail(403, "Only the owner can change financial values.");
+  if (body.grossCents !== undefined)
+    gross = integer(body.grossCents, 0, 100000000, "full price");
+  if (body.netCents !== undefined)
+    net = integer(body.netCents, 0, gross, "price after discount");
   if (net > gross) fail(400, "Discounted price cannot exceed the full price.");
   if (body.newClient && (id || body.clientId))
     fail(
@@ -476,23 +534,23 @@ async function saveAppointment(db, user, body, id) {
           actorId: user.id,
           time,
         });
-  const keepRule =
-    old && (old.therapist_id === values.therapist_id || old.status === "done");
-  const rule = keepRule
-    ? (await one(
-        db,
-        "SELECT mode,regular_rate,requested_rate FROM appointment_bonus_rules WHERE appointment_id=?",
-        id,
-      )) || {
-        mode: "hourly",
-        regular_rate: old.bonus_regular_cents_hour,
-        requested_rate: old.bonus_requested_cents_hour,
-      }
-    : (await one(
-        db,
-        "SELECT mode,regular_rate,requested_rate FROM therapist_bonus_rules WHERE therapist_id=?",
-        values.therapist_id,
-      )) || { mode: "hourly", regular_rate: 10000, requested_rate: 50000 };
+  const correction = calendarCorrection(body.correctionReason, {
+    sourceDate: old?.date,
+    destinationDate: date,
+    time,
+  });
+  await ensureCalendarCorrectionSchema(db);
+  const correctionQueries = calendarCorrectionStatements(db, correction, {
+    entity: "appointment",
+    id: recordId,
+    version: id ? body.version : undefined,
+    actorId: user.id,
+    time,
+  });
+  const rule = await appointmentBonusRule(db, old, {
+    therapistId: values.therapist_id,
+    date,
+  });
   const appointmentQuery = id
     ? stmt(
         db,
@@ -530,6 +588,7 @@ ON CONFLICT(appointment_id) DO UPDATE SET mode=excluded.mode,regular_rate=exclud
     clientId: values.client_id,
   });
   const queries = [
+    ...correctionQueries,
     appointmentQuery,
     ruleQuery,
     ...tagQueries,
@@ -578,8 +637,9 @@ ON CONFLICT(appointment_id) DO UPDATE SET mode=excluded.mode,regular_rate=exclud
           ...instagramStatement(db, newClient.id, instagram),
         ]),
       );
-      saved = results[1].results[0];
-    } else saved = (await db.batch(queries))[0].results[0];
+      saved = results[1 + correctionQueries.length].results[0];
+    } else
+      saved = (await db.batch(queries))[correctionQueries.length].results[0];
   } catch (error) {
     const replay = await replayPackageBooking();
     if (replay) return replay;
@@ -593,13 +653,27 @@ async function routes(request, env) {
     path = url.pathname,
     method = request.method,
     db = env.DB;
+  if (path === "/gift" || path === "/gift.html" || path.startsWith("/gift/")) {
+    if (method !== "GET" || !giftLinkToken(path))
+      return giftHeaders(
+        new Response("Gift voucher not found.", { status: 404 }),
+      );
+    return giftHeaders(await env.ASSETS.fetch(new URL("/gift", url)));
+  }
   if (!path.startsWith("/api/")) return env.ASSETS.fetch(request);
   if (path === "/api/email/webhook") return emailWebhook(request, env);
   checkOrigin(request, env);
+  if (path === "/api/gift" || path.startsWith("/api/gift/")) {
+    if (method !== "GET")
+      return giftHeaders(
+        json({ error: "Method not allowed." }, 405, { Allow: "GET" }),
+      );
+    return readGiftLink(db, giftLinkToken(path));
+  }
   if (path === "/api/v1/reports/performance")
     return performanceApi(request, env);
   if (path === "/api/health" && method === "GET")
-    return json({ ok: true, version: "0.20.0", environment: env.APP_ENV });
+    return json({ ok: true, version: "0.21.0", environment: env.APP_ENV });
   if (path === "/api/login" && method === "POST") return login(request, env);
   const principal = await authenticate(request, db);
   await ensureAccountAccessSchema(db);
@@ -611,14 +685,20 @@ async function routes(request, env) {
       digest(principal.csrf_token)
   )
     fail(403, "The session changed. Refresh the page.");
-  if (path === "/api/session" && method === "GET")
-    return json(accountSession(principal, user, effective.preview));
+  if (path === "/api/session" && method === "GET") {
+    const cookie = await renewSessionCookie(request, db, principal);
+    return json(
+      accountSession(principal, user, effective.preview),
+      200,
+      cookie ? { "Set-Cookie": cookie } : {},
+    );
+  }
   if (path === "/api/account-preview")
     return previewRoute(request, db, principal, effective.preview);
   if (path === "/api/logout" && method === "POST") {
     await logoutAccount(db, principal);
     return json({ ok: true }, 200, {
-      "Set-Cookie": sessionCookie("", url.protocol === "https:", true),
+      "Set-Cookie": sessionCookie("", url.protocol === "https:", 0),
     });
   }
   if (effective.preview) {
@@ -646,7 +726,7 @@ async function routes(request, env) {
       stmt(db, "DELETE FROM sessions WHERE user_id=?", user.id),
     ]);
     return json({ ok: true }, 200, {
-      "Set-Cookie": sessionCookie("", url.protocol === "https:", true),
+      "Set-Cookie": sessionCookie("", url.protocol === "https:", 0),
     });
   }
   if (!effective.preview && user.must_change_password)
@@ -671,6 +751,8 @@ async function routes(request, env) {
     const tags = await tagRoutes(request, db, user);
     if (tags) return tags;
   }
+  if (path === "/api/calendar-corrections" && method === "GET")
+    return calendarCorrectionResponse(db, user, url.searchParams);
   await ensureReportSchema(db);
   await ensurePhotoSchema(db);
   await ensureClientContacts(db);
@@ -683,14 +765,18 @@ async function routes(request, env) {
   if (photoMatch)
     return photoRoute(request, db, user, photoMatch[1], photoMatch[2]);
   if (path.startsWith("/api/sales/")) {
-    requireRole(user, "owner");
+    requireRole(user, "owner", "reception");
     await ensureMassagePackageSchema(db);
     return salesRoutes(request, env, user);
   }
+  const bonusResponse = await bonusRuleRoutes(request, db, user);
+  if (bonusResponse) return bonusResponse;
   const packageResponse = await massagePackageRoutes(request, db, user);
   if (packageResponse) return packageResponse;
   if (path.startsWith("/api/reports/voucher-import/"))
     return voucherSalesImportRoutes(request, db, user);
+  if (path === "/api/reports/today" && method === "GET")
+    return receptionToday(request, db, user);
   if (
     ["/api/reports/vouchers", "/api/reports/vouchers.csv"].includes(path) &&
     method === "GET"
@@ -699,20 +785,21 @@ async function routes(request, env) {
   if (path === "/api/catalogue" && method === "GET") {
     if (user.role === "owner")
       await ensureImportedTreatmentColours(db, user.id);
-    const [therapists, rooms, services] = await Promise.all([
-      all(
-        db,
-        "SELECT t.*,b.mode AS bonus_mode,b.regular_rate,b.requested_rate FROM therapists t LEFT JOIN therapist_bonus_rules b ON b.therapist_id=t.id ORDER BY t.name",
-      ),
+    const [therapists, rooms, services, bonuses] = await Promise.all([
+      all(db, "SELECT * FROM therapists ORDER BY name"),
       all(db, "SELECT * FROM rooms ORDER BY id"),
       all(db, "SELECT * FROM services ORDER BY name,duration"),
+      user.role === "owner" ? therapistBonuses(db) : null,
     ]);
     return json({
       treatmentColours: TREATMENT_COLOURS,
       therapists: await addPhotoMetadata(
         db,
         "therapists",
-        therapists.map((t) => projectTherapist(t, user.role)),
+        therapists.map((t) => ({
+          ...projectTherapist(t, user.role),
+          ...bonuses?.(t.id),
+        })),
       ),
       rooms,
       services: services.map((s) => ({
@@ -722,7 +809,9 @@ async function routes(request, env) {
         color: s.color,
         active: !!s.active,
         version: s.version,
-        ...(user.role === "owner" ? { priceCents: s.price_cents } : {}),
+        ...(user.role === "owner" || user.role === "reception"
+          ? { priceCents: s.price_cents }
+          : {}),
       })),
     });
   }
@@ -875,7 +964,7 @@ async function routes(request, env) {
       to,
     );
     return json({
-      appointments: rows.map((a) => projectAppointment(a, user.role)),
+      appointments: rows.map((a) => projectAppointment(a, user.role, true)),
       blocks: await listCalendarBlocks(db, user.role, from, to),
       history: await loadCalendarHistory(db, { from, to }, user.role),
     });
@@ -983,6 +1072,10 @@ export default {
         status = 409;
         message =
           "These details already exist. Refresh or select the existing record.";
+      } else if (detail.includes("CHECK constraint failed")) {
+        status = 400;
+        message =
+          "Some details are too short, too long or not allowed. Check the form and try again.";
       } else if (detail.includes("FOREIGN KEY constraint failed")) {
         status = 400;
         message =

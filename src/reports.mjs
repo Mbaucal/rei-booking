@@ -25,6 +25,18 @@ export const belgradeToday = (now = new Date()) =>
     month: "2-digit",
     day: "2-digit",
   }).format(now);
+const timeZoneOffset = new Intl.DateTimeFormat("en-GB", {
+  timeZone: "Europe/Belgrade",
+  timeZoneName: "longOffset",
+});
+export function belgradeMidnight(date) {
+  // Belgrade's seasonal clock changes occur after midnight local time.
+  const offset = timeZoneOffset
+    .formatToParts(new Date(`${date}T00:00:00Z`))
+    .find(({ type }) => type === "timeZoneName")
+    .value.slice(3);
+  return new Date(`${date}T00:00:00${offset || "Z"}`).toISOString();
+}
 const monthStart = (date) => date.slice(0, 7) + "-01";
 
 export function reportOptions(params, today = belgradeToday(), maxDays = 366) {
@@ -128,8 +140,11 @@ function historicalDetail(row) {
     serviceId: row.service_id,
     treatment: row.service_name,
     room: row.room_name || null,
-    grossCents: null,
-    netCents: null,
+    grossCents: row.gross_cents ?? null,
+    netCents: row.net_cents ?? null,
+    directCents: null,
+    packageCents: null,
+    voucherCents: null,
     createdAt: null,
     cancelledAt: null,
     sourceCreatedAt: row.source_created_at || null,
@@ -204,6 +219,12 @@ function detail(row) {
       ? row.bonus_requested_cents_hour
       : row.requested_rate;
   const rate = fulfilled ? requested : regular;
+  // A package covers the whole price; a voucher covers the amount applied from it.
+  const packageCents = row.package_used ? row.net_cents : 0;
+  const voucherCents = Math.min(
+    row.voucher_cents ?? 0,
+    row.net_cents - packageCents,
+  );
   if (
     !["hourly", "percent"].includes(mode) ||
     !Number.isSafeInteger(rate) ||
@@ -227,6 +248,9 @@ function detail(row) {
     treatment: row.service_name,
     grossCents: row.gross_cents,
     netCents: row.net_cents,
+    directCents: row.net_cents - packageCents - voucherCents,
+    packageCents,
+    voucherCents,
     createdAt: row.created_at,
     cancelledAt: row.cancelled_at,
     status: row.status,
@@ -289,6 +313,9 @@ function aggregate(records, options, parts = {}) {
     regularMinutes: 0,
     requestedMinutes: 0,
     revenueCents: 0,
+    directCents: 0,
+    packageCents: 0,
+    voucherCents: 0,
     regularBonusCents: 0,
     requestedBonusCents: 0,
     includedTreatments: 0,
@@ -324,7 +351,7 @@ function aggregate(records, options, parts = {}) {
       out.historicalTreatments++;
       out.historicalMinutes += r.duration;
       out.totalMinutes += r.duration;
-      out.unavailableFullPriceRows++;
+      if (r.grossCents === null) out.unavailableFullPriceRows++;
       out.unavailableBonusRows++;
       dates.add(r.date);
       visits.add(r.visitKey);
@@ -362,6 +389,9 @@ function aggregate(records, options, parts = {}) {
     dates.add(r.date);
     out.totalMinutes += r.duration;
     out.revenueCents += r.netCents;
+    out.directCents += r.directCents;
+    out.packageCents += r.packageCents;
+    out.voucherCents += r.voucherCents;
     const prefix = r.requestFulfilled ? "requested" : "regular";
     out[prefix + "Minutes"] += r.duration;
     out[prefix + "BonusCents"] += r.bonusCents;
@@ -466,9 +496,26 @@ export function buildReport(rows, options, therapists = []) {
       .sort((a, b) => a.label.localeCompare(b.label)),
   };
 }
+// Sales belong to the day they were made and to the whole salon. A treatment paid
+// from a package or voucher is not received again on the treatment date.
+export function withSales(totals, sales) {
+  if (!sales) return totals;
+  const packageSalesCents = sales.package.netCents,
+    voucherSalesCents = sales.voucher.netCents;
+  return {
+    ...totals,
+    packageSalesCents,
+    voucherSalesCents,
+    receivedCents: totals.directCents + packageSalesCents + voucherSalesCents,
+  };
+}
 export function comparison(current, previous) {
   return Object.fromEntries(
     [
+      "receivedCents",
+      "directCents",
+      "packageSalesCents",
+      "voucherSalesCents",
       "revenueCents",
       "completed",
       "totalMinutes",
@@ -498,11 +545,12 @@ export function comparison(current, previous) {
       }),
   );
 }
-const csvCell = (value) => {
+// Spreadsheets run text that starts with = + - or @ as a formula, so it is
+// marked as text. A plain negative number stays a number that can be added up.
+export const csvCell = (value) => {
   const s = String(value ?? "");
-  return (
-    '"' + (/^[\s]*[=+@-]/.test(s) ? "'" + s : s).replaceAll('"', '""') + '"'
-  );
+  const formula = /^[\s]*[=+@-]/.test(s) && !/^-\d+(\.\d+)?$/.test(s);
+  return '"' + (formula ? "'" + s : s).replaceAll('"', '""') + '"';
 };
 const decimal = (value) => (value == null ? "" : (value / 100).toFixed(2));
 const yesNo = (value) => (value == null ? "Unknown" : value ? "Yes" : "No");
@@ -530,6 +578,8 @@ const localTime = (iso) =>
         hourCycle: "h23",
       }).format(new Date(iso))
     : "";
+const paymentColumns = (r) =>
+  [r.directCents, r.packageCents, r.voucherCents].map(decimal);
 export function reportCSV(report, view = "summary", bonuses = true) {
   if (!["summary", "details"].includes(view))
     fail(400, "Choose Summary or Appointment list.");
@@ -570,6 +620,11 @@ export function reportCSV(report, view = "summary", bonuses = true) {
         "Bonus rate (RSD/hour or percent)",
         "Earned bonus RSD",
       );
+    header.push(
+      "Paid directly RSD",
+      "Paid from package RSD",
+      "Paid from voucher RSD",
+    );
     rows = report.details.map((r) => [
       r.id,
       r.therapist,
@@ -603,6 +658,7 @@ export function reportCSV(report, view = "summary", bonuses = true) {
       ...(bonuses
         ? [r.bonusMode, decimal(r.bonusRate), decimal(r.bonusCents)]
         : []),
+      ...paymentColumns(r.status === "done" ? r : {}),
     ]);
   } else {
     header = [
@@ -639,6 +695,14 @@ export function reportCSV(report, view = "summary", bonuses = true) {
         combined ? "Rei requested bonus RSD" : "Requested bonus RSD",
         combined ? "Rei total bonus RSD" : "Total bonus RSD",
       );
+    header.push(
+      "Treatments paid directly RSD",
+      "Treatments paid from packages RSD",
+      "Treatments paid from vouchers RSD",
+      "Package sales RSD (whole salon, after refunds and voids)",
+      "Voucher sales RSD (whole salon, after refunds and voids)",
+      "Money received RSD",
+    );
     rows = [...report.groups, { ...report.totals, label: "TOTAL" }].map((r) => [
       r.label,
       r.from,
@@ -671,6 +735,10 @@ export function reportCSV(report, view = "summary", bonuses = true) {
             decimal(r.totalBonusCents),
           ]
         : []),
+      ...paymentColumns(r),
+      decimal(r.packageSalesCents),
+      decimal(r.voucherSalesCents),
+      decimal(r.receivedCents),
     ]);
   }
   return (

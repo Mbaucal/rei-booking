@@ -1,6 +1,6 @@
 # Monthly reports
 
-Release 0.7 adds owner-only schedules and a permanent CSV archive under **Reports → Monthly reports**. Live reports and Dashboard comparisons remain available. A saved monthly report contains appointment performance and bonuses; voucher sales remain a separate sales metric.
+Release 0.7 adds owner-only schedules and a permanent CSV archive under **Reports → Monthly reports**. Live reports and Dashboard comparisons remain available. A saved monthly report contains appointment performance and bonuses, and the money received in the month: treatments paid directly, package sales and gift voucher sales. Reports saved before package sales were added (definition `appointment-performance-2`) keep their original contents.
 
 ## Create a schedule
 
@@ -18,7 +18,7 @@ The archive includes the period, report/template version, generation time, sourc
 
 Revenue, hours and bonuses use completed massages. Pending appointments produce a visible review warning. Missing required calculation inputs produce an incomplete report with no invented financial totals. An empty month is a valid zero-activity report. Grouping and rounding use the same definitions as [live reporting](reports.md).
 
-After correcting source bookings, open the latest report and choose **Create corrected version**, with a reason. This recalculates using the same saved filters and current source records. Both versions remain available. An interrupted request can be retried without creating another version. Saving the same original month again opens the original result; use the archive to choose a corrected version.
+After correcting source bookings, open the latest report and choose **Create corrected version**, with a reason. This recalculates using the same saved filters, current source records and the bonus history in Team. Both versions remain available. An interrupted request can be retried without creating another version. Saving the same original month again opens the original result; use the archive to choose a corrected version.
 
 Saved reports deliberately exclude client names, IDs, contacts, notes and portraits. Only the owning active owner account can access the schedule, saved report or CSV; a link does not grant access. Reception and therapist roles cannot access these routes.
 

@@ -6,6 +6,7 @@ import { join, resolve } from "node:path";
 import { Miniflare, Log, LogLevel, convertV4MiniflareOptions } from "miniflare";
 import { hashPassword } from "../src/security.mjs";
 import { defaultWeek } from "../src/domain.mjs";
+import { belgradeToday } from "../src/reports.mjs";
 import { prepareOwnerConsole } from "../scripts/owner-console.mjs";
 
 const ORIGIN = "https://rei-test.example";
@@ -47,6 +48,7 @@ test("real Worker + D1: authenticated booking workflow, privacy and persistence"
       "tag-schema.mjs",
       "client-calendar-context.mjs",
       "client-staff-alert-schema.mjs",
+      "reception-today.mjs",
       "report-data.mjs",
       "treatment-colours.mjs",
       "history-preview.mjs",
@@ -70,6 +72,8 @@ test("real Worker + D1: authenticated booking workflow, privacy and persistence"
       "history-normalize.mjs",
       "history-import-plan.mjs",
       "calendar-blocks.mjs",
+      "calendar-corrections.mjs",
+      "calendar-corrections-schema.mjs",
       "calendar-block-schema.mjs",
       "client-contacts.mjs",
       "client-bulk.mjs",
@@ -88,6 +92,7 @@ test("real Worker + D1: authenticated booking workflow, privacy and persistence"
       "domain.mjs",
       "reports.mjs",
       "report-schema.mjs",
+      "bonus-rules.mjs",
       "sales.mjs",
       "sales-schema.mjs",
       "redemption-schema.mjs",
@@ -95,6 +100,8 @@ test("real Worker + D1: authenticated booking workflow, privacy and persistence"
       "voucher-changes.mjs",
       "voucher-change-schema.mjs",
       "voucher-render.mjs",
+      "voucher-gift-link.mjs",
+      "voucher-code-sequence.mjs",
       "voucher-email.mjs",
     ].map((f) => ({
       type: "ESModule",
@@ -525,7 +532,44 @@ test("real Worker + D1: authenticated booking workflow, privacy and persistence"
       );
       assert.equal(cancelled.status, 200);
       assert.ok(cancelled.data.appointment.cancelledAt);
-      await create("/appointments", makeBooking({ start: 900 }));
+      const taken = (await create("/appointments", makeBooking({ start: 900 })))
+        .appointment;
+
+      // A booking cancelled by mistake can come back while its time is free.
+      const restore = () =>
+        request("/appointments/" + made.id, owner, "PUT", {
+          ...cancelled.data.appointment,
+          status: "booked",
+        });
+      const summary = async () =>
+        (await request("/clients/" + made.clientId, owner)).data
+          .appointmentSummary;
+      assert.equal((await restore()).status, 409);
+      assert.deepEqual(await summary(), {
+        total: 1,
+        completed: 0,
+        cancelled: 1,
+        noShow: 0,
+      });
+      assert.equal(
+        (
+          await request("/appointments/" + taken.id, owner, "PUT", {
+            ...taken,
+            status: "no_show",
+          })
+        ).status,
+        200,
+      );
+      const restored = await restore();
+      assert.equal(restored.status, 200);
+      assert.equal(restored.data.appointment.status, "booked");
+      assert.equal(restored.data.appointment.cancelledAt, null);
+      assert.deepEqual(await summary(), {
+        total: 1,
+        completed: 0,
+        cancelled: 0,
+        noShow: 0,
+      });
     },
   );
   await t.test(
@@ -656,7 +700,10 @@ test("real Worker + D1: authenticated booking workflow, privacy and persistence"
         const bonusCatalogue = (await request("/catalogue", session)).data;
         assert.ok(bonusCatalogue.therapists.every((t) => !("bonus" in t)));
         const catalogue = (await request("/catalogue", session)).data;
-        assert.equal("priceCents" in catalogue.services[0], false);
+        assert.equal(
+          "priceCents" in catalogue.services[0],
+          session === reception,
+        );
         assert.doesNotMatch(
           JSON.stringify(catalogue),
           /Private HR note|fullName|"email"/,
@@ -668,18 +715,41 @@ test("real Worker + D1: authenticated booking workflow, privacy and persistence"
         await request("/appointments?from=" + DATE, reception)
       ).data;
       assert.ok(receptionData.appointments.some((a) => a.clientName));
-      assert.equal("grossCents" in receptionData.appointments[0], false);
-      await create("/appointments", makeBooking({ start: 1080 }), reception);
+      assert.equal(receptionData.appointments[0].grossCents, 470000);
+      const { appointment } = await create(
+        "/appointments",
+        makeBooking({ start: 1080, grossCents: 400000, netCents: 380000 }),
+        reception,
+      );
+      assert.equal(appointment.grossCents, 400000);
+      assert.equal(appointment.netCents, 380000);
+      const edited = await request(
+        "/appointments/" + appointment.id,
+        reception,
+        "PUT",
+        { ...appointment, grossCents: 420000, netCents: 350000 },
+      );
+      assert.equal(edited.status, 200, JSON.stringify(edited.data));
+      assert.equal(edited.data.appointment.netCents, 350000);
+      const priceAudit = await db
+        .prepare(
+          "SELECT actor_id,before_json,after_json FROM audit_log WHERE entity_id=? AND action='update'",
+        )
+        .bind(appointment.id)
+        .first();
+      assert.equal(priceAudit.actor_id, receptionId);
+      assert.equal(JSON.parse(priceAudit.before_json).net, 380000);
+      assert.equal(JSON.parse(priceAudit.after_json).net, 350000);
       assert.equal(
         (
           await request(
             "/appointments",
             reception,
             "POST",
-            makeBooking({ start: 1140, grossCents: 1 }),
+            makeBooking({ start: 1140, grossCents: 1, netCents: 2 }),
           )
         ).status,
-        403,
+        400,
       );
       assert.equal(
         (await request("/therapists", reception, "POST", { name: "Denied" }))
@@ -689,17 +759,175 @@ test("real Worker + D1: authenticated booking workflow, privacy and persistence"
     },
   );
   await t.test(
-    "persistent report API and Team rate snapshots reconcile with CSV and survive edits",
+    "owner and reception correct a closed day with a reason after staff and availability change",
+    async () => {
+      const date = "2024-12-14";
+      const therapist = await create("/therapists", {
+        name: "Former therapist",
+      });
+      const archived = await create("/services", {
+        name: "Archived treatment",
+        duration: 60,
+        priceCents: 450000,
+        color: "#4f8a78",
+      });
+      const correctionReason = "Correct a fictional closed day";
+      const { appointment: historical } = await create(
+        "/appointments",
+        makeBooking({
+          date,
+          therapistId: therapist.id,
+          roomId: "r2",
+          correctionReason,
+        }),
+      );
+      await create(
+        "/appointments",
+        makeBooking({ date, start: 720, roomId: "r2", correctionReason }),
+      );
+      const deactivate = await request(
+        "/therapists/" + therapist.id,
+        owner,
+        "PUT",
+        {
+          name: "Former therapist",
+          version: 1,
+          active: false,
+          timeOff: [date],
+        },
+      );
+      assert.equal(deactivate.status, 200, JSON.stringify(deactivate.data));
+      const archive = await request("/services/" + archived.id, owner, "PUT", {
+        name: "Archived treatment",
+        duration: 60,
+        priceCents: 450000,
+        color: "#4f8a78",
+        version: 1,
+        active: false,
+      });
+      assert.equal(archive.status, 200, JSON.stringify(archive.data));
+
+      const path = "/appointments/" + historical.id;
+      for (const session of [owner, reception]) {
+        const unexplained = await request(path, session, "PUT", {
+          ...historical,
+          status: "done",
+        });
+        assert.equal(unexplained.status, 400, JSON.stringify(unexplained.data));
+        assert.match(unexplained.data.error, /reason for correcting/);
+      }
+      const correction = await request(path, reception, "PUT", {
+        ...historical,
+        correctionReason,
+        start: 780,
+        serviceId: archived.id,
+        status: "done",
+        grossCents: 450000,
+        netCents: 400000,
+      });
+      assert.equal(correction.status, 200, JSON.stringify(correction.data));
+      const saved = correction.data.appointment;
+      assert.equal(saved.createdAt, historical.createdAt);
+      assert.equal(saved.therapistId, therapist.id);
+      assert.equal(saved.serviceName, "Archived treatment");
+      assert.equal(saved.start, 780);
+      assert.equal(saved.netCents, 400000);
+      assert.equal(saved.version, historical.version + 1);
+
+      const overlap = await request(path, owner, "PUT", {
+        ...saved,
+        start: 720,
+        correctionReason,
+      });
+      assert.equal(overlap.status, 409, JSON.stringify(overlap.data));
+      assert.match(overlap.data.error, /already booked/);
+      const stale = await request(path, owner, "PUT", {
+        ...historical,
+        correctionReason,
+      });
+      assert.equal(stale.status, 409, JSON.stringify(stale.data));
+      const future = await request(path, owner, "PUT", {
+        ...saved,
+        date: DATE,
+        status: "booked",
+        serviceId,
+        correctionReason,
+      });
+      assert.equal(future.status, 409, JSON.stringify(future.data));
+      assert.match(future.data.error, /not available/);
+      const forgotten = await create(
+        "/appointments",
+        makeBooking({
+          date,
+          therapistId: therapist.id,
+          serviceId: archived.id,
+          roomId: "r3",
+          status: "done",
+          correctionReason,
+        }),
+        reception,
+      );
+      assert.equal(forgotten.appointment.therapistId, therapist.id);
+      assert.equal(
+        (
+          await db
+            .prepare(
+              "SELECT min(minute) AS m FROM booking_slots WHERE appointment_id=?",
+            )
+            .bind(historical.id)
+            .first()
+        ).m,
+        780,
+      );
+      assert.equal(
+        (
+          await db
+            .prepare("SELECT count(*) AS n FROM calendar_correction_context")
+            .first()
+        ).n,
+        0,
+      );
+    },
+  );
+  await t.test(
+    "bonuses follow the treatment date and the therapist on it, and reconcile with CSV",
     async () => {
       const bonus = {
         mode: "hourly",
         regularRate: 15000,
         requestedRate: 60000,
       };
+      const percent = {
+        mode: "percent",
+        regularRate: 1000,
+        requestedRate: 2000,
+      };
       const tid = (
         await create("/therapists", { name: "Report therapist", bonus })
       ).id;
-      const reportDate = "2030-02-01";
+      const colleague = (
+        await create("/therapists", {
+          name: "Report colleague",
+          bonus: { ...bonus, regularRate: 20000 },
+        })
+      ).id;
+      const reportDate = "2030-02-01",
+        changedDate = "2030-02-02",
+        bonusPath = `/therapists/${tid}/bonus`,
+        fromStart = { validFrom: "2000-01-01", ...bonus },
+        changed = { validFrom: changedDate, ...percent };
+      const therapistProfile = async (id = tid) =>
+        (await request("/catalogue", owner)).data.therapists.find(
+          (t) => t.id === id,
+        );
+      const saveBonus = async (body, expected = 200) => {
+        const result = await request(bonusPath, owner, "PUT", body);
+        assert.equal(result.status, expected, JSON.stringify(result.data));
+        return result.data;
+      };
+      let profile = await therapistProfile();
+      assert.deepEqual(profile.bonus, bonus);
+      assert.deepEqual(profile.bonusPeriods, [fromStart]);
       let made = (
         await create(
           "/appointments",
@@ -712,39 +940,53 @@ test("real Worker + D1: authenticated booking workflow, privacy and persistence"
           }),
         )
       ).appointment;
-      let catalogue = (await request("/catalogue", owner)).data;
-      const profile = catalogue.therapists.find((t) => t.id === tid);
-      assert.deepEqual(profile.bonus, bonus);
+
+      for (const session of [reception, null])
+        assert.ok(
+          [401, 403].includes(
+            (await request(bonusPath, session, "PUT", changed)).status,
+          ),
+        );
+      for (const invalid of [
+        { validFrom: "2030-02-30" },
+        { validFrom: "1999-12-31" },
+        { mode: "fixed" },
+        { regularRate: 10001 },
+        { requestedRate: -1 },
+      ])
+        await saveBonus({ ...changed, ...invalid }, 400);
       assert.equal(
-        (
-          await request("/therapists/" + tid, owner, "PUT", {
-            ...profile,
-            bonus: { mode: "percent", regularRate: 1000, requestedRate: 2000 },
-          })
-        ).status,
-        200,
+        (await request("/therapists/missing/bonus", owner, "PUT", changed))
+          .status,
+        404,
       );
+      assert.deepEqual((await saveBonus(changed)).bonusPeriods, [
+        changed,
+        fromStart,
+      ]);
+      // Saving again on the same date replaces that rule; the audit keeps both.
+      await saveBonus({ ...changed, regularRate: 1 });
+      assert.deepEqual((await saveBonus(changed)).bonusPeriods, [
+        changed,
+        fromStart,
+      ]);
+      await saveBonus({ ...changed, replaces: "2030-01-01" }, 409);
+      await saveBonus({ ...fromStart, replaces: changedDate }, 409);
+
+      // A team save keeps the bonus unless it was changed in that same form.
+      profile = await therapistProfile();
+      const saveProfile = (extra) =>
+        request("/therapists/" + tid, owner, "PUT", { ...profile, ...extra });
+      assert.equal((await saveProfile()).status, 200);
       assert.equal(
-        (
-          await request("/therapists/" + tid, owner, "PUT", {
-            ...profile,
-            bonus: { mode: "hourly", regularRate: 999, requestedRate: 999 },
-          })
-        ).status,
+        (await saveProfile({ bonus: { ...bonus, regularRate: 999 } })).status,
         409,
       );
-      assert.equal(
-        (
-          await db
-            .prepare(
-              "SELECT mode FROM therapist_bonus_rules WHERE therapist_id=?",
-            )
-            .bind(tid)
-            .first()
-        ).mode,
-        "percent",
-      );
-      // Completion and other edits never reprice the already captured rule.
+      assert.deepEqual((await therapistProfile()).bonusPeriods, [
+        changed,
+        fromStart,
+      ]);
+
       const oldCreated = made.createdAt;
       made = (
         await request("/appointments/" + made.id, owner, "PUT", {
@@ -754,22 +996,11 @@ test("real Worker + D1: authenticated booking workflow, privacy and persistence"
         })
       ).data.appointment;
       assert.equal(made.createdAt, oldCreated);
-      assert.equal(
-        (
-          await db
-            .prepare(
-              "SELECT regular_rate FROM appointment_bonus_rules WHERE appointment_id=?",
-            )
-            .bind(made.id)
-            .first()
-        ).regular_rate,
-        15000,
-      );
       await create(
         "/appointments",
         makeBooking({
           therapistId: tid,
-          date: reportDate,
+          date: changedDate,
           start: 840,
           status: "done",
           requestedTherapistId: tid,
@@ -781,7 +1012,7 @@ test("real Worker + D1: authenticated booking workflow, privacy and persistence"
         "/appointments",
         makeBooking({
           therapistId: tid,
-          date: reportDate,
+          date: changedDate,
           start: 960,
           status: "cancelled",
           requestedTherapistId: null,
@@ -791,10 +1022,11 @@ test("real Worker + D1: authenticated booking workflow, privacy and persistence"
         "/reports/appointments?preset=custom&from=" +
         reportDate +
         "&to=" +
-        reportDate +
-        "&therapist=" +
-        tid;
-      const r = await request(path, owner);
+        changedDate +
+        "&therapist=";
+      const bonusTotal = async (id = tid) =>
+        (await request(path + id, owner)).data.totals.totalBonusCents;
+      const r = await request(path + tid, owner);
       assert.equal(r.status, 200, JSON.stringify(r.data));
       assert.equal(r.data.totals.completed, 2);
       assert.equal(r.data.totals.cancelled, 1);
@@ -809,7 +1041,7 @@ test("real Worker + D1: authenticated booking workflow, privacy and persistence"
       const csv = await mf.dispatchFetch(
         ORIGIN +
           "/api" +
-          path.replace("appointments?", "appointments.csv?") +
+          (path + tid).replace("appointments?", "appointments.csv?") +
           "&view=details&bonuses=1",
         { headers: { origin: ORIGIN, cookie: owner.cookie } },
       );
@@ -820,6 +1052,135 @@ test("real Worker + D1: authenticated booking workflow, privacy and persistence"
       assert.match(content, /"900.00"/);
       assert.match(content, /"1180.00"/);
       assert.doesNotMatch(content, /Private booking note|Test Client Private/);
+
+      // Moving the start of a rule, or removing it, changes the treatments it covers.
+      await saveBonus({
+        ...changed,
+        validFrom: reportDate,
+        replaces: changedDate,
+      });
+      assert.equal(await bonusTotal(), 118000 + 118000);
+      const remove = (from) =>
+        request(`${bonusPath}?from=${from}`, owner, "DELETE");
+      assert.equal((await remove(changedDate)).status, 409);
+      const removed = await remove(reportDate);
+      assert.equal(removed.status, 200, JSON.stringify(removed.data));
+      assert.deepEqual(removed.data, { bonus, bonusPeriods: [fromStart] });
+      assert.equal(await bonusTotal(), 90000 + 60000);
+      assert.equal((await remove("2000-01-01")).status, 409);
+      const audited = (
+        await db
+          .prepare(
+            "SELECT action,before_json,after_json FROM audit_log WHERE entity='therapists' AND entity_id=? AND action LIKE '%_bonus' ORDER BY id",
+          )
+          .bind(tid)
+          .all()
+      ).results;
+      assert.deepEqual(
+        audited.map((row) => [
+          row.action,
+          JSON.parse(row.before_json),
+          JSON.parse(row.after_json),
+        ]),
+        [
+          ["save_bonus", null, changed],
+          ["save_bonus", changed, { ...changed, regularRate: 1 }],
+          ["save_bonus", { ...changed, regularRate: 1 }, changed],
+          ["save_bonus", changed, { ...changed, validFrom: reportDate }],
+          ["remove_bonus", { ...changed, validFrom: reportDate }, null],
+        ],
+      );
+
+      // A corrected therapist earns the bonus at their own rate.
+      made = (
+        await request("/appointments/" + made.id, owner, "PUT", {
+          ...made,
+          therapistId: colleague,
+          requestedTherapistId: null,
+        })
+      ).data.appointment;
+      assert.equal(made.therapistId, colleague);
+      assert.equal(await bonusTotal(), 60000);
+      assert.equal(await bonusTotal(colleague), 30000);
+
+      // An older open window still sends the bonus with the team profile.
+      profile = await therapistProfile();
+      assert.equal(
+        (await saveProfile({ bonus: { ...bonus, requestedRate: 0 } })).status,
+        200,
+      );
+      assert.deepEqual((await therapistProfile()).bonusPeriods, [
+        { validFrom: belgradeToday(), ...bonus, requestedRate: 0 },
+        fromStart,
+      ]);
+
+      // A planned bonus waits for its date: the one in use stays until then.
+      const standard = {
+          mode: "hourly",
+          regularRate: 10000,
+          requestedRate: 50000,
+        },
+        today = belgradeToday(),
+        planned = { validFrom: "2099-01-01", ...bonus, regularRate: 20000 },
+        inUse = { validFrom: today, ...standard };
+      const plannedId = (
+        await create("/therapists", { name: "Planned bonus therapist" })
+      ).id;
+      const plannedBonus = (method, body, from = "") =>
+        request(
+          `/therapists/${plannedId}/bonus${from && `?from=${from}`}`,
+          owner,
+          method,
+          body,
+        );
+      assert.deepEqual((await therapistProfile(plannedId)).bonusPeriods, []);
+      const first = await plannedBonus("PUT", planned);
+      assert.equal(first.status, 200, JSON.stringify(first.data));
+      assert.deepEqual(first.data, {
+        bonus: standard,
+        bonusPeriods: [planned, inUse],
+      });
+      assert.equal((await plannedBonus("DELETE", null, today)).status, 409);
+      for (const validFrom of ["2098-01-01", planned.validFrom])
+        assert.equal(
+          (await plannedBonus("PUT", { ...inUse, validFrom, replaces: today }))
+            .status,
+          409,
+        );
+      assert.deepEqual((await therapistProfile(plannedId)).bonusPeriods, [
+        planned,
+        inUse,
+      ]);
+      const moved = { ...planned, validFrom: "2099-02-01" };
+      assert.deepEqual(
+        (
+          await plannedBonus("PUT", {
+            ...moved,
+            replaces: planned.validFrom,
+          })
+        ).data,
+        { bonus: standard, bonusPeriods: [moved, inUse] },
+      );
+      assert.deepEqual(
+        (await plannedBonus("DELETE", null, moved.validFrom)).data,
+        { bonus: standard, bonusPeriods: [inUse] },
+      );
+      // After the update the bonus in use can start tomorrow. One from today
+      // takes its place, a later one does not.
+      await db
+        .prepare(
+          "UPDATE therapist_bonus_periods SET valid_from=date(valid_from,'+1 day') WHERE therapist_id=?",
+        )
+        .bind(plannedId)
+        .run();
+      const later = await plannedBonus("PUT", planned);
+      assert.equal(later.data.bonusPeriods.length, 2);
+      assert.deepEqual(later.data.bonus, standard);
+      const replaced = { validFrom: today, ...bonus };
+      assert.deepEqual((await plannedBonus("PUT", replaced)).data, {
+        bonus,
+        bonusPeriods: [planned, replaced],
+      });
       assert.equal(
         (
           await request(

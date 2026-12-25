@@ -2,6 +2,7 @@ import {
   HISTORY_PREVIEW_LIMITS,
   parseHistoryCSV,
 } from "./history-preview-helpers.js";
+import { dateRange, loadedReportQuery } from "./report-dates.js";
 
 const periods = {
   last30: "Last 30 days",
@@ -198,9 +199,9 @@ export async function renderVoucherSales({
     <form id="voucher-report-filter" class="report-controls">
       ${select("preset", "Period", periods, preset)}
       ${select("source", "Voucher sales source", sources, source)}
-      <label data-voucher-custom hidden><span>From</span><input type="date" name="from" value="${safe(initialFilters?.from)}"></label>
-      <label data-voucher-custom hidden><span>To</span><input type="date" name="to" value="${safe(initialFilters?.to)}"></label>
-      <button class="btn primary" type="submit">Run report</button>
+      <label data-voucher-custom hidden><span>From</span><input type="date" name="from" min="2000-01-01" value="${safe(initialFilters?.from)}"></label>
+      <label data-voucher-custom hidden><span>To</span><input type="date" name="to" min="2000-01-01" value="${safe(initialFilters?.to)}"></label>
+      <button class="btn" type="submit">Refresh</button>
     </form>
     <p class="hint report-period" id="voucher-report-status" role="status"></p>
     <p class="error" id="voucher-report-error" role="alert" hidden></p>
@@ -223,13 +224,14 @@ export async function renderVoucherSales({
       input.disabled = !custom;
     });
   }
-  function resetReport(message) {
+  function resetReport(message, busy = false) {
     loadedQuery = "";
     exportButton.disabled = true;
     show("voucher-report-status", message);
     show("voucher-report-error", "");
     $("voucher-report-metrics").replaceChildren();
     $("voucher-report-results").replaceChildren();
+    $("voucher-report-results").setAttribute("aria-busy", busy);
   }
   function netValue(row) {
     if (!row.unknownNetRows) return amount(row.netCents);
@@ -241,10 +243,7 @@ export async function renderVoucherSales({
   }
   function renderData(report, selectedSource) {
     const { totals, days, bySource } = report;
-    show(
-      "voucher-report-status",
-      `${report.from} – ${report.to} · Europe/Belgrade`,
-    );
+    show("voucher-report-status", dateRange(report.from, report.to));
     $("voucher-report-metrics").innerHTML = [
       ["Net voucher sales", netValue(totals)],
       ["Vouchers sold", count(totals.count)],
@@ -280,6 +279,8 @@ export async function renderVoucherSales({
       "Daily voucher sales",
       ["Date", ...voucherColumns],
       days
+        // A day whose sales were all voided still belongs here.
+        .filter((day) => day.voucher.originalCents)
         .map(
           (day) =>
             `<tr><th scope="row"><time datetime="${safe(day.date)}">${dateText(day.date)}</time></th>${saleCells(day.voucher)}</tr>`,
@@ -287,23 +288,60 @@ export async function renderVoucherSales({
         .join("") ||
         '<tr><td colspan="6">No voucher sales match this period.</td></tr>',
     );
+    // Packages are sold in Rei only; imported history has no package sales.
+    const { packages } = report;
+    const packageCells = (row) =>
+      `<td>${count(row.count)}</td><td>${amount(row.originalCents)}</td><td>${amount(row.refundCents)}</td><td>${amount(row.voidCents)}</td><td>${amount(row.netCents)}</td>`;
+    const packageSection = packages
+      ? `<section aria-labelledby="package-report-title"><h3 id="package-report-title">Package sales</h3>
+      <div class="report-metrics" id="package-report-metrics">${[
+        ["Net package sales", amount(packages.netCents)],
+        ["Packages sold", count(packages.count)],
+        ["Package amount paid", amount(packages.originalCents)],
+        ["Package refunds", amount(packages.refundCents)],
+        ["Package voids", amount(packages.voidCents)],
+      ]
+        .map(
+          ([label, value]) =>
+            `<article class="report-metric"><span>${label}</span><strong>${value}</strong></article>`,
+        )
+        .join("")}</div>${table(
+        "Daily package sales",
+        [
+          "Date",
+          "Packages sold",
+          "Amount paid",
+          "Refunds",
+          "Voids",
+          "Net package sales",
+        ],
+        days
+          .filter((day) => day.package.originalCents)
+          .map(
+            (day) =>
+              `<tr><th scope="row"><time datetime="${safe(day.date)}">${dateText(day.date)}</time></th>${packageCells(day.package)}</tr>`,
+          )
+          .join("") ||
+          '<tr><td colspan="6">No packages sold in this period.</td></tr>',
+      )}</section>`
+      : "";
     const unknown = totals.unknownNetRows
       ? `<p class="hint">${count(totals.unknownNetRows)} ${totals.unknownNetRows === 1 ? "sale has" : "sales have"} unknown refunds or voids. Recorded amounts paid are included. Net sales include only rows with both adjustments known.</p>`
       : "";
     $("voucher-report-results").innerHTML =
-      `${unknown}<section aria-label="Voucher sales by source">${sourceTable}</section><section aria-labelledby="voucher-report-days-title"><h3 id="voucher-report-days-title">Daily sales</h3>${dailyTable}</section>`;
+      `${unknown}<section aria-label="Voucher sales by source">${sourceTable}</section><section aria-labelledby="voucher-report-days-title"><h3 id="voucher-report-days-title">Daily voucher sales</h3>${dailyTable}</section>${packageSection}`;
   }
   async function loadReport() {
     if (!isCurrent() || !filter.reportValidity()) return;
     const sequence = ++reportSequence;
-    resetReport("Loading voucher sales…");
+    resetReport("Loading sales…", true);
     const values = new FormData(filter);
     const query = new URLSearchParams(values).toString();
     try {
       const report = await api(`/reports/vouchers?${query}`);
       if (!isCurrent() || sequence !== reportSequence) return;
       renderData(report, values.get("source"));
-      loadedQuery = query;
+      loadedQuery = loadedReportQuery(query, report);
       exportButton.disabled = downloading;
       for (const field of ["from", "to"])
         if (!filter.elements[field].value)
@@ -313,6 +351,7 @@ export async function renderVoucherSales({
       show("voucher-report-status", "");
       show("voucher-report-error", error.message);
     }
+    $("voucher-report-results").setAttribute("aria-busy", false);
   }
 
   $("voucher-report-back").onclick = () => openReports();
@@ -320,7 +359,8 @@ export async function renderVoucherSales({
   filter.onchange = () => {
     reportSequence++;
     dateControls();
-    resetReport("Click Run report to apply these filters.");
+    if (filter.checkValidity()) void loadReport();
+    else resetReport("Choose both dates.");
   };
   filter.onsubmit = (event) => {
     event.preventDefault();

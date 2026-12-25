@@ -17,6 +17,12 @@ const money = (cents) =>
   new Intl.NumberFormat("en-GB", { style: "currency", currency: "RSD" }).format(
     cents / 100,
   );
+const dateText = new Intl.DateTimeFormat("en-GB", {
+  day: "numeric",
+  month: "long",
+  year: "numeric",
+  timeZone: "UTC",
+});
 export function voucherContent(
   voucher,
   origin,
@@ -35,7 +41,7 @@ export function voucherContent(
       ? money(voucher.priceCents)
       : "";
   const validity = voucher.expiresOn
-    ? `Valid through ${voucher.expiresOn}`
+    ? `Valid through ${dateText.format(new Date(voucher.expiresOn + "T12:00:00Z"))}`
     : "No expiry date";
   const closed =
     {

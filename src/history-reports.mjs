@@ -91,6 +91,8 @@ export async function loadHistoricalReportRows(db, { from, to }) {
       json_extract(h.record_json,'$.currency') AS currency,
       json_extract(h.record_json,'$.raw.netSales') AS raw_net_sales,
       json_extract(h.record_json,'$.interpretation.money') AS money_json,
+      json_extract(c.override_json,'$.grossCents') AS corrected_gross_cents,
+      json_extract(c.override_json,'$.netCents') AS corrected_net_cents,
       json_extract(h.record_json,'$.sourceTimeZone') AS source_time_zone,
       json_extract(h.record_json,'$.sourceCreatedAt') AS source_created_at,
       json_extract(h.record_json,'$.sourceCancelledAt') AS source_cancelled_at,
@@ -100,6 +102,7 @@ export async function loadHistoricalReportRows(db, { from, to }) {
       LEFT JOIN therapists t ON t.id=h.correction_therapist_id
       LEFT JOIN services s ON s.id=h.correction_service_id
       LEFT JOIN rooms r ON r.id=h.correction_room_id
+      LEFT JOIN history_appointment_corrections c ON c.id=h.correction_id
       WHERE h.date>=? AND h.date<=? ORDER BY h.date,h.start_minute,h.id LIMIT 50001`,
       from,
       to,
@@ -180,9 +183,17 @@ export async function loadHistoricalReportRows(db, { from, to }) {
       raw: { netSales: r.raw_net_sales },
       interpretation: { money: r.money_json ? JSON.parse(r.money_json) : null },
     };
-    const resolved = resolveHistoryNetSales(record, context.settings);
+    const corrected = Number.isSafeInteger(r.corrected_net_cents);
+    const resolved = corrected
+      ? {
+          amountMinor: r.corrected_net_cents,
+          currency: "RSD",
+          minorUnitDigits: 2,
+          basis: "owner-corrected",
+        }
+      : resolveHistoryNetSales(record, context.settings);
     const minorUnitDigits = resolved.minorUnitDigits;
-    const ambiguous = r.reference_lines > 1;
+    const ambiguous = !corrected && r.reference_lines > 1;
     const known =
       !ambiguous &&
       Number.isSafeInteger(resolved.amountMinor) &&
@@ -215,6 +226,8 @@ export async function loadHistoricalReportRows(db, { from, to }) {
       date: r.date,
       start_minute: r.start_minute,
       duration: r.duration,
+      gross_cents: r.corrected_gross_cents ?? null,
+      net_cents: r.corrected_net_cents ?? null,
       status:
         r.correction_status ??
         historicalReportStatus(r.source_status, r.completion_state),

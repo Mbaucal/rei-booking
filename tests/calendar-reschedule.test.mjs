@@ -23,6 +23,39 @@ import {
   calendarBlockScopeChanged,
   calendarBlockMoveRequiresSave,
 } from "../public/calendar-reschedule.js";
+import { appointmentPriceChangeText } from "../public/calendar-corrections.js";
+
+const price = (netCents, extra = {}) => ({
+  serviceName: "Thai massage",
+  duration: 60,
+  grossCents: 470000,
+  netCents,
+  ...extra,
+});
+
+test("price history reads as plain sentences", () => {
+  // Node versions differ in the space Intl puts after the currency.
+  const text = (change) =>
+    appointmentPriceChangeText(
+      { actorName: "Fictional desk", ...change },
+      "25 Dec 2026, 14:10",
+    ).replaceAll("\u00a0", " ");
+  assert.equal(
+    text({ from: price(470000), to: price(420000) }),
+    "Price changed by Fictional desk, 25 Dec 2026, 14:10: RSD 4,700 → RSD 4,200 (full price RSD 4,700)",
+  );
+  assert.equal(
+    text({
+      from: price(470000),
+      to: price(590000, { duration: 90, grossCents: 590000 }),
+    }),
+    "Treatment and price changed by Fictional desk, 25 Dec 2026, 14:10: Thai massage, 60 min, RSD 4,700 → Thai massage, 90 min, RSD 5,900",
+  );
+  assert.equal(
+    text({ from: null, to: price(400000) }),
+    "Booked with a discount by Fictional desk, 25 Dec 2026, 14:10: RSD 4,000 (full price RSD 4,700)",
+  );
+});
 
 const appointment = () => ({
   id: "a1",

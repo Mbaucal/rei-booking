@@ -5,6 +5,7 @@ import { mkdir, readFile } from "node:fs/promises";
 import { extname, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { buildReport, reportOptions } from "../src/reports.mjs";
+import { reportFailure } from "./browser-failure.mjs";
 
 if (!process.env.REI_PLAYWRIGHT_MODULE)
   throw new Error(
@@ -400,7 +401,8 @@ const server = createServer(async (req, res) => {
     });
     res.end(await readFile(file));
   } catch (e) {
-    f?.unexpected.push(e.message);
+    // A reload may interrupt a request; that is not a fixture error.
+    if (e.code !== "ECONNRESET") f?.unexpected.push(e.message);
     if (!res.headersSent)
       json({ error: "Fictional server assertion failed" }, 500);
     else res.end();
@@ -495,6 +497,7 @@ async function scenario(name, device, run) {
     isMobile: !!device.isMobile,
     hasTouch: !!device.hasTouch,
     timezoneId: "Europe/Belgrade",
+    reducedMotion: "reduce",
     extraHTTPHeaders: { "x-rei-fixture": id },
   });
   await context.route("**/*", (route) =>
@@ -518,7 +521,7 @@ async function scenario(name, device, run) {
     console.log(`PASS ${device.name}: ${name}`);
   } catch (e) {
     failures.push(`${device.name}: ${name}: ${e.message}`);
-    console.error(`FAIL ${device.name}: ${name}\n${e.stack}`);
+    reportFailure(`${device.name}: ${name}`, e);
     await capture(page, id.replace(/[^a-z0-9]+/gi, "-") + "-failure").catch(
       () => {},
     );
@@ -783,7 +786,7 @@ try {
         );
         assert.match(
           await page.locator("#report-period").innerText(),
-          /2025-11-01.*2026-01-31/,
+          /1 Nov 2025 – 31 Jan 2026/,
         );
         await page.locator("#report-show-history-dates").click();
         await page.waitForFunction(() =>

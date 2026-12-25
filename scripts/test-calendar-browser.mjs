@@ -11,6 +11,7 @@ import {
   reportCSV,
   reportOptions,
 } from "../src/reports.mjs";
+import { reportFailure } from "./browser-failure.mjs";
 
 const modulePath = process.env.REI_PLAYWRIGHT_MODULE;
 if (!modulePath)
@@ -156,6 +157,7 @@ function fixture() {
     reportWait: null,
     reportFailure: false,
     reportHistory: null,
+    todayReport: null,
     voucherReport: null,
     reportCredentials: [],
     reportCredentialWrites: [],
@@ -316,7 +318,7 @@ const server = createServer(async (req, res) => {
         query: url.search,
         method: req.method,
       });
-      if (url.pathname === "/api/session" && !f.authenticated)
+      if (!f.authenticated && url.pathname !== "/api/login")
         return json({ error: "Fictional signed-out session" }, 401);
       if (url.pathname === "/api/login") {
         const body = await accessBody(req),
@@ -599,6 +601,8 @@ const server = createServer(async (req, res) => {
           f.appointmentTags.get(id) ?? { clientTags: [], appointmentTags: [] },
         );
       }
+      if (url.pathname === "/api/calendar-corrections" && req.method === "GET")
+        return json({ correction: null });
       if (
         req.method === "GET" &&
         /^\/api\/clients\/[^/]+\/calendar-context$/.test(url.pathname)
@@ -744,7 +748,10 @@ const server = createServer(async (req, res) => {
           url.pathname,
         )
       ) {
-        const options = reportOptions(url.searchParams, "2026-10-26"),
+        const options = reportOptions(
+            url.searchParams,
+            f.reportToday ?? "2026-10-26",
+          ),
           result = buildReport(f.reportRows, options),
           previous = buildReport(f.reportRows, {
             ...options,
@@ -777,6 +784,11 @@ const server = createServer(async (req, res) => {
           comparison: null,
           totals: { revenueCents: 0, completed: 0, totalMinutes: 0 },
         });
+      if (url.pathname === "/api/reports/today" && req.method === "GET") {
+        if (url.search)
+          return json({ error: "Today's report takes no date filter" }, 400);
+        return json(f.todayReport);
+      }
       if (url.pathname === "/api/reports/vouchers" && req.method === "GET")
         return json(
           f.voucherReport ?? {
@@ -1035,6 +1047,8 @@ async function scenario(name, device, run) {
     hasTouch: device.mobile || false,
     extraHTTPHeaders: { "x-rei-fixture": id },
     timezoneId: "Europe/Belgrade",
+    // Positions are measured right after a screen opens.
+    reducedMotion: "reduce",
   });
   await context.route("**/*", (route) =>
     new URL(route.request().url()).origin === origin
@@ -1043,6 +1057,7 @@ async function scenario(name, device, run) {
   );
   const page = await context.newPage(),
     errors = [];
+  await page.clock.install({ time: new Date("2026-09-30T12:00:00Z") });
   page.on("pageerror", (e) => errors.push(e.message));
   page.setDefaultTimeout(10000);
   const open = async () => {
@@ -1056,8 +1071,8 @@ async function scenario(name, device, run) {
       await page.locator("#report-metrics .report-metric").first().waitFor();
       await navigate(page, "calendar");
     } else await page.locator("#calendar-grid").waitFor();
+    // Filling a date field also reports the change, so the day is asked for once.
     await page.locator("#calendar-date").fill(date);
-    await page.locator("#calendar-date").dispatchEvent("change");
     const geometryArgs = {
       fixtureDate: date,
       summaryDate: "1 Oct 2026",
@@ -1108,7 +1123,7 @@ async function scenario(name, device, run) {
       id.toLowerCase().replace(/[^a-z0-9]+/g, "-") + "-failure",
     ).catch(() => {});
     failures.push({ name, device: device.name, message: error.message });
-    console.error(`FAIL ${device.name}: ${name}\n${error.stack || error}`);
+    reportFailure(`${device.name}: ${name}`, error);
   } finally {
     for (const delay of f.delayed.values()) delay.release();
     f.writeWait?.release();
@@ -1292,7 +1307,7 @@ async function calendarScaleStable(page) {
     "Pinching the calendar preserves viewport scale: " + scale,
   );
 }
-async function bookingLayout(page, role = "owner") {
+async function bookingLayout(page) {
   const headings = await page
     .locator("#appointment-form .booking-section-heading")
     .allTextContents();
@@ -1302,7 +1317,7 @@ async function bookingLayout(page, role = "owner") {
       "Client",
       "Treatment & time",
       "Therapist & room",
-      ...(role === "owner" ? ["Pricing"] : []),
+      "Pricing",
       "Requests & notes",
     ],
   );
@@ -1594,6 +1609,19 @@ async function touchStart(page, point) {
     },
   };
 }
+// Several steps and a rest before lifting, like a finger. After two quick steps
+// the browser can miss one, or guess a throw the other way and scroll back.
+async function swipe(page, from, x, y) {
+  const touch = await touchStart(page, from);
+  for (let step = 1; step <= 6; step++)
+    await touch.move({
+      x: from.x + (x * step) / 6,
+      y: from.y + (y * step) / 6,
+    });
+  await new Promise((done) => setTimeout(done, 100));
+  await touch.end();
+  await renderedFrames(page);
+}
 async function longPress(page, locator) {
   const touch = await touchStart(page, await bodyPoint(locator));
   await new Promise((done) => setTimeout(done, 520));
@@ -1630,6 +1658,19 @@ async function shiftTouchDraft(page) {
     .locator("#calendar-reschedule-time")
     .filter({ hasText: "18:55–20:25 · 90 min" })
     .waitFor();
+}
+// The browser reports a swipe some frames later when the computer is busy.
+async function scrolledPast(page, { top = -1, left = -1 }, message) {
+  await page
+    .waitForFunction(
+      (past) => {
+        const scroll = document.querySelector("#calendar-scroll");
+        return scroll.scrollTop > past.top && scroll.scrollLeft > past.left;
+      },
+      { top, left },
+      { timeout: 3000 },
+    )
+    .catch(() => assert.fail(message));
 }
 async function renderedFrames(page) {
   await page.evaluate(
@@ -1780,6 +1821,8 @@ async function waitForReport(page, dashboard = false) {
 async function narrowSavedReport(page) {
   await navigate(page, "reports");
   await waitForReport(page);
+  const moreFilters = page.getByRole("button", { name: /^More filters/ });
+  if (await moreFilters.isVisible()) await moreFilters.click();
   for (const [name, value] of Object.entries({
     therapist: "tB",
     service: "s90",
@@ -1812,9 +1855,12 @@ async function assertUnrestrictedDetails(page, f, dashboardReport) {
   const detailReport = f.reportResults.at(-1);
   assert.deepEqual(detailReport.options, dashboardReport.options);
   assert.deepEqual(detailReport.totals, dashboardReport.totals);
+  // The export keeps the days on screen after midnight has moved "today" on.
+  f.reportToday = "2026-10-27";
   const downloadPromise = page.waitForEvent("download");
   await page.locator("#report-export").click();
   const download = await downloadPromise;
+  f.reportToday = undefined;
   const chunks = [];
   for await (const chunk of await download.createReadStream())
     chunks.push(chunk);
@@ -1827,7 +1873,20 @@ async function assertUnrestrictedDetails(page, f, dashboardReport) {
       .replace(/^\uFEFF/, "")
       .replace(/\r\n/g, "\n"),
   );
-  assert.deepEqual(f.reportResults.at(-1).options, dashboardReport.options);
+  const exported = f.reportResults.at(-1).options;
+  assert.equal(exported.preset, "custom");
+  for (const key of [
+    "from",
+    "to",
+    "source",
+    "group",
+    "dayBasis",
+    "therapist",
+    "service",
+    "status",
+    "requested",
+  ])
+    assert.equal(exported[key], dashboardReport.options[key], key);
 }
 
 async function openTeamAccess(page, therapistId = "tA") {
@@ -1930,6 +1989,225 @@ async function mockEmptyGiftVoucherRegister(page) {
 }
 
 try {
+  await scenario(
+    "Reception sells and redeems vouchers on the phone with exact-code lookup",
+    phone,
+    async ({ page, f, open }) => {
+      f.role = "reception";
+      await page.clock.setFixedTime(new Date("2026-10-01T12:00:00Z"));
+      const issuedAt = date + "T10:00:00Z";
+      const issued = {
+        id: "reception-new-gift",
+        code: "R-00043",
+        kind: "treatment",
+        serviceName: "QA Massage",
+        serviceId: "s60",
+        duration: 60,
+        priceCents: 470000,
+        netSaleCents: 470000,
+        remainingCents: 470000,
+        usedCents: 0,
+        status: "issued",
+        issuedAt,
+        soldAt: issuedAt,
+        reference: "Fictional reception sale",
+      };
+      const older = {
+        ...issued,
+        id: "old-gift",
+        code: "R-00042",
+        kind: "amount",
+        serviceName: "Fictional older gift",
+        issuedAt: "2026-09-20T10:00:00Z",
+        soldAt: "2026-09-20T10:00:00Z",
+      };
+      const completed = {
+        ...booking("reception-voucher-visit", "tA", "r1", 0),
+        status: "done",
+        therapistName: "QA Therapist A",
+        coveredCents: 0,
+        uncoveredCents: 470000,
+      };
+      f.appointments = [completed];
+      const preview = { html: "<p>Fictional gift preview</p>" };
+      const requests = [],
+        checkouts = [],
+        redemptions = [];
+      await page.route("**/api/sales/**", (route) => {
+        const request = route.request();
+        const url = new URL(request.url());
+        const path = url.pathname;
+        requests.push({ path, params: Object.fromEntries(url.searchParams) });
+        const respond = (json, status = 200) => route.fulfill({ json, status });
+        if (path.endsWith("/checkout-options"))
+          return respond({
+            design: {
+              title: "QA Gift",
+              theme: "ivory",
+              layout: "classic",
+              showPrice: false,
+            },
+          });
+        if (path.endsWith("/vouchers"))
+          return respond({
+            count: checkouts.length,
+            totalCents: checkouts.length * 470000,
+            originalCents: checkouts.length * 470000,
+            voidedCents: 0,
+            refundedCents: 0,
+            vouchers: checkouts.length ? [issued] : [],
+          });
+        if (path.endsWith("/preview")) return respond(preview);
+        if (path.endsWith("/checkout")) {
+          checkouts.push(request.postDataJSON());
+          return respond(
+            {
+              sale: {
+                reference: issued.reference,
+                createdAt: issuedAt,
+                paymentMethod: "card",
+                totalCents: 470000,
+                netCents: 470000,
+                voidedCents: 0,
+                refundedCents: 0,
+                vouchers: [issued],
+              },
+            },
+            201,
+          );
+        }
+        if (path.endsWith("/voucher-lookup"))
+          return url.searchParams.get("code") === older.code
+            ? respond({ voucher: older })
+            : respond({ error: "No voucher matches that code." }, 404);
+        if (path.endsWith("/redemption-appointments"))
+          return url.searchParams.get("date") === date
+            ? respond({ appointments: [completed] })
+            : respond(
+                { error: "Only today's appointments are available." },
+                403,
+              );
+        if (path.endsWith("/appointments/" + completed.id))
+          return respond({ appointment: completed, redemptions: [] });
+        if (path.endsWith("/redemptions")) {
+          redemptions.push(request.postDataJSON());
+          return respond({ ok: true }, 201);
+        }
+        if (
+          path.endsWith("/vouchers/" + older.id) &&
+          url.searchParams.get("code") === older.code
+        )
+          return respond({
+            voucher: older,
+            preview,
+            redemptions: [],
+            deliveries: [],
+          });
+        return respond({ error: "Owner access required" }, 403);
+      });
+
+      await open();
+      await navigate(page, "sales");
+      await page.locator("#new-sale").click();
+      assert.equal(
+        await page
+          .locator("#voucher-design,#voucher-export,#sales-massage-packages")
+          .count(),
+        0,
+      );
+      await page.locator('[data-service="s60"]').click();
+      await page.locator("#voucher-validity").selectOption("none");
+      await page
+        .getByRole("button", { name: "Preview gift", exact: true })
+        .click();
+      await page.locator("#save-cart-item").click();
+      await page.locator("#sale-payment").selectOption("card");
+      await page.locator("#payment-confirmed").check();
+      await page.locator("#complete-sale").click();
+      await page.getByText(issued.reference, { exact: true }).waitFor();
+      assert.equal(checkouts.length, 1);
+      assert.equal(checkouts[0].paymentMethod, "card");
+      assert.equal(checkouts[0].items[0].serviceId, "s60");
+
+      await page.locator("#back-to-sales").click();
+      await page
+        .getByRole("button", { name: issued.code, exact: true })
+        .waitFor();
+      assert.equal(
+        await page.getByText(older.code, { exact: true }).count(),
+        0,
+      );
+      assert.equal(
+        await page.locator('#page-content input[type="date"]').count(),
+        0,
+      );
+      const lookup = page.locator("#voucher-exact-lookup");
+      const code = lookup.getByLabel("Voucher code", { exact: true });
+      const find = lookup.getByRole("button", {
+        name: "Find voucher",
+        exact: true,
+      });
+      await code.fill("R-000");
+      await find.click();
+      await page
+        .getByText("No voucher matches that code.", { exact: true })
+        .waitFor();
+      await code.fill(older.code);
+      await find.click();
+      await page.locator("#use-this-voucher").waitFor();
+      assert.equal(
+        await page.locator("#open-voucher-sale,#voucher-email-form").count(),
+        0,
+      );
+      assert.equal(await page.locator("#void-voucher").isVisible(), true);
+      assert.equal(await page.locator("#refund-voucher").isVisible(), true);
+      await page.locator("#use-this-voucher").click();
+      const use = page.locator("#voucher-use");
+      await use.getByText(older.serviceName, { exact: true }).waitFor();
+      const day = use.locator('input[type="date"]');
+      assert.equal(await day.inputValue(), date);
+      // A date typed by hand changes several times before it is complete.
+      await day.focus();
+      await day.evaluate((input) => input.dispatchEvent(new Event("change")));
+      assert.equal(
+        await day.evaluate((input) => document.activeElement === input),
+        true,
+        "The date field keeps the cursor",
+      );
+      await use.locator("[data-select]").selectOption(completed.id);
+      await use.locator('[name="amount"]').fill("1200.50");
+      await use.locator('[name="confirmed"]').check();
+      await use
+        .getByRole("button", { name: "Confirm voucher use", exact: true })
+        .click();
+      await page
+        .locator("#toast")
+        .filter({ hasText: "Voucher use saved" })
+        .waitFor();
+      assert.equal(redemptions.length, 1);
+      assert.equal(redemptions[0].voucherId, older.id);
+      assert.equal(redemptions[0].voucherCode, older.code);
+      assert.equal(redemptions[0].appointmentId, completed.id);
+      assert.equal(redemptions[0].appliedCents, 120050);
+      assert.ok(
+        requests.some(({ path }) => path.endsWith("/checkout-options")),
+      );
+      assert.ok(
+        requests.every(({ path }) => !/settings|exports?|emails?/.test(path)),
+      );
+      assert.ok(
+        requests
+          .filter(({ path }) => path.endsWith("/vouchers/" + older.id))
+          .every(({ params }) => params.code === older.code),
+      );
+      const dates = requests.filter(({ path }) =>
+        path.endsWith("/redemption-appointments"),
+      );
+      assert.ok(
+        dates.length > 0 && dates.every(({ params }) => params.date === date),
+      );
+    },
+  );
   for (const device of [desktop, phone]) {
     await scenario(
       "package register finds clients and opens each package's own visits",
@@ -2352,6 +2630,8 @@ try {
           item.shared[0].used = item.uses.length - 1;
           return route.fulfill({ json: { package: item } });
         });
+        // The recorded visit is on the last fixture day, not in the future.
+        await page.clock.setFixedTime(new Date("2026-10-02T12:00:00Z"));
         await open();
         await navigate(page, "sales");
         await page.locator("#sales-massage-packages").click();
@@ -3306,7 +3586,7 @@ try {
         assert.match(await profile.innerText(), /51 completed visits/);
         assert.match(
           await profile.innerText(),
-          /55 bookings · 2 cancelled · 1 no-shows/,
+          /55 bookings · 2 cancelled · 1 no-show\b/,
         );
         assert.doesNotMatch(await profile.innerText(), /RSD|5900|4700/);
       };
@@ -3386,6 +3666,358 @@ try {
       assert.match(await profile.innerText(), /1 completed visit/);
       assert.equal(await page.locator("#client-bookings-next").count(), 0);
       assert.deepEqual(f.writes, []);
+    },
+  );
+  for (const device of [desktop, phone])
+    await scenario(
+      "a routine refresh without news leaves the calendar and its open menu alone",
+      device,
+      async ({ page, f, open }) => {
+        f.appointments = [booking("visit", "tA", "r1", 0, 600, 60)];
+        await open();
+        const card = page.locator('[data-appointment="visit"]').first(),
+          menu = page.locator("#calendar-slot-menu"),
+          drawnAgain = () =>
+            card.evaluate((el) => {
+              const again = !el.dataset.seen;
+              el.dataset.seen = "yes";
+              return again;
+            }),
+          routine = async () => {
+            const answered = page.waitForResponse((r) =>
+              r.url().includes("/api/appointments?from="),
+            );
+            await page.evaluate(() => dispatchEvent(new Event("focus")));
+            await answered;
+            await renderedFrames(page);
+          };
+        const column = await page
+            .locator('[data-resource="tA"]')
+            .first()
+            .boundingBox(),
+          below = await card.boundingBox(),
+          point = {
+            x: column.x + column.width / 2,
+            y: below.y + below.height + 40,
+          };
+        if (device.mobile) await page.touchscreen.tap(point.x, point.y);
+        else await page.mouse.click(point.x, point.y);
+        await menu.waitFor();
+        await drawnAgain();
+        await routine();
+        assert.equal(await menu.isVisible(), true, "The open menu stays");
+        assert.equal(await drawnAgain(), false, "Nothing is drawn again");
+
+        // News from another device is drawn, and so is the start of a new day.
+        f.appointments.push(booking("news", "tB", "r2", 0, 660));
+        await routine();
+        await page.locator('[data-appointment="news"]').first().waitFor();
+        assert.equal(await drawnAgain(), true);
+        await routine();
+        assert.equal(await drawnAgain(), false);
+        await page.clock.setFixedTime(new Date("2026-10-02T08:00:00Z"));
+        await routine();
+        assert.equal(await drawnAgain(), true, "The day is now a past day");
+      },
+    );
+  for (const device of [desktop, phone])
+    await scenario(
+      "a saved client keeps the calendar, the booking behind it and the search",
+      device,
+      async ({ page, f, open }) => {
+        const client = f.clients[0],
+          original = client.name;
+        f.appointments = [booking("visit", "tA", "r1", 0)];
+        await page.route("**/api/clients/c1", (route) => {
+          if (route.request().method() !== "PUT") return route.fallback();
+          Object.assign(client, route.request().postDataJSON());
+          f.appointments[0].clientName = client.name;
+          return route.fulfill({ json: { id: client.id } });
+        });
+        const title = page.locator("#drawer-title"),
+          card = page.locator('[data-appointment="visit"]').first(),
+          rename = async (name) => {
+            await page.locator("#profile-edit").click();
+            await page.locator('#client-form [name="name"]').fill(name);
+            await page.locator("#form-save").click();
+            await title.filter({ hasText: name }).waitFor();
+            await page
+              .locator("#toast")
+              .filter({ hasText: "Client saved." })
+              .waitFor();
+          };
+        await open();
+        await card.click();
+        await page.locator("#appointment-summary-client").click();
+        await rename("QA Renamed Client");
+        assert.equal(
+          await page.locator("#app").getAttribute("data-page"),
+          "calendar",
+          "Saving a client never leaves the calendar",
+        );
+
+        // Cancel leads back to the profile, and the profile to its booking.
+        await page.locator("#profile-edit").click();
+        await page.locator("#form-cancel").click();
+        await page.locator("#profile-back").click();
+        await page.locator("#appointment-summary-client").waitFor();
+        assert.match(
+          await page.locator("#drawer").innerText(),
+          /QA Renamed Client/,
+        );
+        await page.locator("#drawer-close").click();
+        await card.filter({ hasText: "QA Renamed Client" }).waitFor();
+
+        // On the client list the search and the place in it stay.
+        await navigate(page, "clients");
+        const search = page.locator("#client-search"),
+          row = page.locator('[data-profile="c1"]');
+        await search.fill("Renamed");
+        await row.click();
+        await rename(original);
+        assert.equal(await search.inputValue(), "Renamed");
+        await page
+          .locator("#client-results")
+          .filter({ hasText: original })
+          .waitFor();
+        await page.locator("#drawer-close").click();
+        assert.equal(
+          await row.evaluate((el) => el === document.activeElement),
+          true,
+          "Keyboard focus returns to the same client",
+        );
+      },
+    );
+  for (const device of [desktop, phone])
+    await scenario(
+      "one tap changes a status, Undo takes it back and a cancelled booking can be restored",
+      device,
+      async ({ page, f, open }) => {
+        f.appointments = [booking("visit", "tA", "r1", 0)];
+        await page.clock.setFixedTime(new Date(date + "T10:30:00Z"));
+        await open();
+        const card = page.locator('[data-appointment="visit"]').first();
+        const undo = page.locator("#toast .toast-action");
+        const notice = (text) =>
+          page.locator("#toast").filter({ hasText: text }).waitFor();
+        const statuses = () => f.writes.map(({ body }) => body.status);
+        const mark = async (status) => {
+          await page.locator(`[data-booking-status="${status}"]`).click();
+        };
+
+        await card.click();
+        await mark("cancelled");
+        await notice("Appointment cancelled.");
+        assert.equal(await page.locator("#drawer").isVisible(), false);
+        assert.equal(
+          await page.locator('[data-appointment="visit"]').count(),
+          0,
+        );
+        await undo.click();
+        await notice("Booking restored.");
+        await card.waitFor();
+        assert.deepEqual(statuses(), ["cancelled", "booked"]);
+
+        // From a client's profile the message waits for the reloaded profile.
+        await navigate(page, "clients");
+        await page.locator('[data-profile="c1"]').click();
+        await page.locator('[data-client-booking="visit"]').click();
+        await mark("no_show");
+        const profile = page.locator("#client-native-bookings");
+        await profile.filter({ hasText: "1 no-show" }).waitFor();
+        await undo.waitFor();
+        await renderedFrames(page);
+        await capture(page, `${device.name}-status-undo`);
+        await undo.click();
+        await notice("Booking restored.");
+        await profile.filter({ hasText: "0 no-shows" }).waitFor();
+        assert.deepEqual(statuses().slice(2), ["no_show", "booked"]);
+        await page.locator("#drawer-close").click();
+
+        // Without Undo the booking comes back from the list of the day.
+        f.appointments[0].status = "cancelled";
+        await navigate(page, "calendar");
+        await page.locator("#calendar-scroll").waitFor();
+        if (device.mobile) {
+          await page.locator("#calendar-view-options").click();
+          await page.locator("#mobile-calendar-released").click();
+        } else await page.locator("#calendar-released").click();
+        await page.locator('[data-released-booking="visit"]').click();
+        await page.locator("#appointment-summary-restore").click();
+        const form = page.locator("#booking-status-form");
+        await form.locator('[name="status"]').selectOption("confirmed");
+        await noPageOverflow(page);
+        await capture(page, `${device.name}-restore-booking`);
+        await page
+          .locator("#drawer-footer")
+          .getByRole("button", { name: "Restore booking" })
+          .click();
+        await notice("Booking restored.");
+        await card.waitFor();
+        assert.equal(statuses().at(-1), "confirmed");
+        assert.equal(f.writes.length, 5);
+      },
+    );
+  for (const device of [desktop, phone])
+    await scenario(
+      "an ended session keeps the open form, its text and its place",
+      device,
+      async ({ page, f, open }) => {
+        f.appointments = [booking("visit", "tA", "r1", 0, 960)];
+        await open();
+        const scroll = page.locator("#calendar-scroll"),
+          card = page.locator('[data-appointment="visit"]').first();
+        await card.click();
+        await page.locator("#appointment-summary-edit").click();
+        const note = control(page, "note");
+        await note.fill("Fictional note typed before the session ended");
+        const place = await scroll.evaluate((element) => element.scrollTop);
+        assert.ok(place > 0);
+        // Requests that were under way report the ended session as well.
+        f.authenticated = false;
+        await page.evaluate(() => {
+          window.dispatchEvent(new Event("focus"));
+        });
+        await page.locator("#login-screen").waitFor();
+        await page
+          .locator("#login-error")
+          .filter({ hasText: "to return to your form" })
+          .waitFor();
+        await page.waitForTimeout(400);
+        assert.equal(await page.locator("#appointment-hover").count(), 1);
+        assert.equal(
+          await page.locator("#appointment-hover").isVisible(),
+          false,
+          "No booking details over the sign-in form",
+        );
+        assert.equal(await page.locator("#appointment-form").count(), 0);
+        await page
+          .locator('#login-form [name="email"]')
+          .fill("owner@example.test");
+        await page
+          .locator('#login-form [name="password"]')
+          .fill("FictionalQAOwner123");
+        await page.locator('#login-form button[type="submit"]').click();
+        await note.waitFor();
+        assert.equal(
+          await note.inputValue(),
+          "Fictional note typed before the session ended",
+        );
+        assert.equal(
+          await scroll.evaluate((element) => element.scrollTop),
+          place,
+        );
+        await page.locator("#form-save").click();
+        await page
+          .locator("#toast")
+          .filter({ hasText: "Appointment saved." })
+          .waitFor();
+        assert.equal(f.writes.length, 1);
+        assert.equal(
+          f.writes[0].body.note,
+          "Fictional note typed before the session ended",
+        );
+      },
+    );
+  await scenario(
+    "booking details follow what was saved from the profile, by someone else or without a reload",
+    desktop,
+    async ({ page, f, open }) => {
+      f.appointments = [
+        booking("visit", "tA", "r1", 0),
+        booking("yesterday", "tB", "r2", 0, 600, 60, "2026-09-30"),
+      ];
+      await page.clock.setFixedTime(new Date(date + "T10:30:00Z"));
+      await open();
+      const card = page.locator('[data-appointment="visit"]').first(),
+        toast = page.locator("#toast"),
+        undo = toast.locator(".toast-action"),
+        status = page.locator(".appointment-status"),
+        mark = (name) =>
+          page.locator(`[data-booking-status="${name}"]`).click();
+
+      // Actions stay in place while tags and the staff alert arrive.
+      const alert = deferred();
+      f.delayed.set("tags:visit", alert);
+      await card.click();
+      const edit = page.locator("#appointment-summary-edit"),
+        before = await edit.boundingBox();
+      alert.release();
+      await page.locator("#summary-tags .hint").waitFor({ state: "detached" });
+      assert.deepEqual(await edit.boundingBox(), before);
+
+      // Back from the client's profile, where the booking was completed.
+      await page.locator("#appointment-summary-client").click();
+      await page.locator('[data-client-booking="visit"]').click();
+      await mark("done");
+      await toast.filter({ hasText: "Appointment completed." }).waitFor();
+      await page.locator("#profile-back").click();
+      await status.filter({ hasText: "Completed" }).waitFor();
+      await mark("no_show");
+      await toast.filter({ hasText: "marked as no-show" }).waitFor();
+      assert.deepEqual(
+        f.writes.map(({ body }) => [body.status, body.version]),
+        [
+          ["done", 1],
+          ["no_show", 2],
+        ],
+      );
+      await undo.click();
+      await toast.filter({ hasText: "Booking restored." }).waitFor();
+
+      // Someone else saved the booking first.
+      await card.click();
+      Object.assign(f.appointments[0], { status: "booked", version: 9 });
+      f.failNextWrite = true;
+      await mark("cancelled");
+      await page
+        .locator("#form-error")
+        .filter({ hasText: "changed a moment ago" })
+        .waitFor();
+      await status.filter({ hasText: "Booked" }).waitFor();
+      await mark("cancelled");
+      await toast.filter({ hasText: "Appointment cancelled." }).waitFor();
+      assert.equal(f.writes.at(-1).body.version, 9);
+      await undo.click();
+      await toast.filter({ hasText: "Booking restored." }).waitFor();
+
+      // The keyboard stays on the booking.
+      const press = async (locator) => {
+        await locator.focus();
+        await page.keyboard.press("Enter");
+      };
+      await press(card);
+      await press(page.locator('[data-booking-status="done"]'));
+      await toast.filter({ hasText: "Appointment completed." }).waitFor();
+      assert.equal(
+        await page.evaluate(() => document.activeElement.dataset.appointment),
+        "visit",
+      );
+
+      // The change is saved although the calendar cannot load again.
+      await press(card);
+      await page.locator('[data-booking-status="confirmed"]').waitFor();
+      f.failDates.add(date);
+      await press(page.locator('[data-booking-status="confirmed"]'));
+      await toast
+        .filter({
+          hasText: "Appointment confirmed. Refresh the calendar to see it.",
+        })
+        .waitFor();
+      f.failDates.delete(date);
+      await undo.click();
+      await toast.filter({ hasText: "Change undone." }).waitFor();
+      assert.equal(f.appointments[0].status, "done");
+
+      // An earlier day comes back with a written reason, not with one tap.
+      await page.locator("#calendar-prev").click();
+      await page.locator('[data-appointment="yesterday"]').first().click();
+      await edit.click();
+      await control(page, "status").selectOption("cancelled");
+      await control(page, "correctionReason").fill("Fictional late call");
+      await page.locator("#form-save").click();
+      await toast.filter({ hasText: "Appointment cancelled." }).waitFor();
+      assert.equal(await undo.count(), 0);
     },
   );
   await scenario(
@@ -3641,6 +4273,54 @@ try {
     );
   }
   for (const device of [desktop, phone]) {
+    await scenario(
+      "daily sales tables keep a day whose sales were all voided and leave out empty days",
+      device,
+      async ({ page, f }) => {
+        const none = {
+            count: 0,
+            originalCents: 0,
+            refundCents: 0,
+            voidCents: 0,
+            netCents: 0,
+            knownNetRows: 0,
+            unknownNetRows: 0,
+          },
+          voided = {
+            ...none,
+            originalCents: 470000,
+            voidCents: 470000,
+            knownNetRows: 1,
+          };
+        f.voucherReport = {
+          from: "2026-12-06",
+          to: "2026-12-07",
+          totals: voided,
+          bySource: { native: voided, history: none },
+          packages: voided,
+          days: [
+            { date: "2026-12-06", voucher: voided, package: voided },
+            { date: "2026-12-07", voucher: none, package: none },
+          ],
+        };
+        await page.goto(origin + "#page=voucher-reports");
+        await page.locator("#package-report-metrics").waitFor();
+        for (const name of ["Daily voucher sales", "Daily package sales"]) {
+          const rows = page.locator(
+            `.voucher-sales-table[aria-label="${name}"] tbody tr`,
+          );
+          assert.deepEqual(
+            await rows
+              .locator("time")
+              .evaluateAll((days) => days.map((day) => day.dateTime)),
+            ["2026-12-06"],
+            name,
+          );
+          assert.match(await rows.innerText(), /4,700/, name);
+        }
+        assert.deepEqual(f.writes, []);
+      },
+    );
     await scenario(
       "report handoff keeps Dashboard period, source and totals through details and CSV",
       device,
@@ -3920,6 +4600,9 @@ try {
           [4, "therapist", "#page=voucher-import"],
           [5, "reception", "#page=history-preview"],
           [6, "therapist", "#page=client-transfer"],
+          [7, "reception", "#page=dashboard"],
+          [8, "reception", "#page=voucher-reports"],
+          [9, "reception", "#page=monthly"],
         ]) {
           f.role = role;
           f.requests.length = 0;
@@ -3939,6 +4622,61 @@ try {
             "Forbidden remembered routes never fetch their protected page data",
           );
         }
+      },
+    );
+    await scenario(
+      "Reception opens and refreshes today's amounts without historical controls",
+      device,
+      async ({ page, f, open }) => {
+        f.role = "reception";
+        f.todayReport = {
+          date,
+          timeZone: "Europe/Belgrade",
+          salesCents: 1500000,
+          treatmentCents: 385050,
+        };
+        await page.clock.setFixedTime(new Date("2026-09-30T22:30:00Z"));
+        await open();
+        await navigate(page, "reports");
+        const report = page.locator("#page-content");
+        await report
+          .getByText("Voucher and package sales", { exact: true })
+          .waitFor();
+        await report
+          .getByText("Completed treatment revenue", { exact: true })
+          .waitFor();
+        assert.match(await report.innerText(), /RSD\s*15,000/);
+        assert.match(await report.innerText(), /RSD\s*3,850\.50/);
+        assert.match(await report.innerText(), /1 Oct(?:ober)? 2026/);
+        assert.equal(await report.locator('input[type="date"]').count(), 0);
+        assert.equal(
+          await report
+            .getByRole("button", {
+              name: /imports|export|bonuses|detailed|compare|monthly/i,
+            })
+            .count(),
+          0,
+        );
+        f.todayReport.treatmentCents = 420000;
+        await report.getByRole("button", { name: /refresh/i }).click();
+        await report.getByText(/RSD\s*4,200/).waitFor();
+
+        await page.goto(
+          origin +
+            "?qa-saved-report#page=reports&from=2026-09-01&to=2026-09-30",
+        );
+        await report.getByText(/RSD\s*4,200/).waitFor();
+        const reads = f.requests.filter(({ path }) =>
+          path.startsWith("/api/reports"),
+        );
+        assert.ok(reads.length >= 3);
+        for (const read of reads)
+          assert.deepEqual(read, {
+            path: "/api/reports/today",
+            query: "",
+            method: "GET",
+          });
+        await capture(page, `${device.name}-reception-today-report`);
       },
     );
     await scenario(
@@ -4102,6 +4840,83 @@ try {
         );
       },
     );
+  for (const device of [desktop, phone])
+    for (const list of ["treatment", "team member"])
+      await scenario(
+        `a saved ${list} closes once its list shows the change and keeps the place`,
+        device,
+        async ({ page, f, open }) => {
+          const team = list === "team member",
+            name = "QA Saved Name",
+            opener = team ? '[data-team="tB"]' : '[data-service="s60"]';
+          f.catalogue.services[0].version = 1;
+          await page.route("**/api/therapists/tB", (route) => {
+            f.catalogue.therapists.find((t) => t.id === "tB").name = route
+              .request()
+              .postDataJSON().name;
+            return route.fulfill({ json: { ok: true } });
+          });
+          let answer = "now",
+            hold;
+          await page.route("**/api/catalogue", async (route) => {
+            if (answer === "late") await hold.promise;
+            if (answer === "never")
+              return route.fulfill({
+                status: 503,
+                json: { error: "Fictional list outage" },
+              });
+            return route.continue();
+          });
+          await open();
+          await navigate(page, team ? "team" : "services");
+          await page.locator(opener).click();
+          await page
+            .locator(`#${team ? "team" : "service"}-form [name="name"]`)
+            .first()
+            .fill(name);
+          answer = "late";
+          hold = deferred();
+          f.delayed.set("saved-list", hold);
+          const listAsked = page.waitForRequest("**/api/catalogue");
+          await page.locator("#form-save").click();
+          await listAsked;
+          await renderedFrames(page);
+          assert.equal(
+            await page.locator("#form-save").getAttribute("aria-busy"),
+            "true",
+            "The form stays until the old values are gone",
+          );
+          assert.equal(
+            (await page.locator("#page-content").innerText()).includes(name),
+            false,
+          );
+          hold.release();
+          await page.locator("#drawer").waitFor({ state: "hidden" });
+          assert.match(
+            await page.locator("#page-content").innerText(),
+            /QA Saved Name/,
+          );
+          assert.equal(
+            await page
+              .locator(opener)
+              .evaluate((el) => el === document.activeElement),
+            true,
+            "Keyboard focus returns to the same record",
+          );
+          assert.match(await page.locator("#toast").innerText(), /saved\./);
+
+          // The change is saved even when the list cannot be read again.
+          answer = "never";
+          await page.locator(opener).click();
+          await page.locator("#form-save").click();
+          await page.locator("#drawer").waitFor({ state: "hidden" });
+          assert.match(await page.locator("#toast").innerText(), /saved\./);
+          assert.match(
+            await page.locator("#app-error").innerText(),
+            /Fictional list outage/,
+          );
+        },
+      );
   for (const device of [desktop, phone, tablet]) {
     await scenario(
       "room quick action automatically chooses a free table, rechecks treatment and saves intact",
@@ -5996,7 +6811,7 @@ try {
   );
   for (const role of ["reception", "therapist"]) {
     await scenario(
-      `${role} hover and summary enforce field privacy`,
+      `${role} hover and summary expose only permitted appointment fields`,
       desktop,
       async ({ page, f, open }) => {
         denseSchedule(f).hasTags = true;
@@ -6022,12 +6837,9 @@ try {
         );
         assert.equal(
           await hover.locator(".appointment-treatment-price").count(),
-          0,
+          markers,
         );
-        assert.doesNotMatch(
-          await hover.textContent(),
-          /5,900|6,800|PRIVATE QA/,
-        );
+        assert.doesNotMatch(await hover.textContent(), /PRIVATE QA/);
         if (role === "therapist")
           assert.doesNotMatch(await hover.textContent(), /Fictional Long-Name/);
         else assert.match(await hover.textContent(), /Fictional Long-Name/);
@@ -6036,7 +6848,7 @@ try {
         await summary.waitFor();
         assert.equal(
           await summary.locator(".appointment-treatment-price").count(),
-          0,
+          markers,
         );
         assert.match(await summary.textContent(), /90 minutes/);
         assert.match(await summary.textContent(), /QA Therapist A requested/);
@@ -6063,6 +6875,7 @@ try {
           );
         } else {
           assert.match(await summary.textContent(), /PRIVATE QA/);
+          assert.match(await summary.textContent(), /5,900.*6,800/s);
           assert.equal(
             await page.locator("#appointment-summary-edit").count(),
             1,
@@ -6171,19 +6984,12 @@ try {
         event,
         "Booking used for ordinary touch swipe",
       );
-      const point = await bodyPoint(event);
-      const swipe = await touchStart(page, point);
-      await swipe.move({ x: point.x, y: point.y - 40 });
-      await swipe.move({ x: point.x, y: point.y - 100 });
-      await swipe.end();
-      await renderedFrames(page);
+      await swipe(page, await bodyPoint(event), 0, -100);
       assert.equal(await page.locator("#calendar-reschedule-bar").count(), 0);
       assert.equal(f.writes.length, 0);
-      assert.ok(
-        (await page
-          .locator("#calendar-scroll")
-          .evaluate((el) => el.scrollTop)) >
-          scrollBefore.top + 25,
+      await scrolledPast(
+        page,
+        { top: scrollBefore.top + 25 },
         "Ordinary touch swipe scrolls the calendar by more than 25px",
       );
       await denseView(page);
@@ -6271,18 +7077,17 @@ try {
         true,
       );
       await page.locator("#calendar-reschedule-save").dispatchEvent("click");
-      assert.equal(
-        f.writes.length,
-        1,
-        "Repeated activation cannot duplicate a pending save",
-      );
       const saved = page.waitForResponse((r) => r.request().method() === "PUT");
       hold.release();
       assert.equal((await saved).status(), 200);
       await page
         .locator("#calendar-reschedule-bar")
         .waitFor({ state: "hidden" });
-      assert.equal(f.writes.length, 1);
+      assert.equal(
+        f.writes.length,
+        1,
+        "Repeated activation cannot duplicate a pending save",
+      );
       assert.equal(
         f.appointments.find((a) => a.id === "dense-target").start,
         1135,
@@ -6612,6 +7417,32 @@ try {
         1,
         "Already-authorized save finishes once, without new phantom writes",
       );
+    },
+  );
+  await scenario(
+    "a move on an earlier day waits with its reason while another window is open",
+    desktop,
+    async ({ page, f, open }) => {
+      f.appointments = [
+        booking("yesterday", "tA", "r1", 0, 600, 60, "2026-09-30"),
+      ];
+      await page.clock.setFixedTime(new Date(date + "T10:30:00Z"));
+      await open();
+      await page.locator("#calendar-prev").click();
+      await page.locator('[data-appointment="yesterday"]').first().click();
+      await page.locator("#appointment-summary-reschedule").click();
+      await shiftKeyboardDraft(page, "ArrowDown");
+      const reason = page.locator("#calendar-reschedule-reason");
+      await reason.fill("Fictional late start");
+      await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+      assert.equal(await reason.inputValue(), "Fictional late start");
+      await page.locator("#calendar-reschedule-save").click();
+      await page
+        .locator("#calendar-reschedule-bar")
+        .waitFor({ state: "detached" });
+      assert.equal(f.writes.length, 1);
+      assert.equal(f.writes[0].body.start, 605);
+      assert.equal(f.writes[0].body.correctionReason, "Fictional late start");
     },
   );
   await scenario(
@@ -7107,17 +7938,11 @@ try {
         const before = await page
           .locator("#calendar-scroll")
           .evaluate((el) => el.scrollTop);
-        const swipePoint = await bodyPoint(card),
-          swipe = await touchStart(page, swipePoint);
-        await swipe.move({ x: swipePoint.x, y: swipePoint.y - 40 });
-        await swipe.move({ x: swipePoint.x, y: swipePoint.y - 90 });
-        await swipe.end();
-        await renderedFrames(page);
-        assert.ok(
-          (await page
-            .locator("#calendar-scroll")
-            .evaluate((el) => el.scrollTop)) >
-            before + 20,
+        await swipe(page, await bodyPoint(card), 0, -90);
+        await scrolledPast(
+          page,
+          { top: before + 20 },
+          "A swipe that starts on a block scrolls the calendar",
         );
         assert.equal(await page.locator("#calendar-reschedule-bar").count(), 0);
         assert.equal(f.blockWrites.length, 0);
@@ -7853,21 +8678,15 @@ try {
         await open();
         await add(page);
         await stateIs(page, "available");
-        await bookingLayout(page, role);
+        await bookingLayout(page);
         await liveSummary(page, {
           time: /10:00.*11:00/,
           duration: /60/,
           treatment: /QA Massage/,
           resources: [/QA Therapist A/, /QA Couple/, /Table 1/],
         });
-        assert.equal(
-          await page.locator('[name="grossCents"]').count(),
-          role === "owner" ? 1 : 0,
-        );
-        assert.equal(
-          await page.locator('[name="netCents"]').count(),
-          role === "owner" ? 1 : 0,
-        );
+        assert.equal(await page.locator('[name="grossCents"]').count(), 1);
+        assert.equal(await page.locator('[name="netCents"]').count(), 1);
         await page.locator("#new-client-check").check();
         await control(page, "newName").fill("Inline QA Guest");
         await control(page, "newPhone").fill("+381600000099");
@@ -7884,10 +8703,7 @@ try {
           note: "Fictional inline note",
         });
         assert.equal(f.writes[0].body.clientId, null);
-        assert.equal(
-          Object.hasOwn(f.writes[0].body, "grossCents"),
-          role === "owner",
-        );
+        assert.equal(f.writes[0].body.grossCents, 470000);
         await add(page);
         await stateIs(page, "available");
         await page.locator("#new-client-check").check();
@@ -8230,7 +9046,9 @@ try {
       device,
       async ({ page, f, open }) => {
         f.role = role;
-        f.catalogue.services = [{ ...f.catalogue.services[0], active: false }];
+        await page.clock.setFixedTime(new Date("2026-10-02T12:00:00Z"));
+        f.catalogue.services.forEach((service) => (service.active = false));
+        f.catalogue.therapists[1].active = false;
         f.appointments = [booking("archived-treatment-booking", "tA", "r1", 0)];
         await open();
         await page
@@ -8250,8 +9068,15 @@ try {
           "Archived treatment setup must not block editing the existing booking",
         );
         assert.equal(await control(page, "serviceId").inputValue(), "s60");
+        // An earlier day is corrected with what the salon offered then, by
+        // reception as well as the owner, and always with a written reason.
+        await control(page, "serviceId").selectOption("s90");
+        await control(page, "therapistId").selectOption("tB");
+        await control(page, "correctionReason").fill("Fictional wrong entry");
         await control(page, "status").selectOption("confirmed");
         await control(page, "note").fill("Fictional corrected note");
+        await control(page, "grossCents").fill("5000");
+        await control(page, "netCents").fill("4200.50");
         await page.locator("#form-save").click();
         await page
           .locator("#toast")
@@ -8262,12 +9087,14 @@ try {
         const [{ body, method, path }] = f.writes;
         assert.equal(method, "PUT");
         assert.equal(path, "/api/appointments/archived-treatment-booking");
-        assert.equal(body.serviceId, "s60");
+        assert.equal(body.serviceId, "s90");
+        assert.equal(body.therapistId, "tB");
+        assert.equal(body.correctionReason, "Fictional wrong entry");
         assert.equal(body.status, "confirmed");
         assert.equal(body.note, "Fictional corrected note");
         assert.equal(body.version, 1);
-        assert.equal("grossCents" in body, role === "owner");
-        assert.equal("netCents" in body, role === "owner");
+        assert.equal(body.grossCents, 500000);
+        assert.equal(body.netCents, 420050);
 
         await openAdd(page, "appointment");
         await setup.waitFor();
@@ -8328,28 +9155,13 @@ try {
           x: scrollBox.x + scrollBox.width / 2,
           y: scrollBox.y + scrollBox.height / 2,
         };
-        const horizontal = await touchStart(page, point);
-        await horizontal.move({ x: point.x - 40, y: point.y });
-        await horizontal.move({ x: point.x - 110, y: point.y });
-        await horizontal.end();
-        await renderedFrames(page);
-        const vertical = await touchStart(page, point);
-        await vertical.move({ x: point.x, y: point.y - 40 });
-        await vertical.move({ x: point.x, y: point.y - 110 });
-        await vertical.end();
-        await renderedFrames(page);
-        const afterScroll = await page
-          .locator("#calendar-scroll")
-          .evaluate((el) => ({ left: el.scrollLeft, top: el.scrollTop }));
-        assert.ok(
-          afterScroll.left > beforeScroll.left + 25,
-          "Single-finger horizontal scrolling remains usable: " +
-            JSON.stringify({ beforeScroll, afterScroll }),
-        );
-        assert.ok(
-          afterScroll.top > beforeScroll.top + 25,
-          "Single-finger vertical scrolling remains usable: " +
-            JSON.stringify({ beforeScroll, afterScroll }),
+        await swipe(page, point, -110, 0);
+        await swipe(page, point, 0, -110);
+        await scrolledPast(
+          page,
+          { left: beforeScroll.left + 25, top: beforeScroll.top + 25 },
+          "Single-finger scrolling remains usable both ways: " +
+            JSON.stringify(beforeScroll),
         );
         const meta = await page
           .locator(
@@ -8563,6 +9375,50 @@ try {
         await capture(page, `${device.name}-schedule-first-empty-catalogue`);
       },
     );
+  for (const [menu, choice, opened, early] of [
+    ["mobile-more", '[data-mobile-page="clients"]', "#client-search"],
+    ["mobile-add", "#mobile-add-appointment", "#appointment-form"],
+    ["mobile-add", "#mobile-add-appointment", "#appointment-form", true],
+    ["mobile-add", "#mobile-add-block", "#calendar-block-form", true],
+  ])
+    await scenario(
+      `${menu} opened while the app is loading stays open and ${early ? `${choice} waits for the data` : `${choice} works`}`,
+      phone,
+      async ({ page, f }) => {
+        const catalogue = deferred();
+        f.delayed.set("opening-catalogue", catalogue);
+        await page.route("**/api/catalogue", async (route) => {
+          await catalogue.promise;
+          await route.continue();
+        });
+        await page.goto(origin);
+        await page.locator("#" + menu).click();
+        await page.locator("#drawer[open]").waitFor();
+        if (early) {
+          await page.locator("#drawer " + choice).click();
+          await renderedFrames(page);
+        }
+        assert.equal(
+          await page.locator("#drawer " + choice).isVisible(),
+          true,
+          "Nothing opens before its team and treatments are known",
+        );
+        catalogue.release();
+        await page.locator("#calendar-grid").waitFor();
+        if (!early) {
+          await renderedFrames(page);
+          assert.equal(
+            await page.locator("#drawer").evaluate((drawer) => drawer.open),
+            true,
+            "The first page never closes the menu",
+          );
+          await page.locator("#drawer " + choice).click();
+        }
+        await page.locator(opened).waitFor();
+        await renderedFrames(page);
+        assert.equal(await page.locator(opened).isVisible(), true);
+      },
+    );
   for (const role of ["owner", "reception", "therapist"])
     await scenario(
       `${role} mobile menus expose permitted routes and return keyboard focus`,
@@ -8591,7 +9447,7 @@ try {
                 "users",
               ]
             : role === "reception"
-              ? ["calendar", "clients"]
+              ? ["calendar", "clients", "sales", "reports"]
               : ["calendar"];
         assert.deepEqual(routes, expected.sort());
         assert.doesNotMatch(

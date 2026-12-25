@@ -355,7 +355,11 @@ export function integrationProjection(snapshot, options, includeBonuses) {
     comparison: report.comparison
       ? Object.fromEntries(
           Object.entries(report.comparison)
-            .filter(([key]) => includeBonuses || key !== "totalBonusCents")
+            .filter(
+              ([key]) =>
+                comparisonNames[key] &&
+                (includeBonuses || key !== "totalBonusCents"),
+            )
             .map(([key, value]) => [comparisonNames[key], value]),
         )
       : null,

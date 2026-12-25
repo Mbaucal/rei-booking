@@ -1,7 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { fail, HttpError, requireRole, readJSON, digest } from "./security.mjs";
 import { text, integer } from "./domain.mjs";
-import { ensureReportSchema } from "./report-schema.mjs";
+import {
+  BONUS_RULE_COLUMNS,
+  BONUS_RULE_JOIN,
+  ensureReportSchema,
+} from "./report-schema.mjs";
 import { ensureSalesSchema } from "./sales-schema.mjs";
 import { ensureMonthlySchema } from "./monthly-schema.mjs";
 import { loadHistoricalReportRows } from "./history-reports.mjs";
@@ -10,7 +14,15 @@ import {
   comparison,
   reportCSV,
   reportRowMatches,
+  withSales,
 } from "./reports.mjs";
+import {
+  PAYMENT_COLUMNS,
+  ensurePaymentSchema,
+  includesSales,
+  salesStatements,
+  salesTotals,
+} from "./report-data.mjs";
 import {
   month,
   currentMonth,
@@ -35,15 +47,24 @@ const stmt = (db, sql, ...args) => db.prepare(sql).bind(...args);
 const one = (db, sql, ...args) => stmt(db, sql, ...args).first();
 const all = async (db, sql, ...args) =>
   (await stmt(db, sql, ...args).all()).results;
-const DEFINITION = "appointment-performance-2";
+const DEFINITION = "appointment-performance-3";
+// Saved inputs name each field once: a busy month has to fit into one record.
+function byColumn(rows) {
+  const fields = [...new Set(rows.flatMap((row) => Object.keys(row)))];
+  return {
+    fields,
+    values: rows.map((row) => fields.map((field) => row[field] ?? null)),
+  };
+}
 const STALE = "This schedule or report changed. Refresh it before continuing.";
 const SCHEDULE = `SELECT s.*,t.name,t.filters_json,t.minute,t.notifications,t.recipient FROM report_schedules s JOIN report_templates t ON t.schedule_id=s.id AND t.revision=s.revision`;
 const SNAP_META = `SELECT p.id,p.schedule_id,p.template_revision,p.period,p.version,p.supersedes_id,p.reason,p.generated_at,p.cutoff_at,p.cutoff_audit_id,p.definition_version,p.incomplete,t.name,j.status AS email_status,j.error_code AS email_error,j.id AS job_id FROM report_snapshots p JOIN report_schedules s ON s.id=p.schedule_id JOIN report_templates t ON t.schedule_id=p.schedule_id AND t.revision=p.template_revision LEFT JOIN report_email_jobs j ON j.snapshot_id=p.id AND j.kind='report'`;
 // Only report inputs. Never store client names, IDs, contacts, notes, portraits or session data.
-const INPUT_SELECT = `SELECT a.id,a.therapist_id,t.name AS therapist_name,a.service_id,a.service_name,a.date,a.start_minute,a.duration,a.gross_cents,a.net_cents,a.created_at,a.cancelled_at,a.status,a.requested_therapist_id,rt.name AS requested_name,a.bonus_regular_cents_hour,a.bonus_requested_cents_hour,a.version,a.updated_at,b.mode AS bonus_mode,b.regular_rate,b.requested_rate FROM appointments a JOIN therapists t ON t.id=a.therapist_id LEFT JOIN therapists rt ON rt.id=a.requested_therapist_id LEFT JOIN appointment_bonus_rules b ON b.appointment_id=a.id WHERE a.date BETWEEN ? AND ? AND (? != 'history') AND (?='' OR a.therapist_id=?) AND (?='' OR a.service_id=?) AND (?='all' OR a.status=?) AND (?='all' OR (a.requested_therapist_id IS NOT NULL)=?) ORDER BY a.date,a.start_minute,a.id LIMIT 5001`;
+const INPUT_SELECT = `SELECT a.id,a.therapist_id,t.name AS therapist_name,a.service_id,a.service_name,a.date,a.start_minute,a.duration,a.gross_cents,a.net_cents,a.created_at,a.cancelled_at,a.status,a.requested_therapist_id,rt.name AS requested_name,a.bonus_regular_cents_hour,a.bonus_requested_cents_hour,a.version,a.updated_at,${BONUS_RULE_COLUMNS},${PAYMENT_COLUMNS} FROM appointments a JOIN therapists t ON t.id=a.therapist_id LEFT JOIN therapists rt ON rt.id=a.requested_therapist_id ${BONUS_RULE_JOIN} WHERE a.date BETWEEN ? AND ? AND (? != 'history') AND (?='' OR a.therapist_id=?) AND (?='' OR a.service_id=?) AND (?='all' OR a.status=?) AND (?='all' OR (a.requested_therapist_id IS NOT NULL)=?) ORDER BY a.date,a.start_minute,a.id LIMIT 5001`;
 async function schema(db) {
   await ensureReportSchema(db);
   await ensureSalesSchema(db);
+  await ensurePaymentSchema(db);
   await ensureMonthlySchema(db);
 }
 async function schedule(db, id, ownerId) {
@@ -288,6 +309,7 @@ export async function generateSnapshot(
     from: options.previousFrom,
     to: options.to,
   });
+  const withSalesRows = includesSales(options);
   // Native inputs, source revisions and audit watermark share one read transaction.
   const inputs = await db.batch([
     stmt(
@@ -310,6 +332,12 @@ export async function generateSnapshot(
       db,
       "SELECT COALESCE(MAX(id),0) AS audit_id,strftime('%Y-%m-%dT%H:%M:%fZ','now') AS cutoff,(SELECT revision FROM history_archive_state WHERE id=1) AS archive_revision,(SELECT revision FROM history_salon_state WHERE id=1) AS catalogue_revision FROM audit_log",
     ),
+    ...(withSalesRows
+      ? [
+          ...salesStatements(db, options.from, options.to),
+          ...salesStatements(db, options.previousFrom, options.previousTo),
+        ]
+      : []),
   ]);
   const rows = [...inputs[0].results, ...historical.rows].filter((row) =>
       reportRowMatches(row, { ...options, from: options.previousFrom }),
@@ -319,7 +347,9 @@ export async function generateSnapshot(
         [...historical.therapists, ...inputs[1].results].map((t) => [t.id, t]),
       ).values(),
     ],
-    watermark = inputs[2].results[0];
+    watermark = inputs[2].results[0],
+    sales = withSalesRows ? salesTotals(inputs.slice(3, 5)) : null,
+    previousSales = withSalesRows ? salesTotals(inputs.slice(5, 7)) : null;
   if (
     historical.metadata.archiveRevision !== watermark.archive_revision ||
     historical.metadata.catalogueRevision !== watermark.catalogue_revision ||
@@ -343,11 +373,15 @@ export async function generateSnapshot(
       { ...options, from: options.previousFrom, to: options.previousTo },
       therapists,
     );
+    const totals = withSales(report.totals, sales),
+      previous = withSales(prior.totals, previousSales);
     report = {
       ...report,
+      totals,
+      sales,
       includeBonuses: filters.bonuses,
-      previous: prior.totals,
-      comparison: comparison(report.totals, prior.totals),
+      previous,
+      comparison: comparison(totals, previous),
       history: Object.fromEntries(
         Object.entries(historical.metadata).filter(
           ([key]) =>
@@ -394,7 +428,13 @@ export async function generateSnapshot(
     ? statusCSV
     : comparisonCSV(report, filters.bonuses);
   const data = JSON.stringify(report),
-    source = JSON.stringify({ rows, therapists, history: historical.metadata });
+    source = JSON.stringify({
+      rows: byColumn(rows),
+      therapists,
+      history: historical.metadata,
+      sales,
+      previousSales,
+    });
   if (
     new TextEncoder().encode(data + source + summary + details + compared)
       .length > 1700000

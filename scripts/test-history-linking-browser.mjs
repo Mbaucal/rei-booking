@@ -4,6 +4,7 @@ import { createServer } from "node:http";
 import { readFile, mkdir } from "node:fs/promises";
 import { resolve, extname, sep } from "node:path";
 import { pathToFileURL } from "node:url";
+import { reportFailure } from "./browser-failure.mjs";
 
 if (!process.env.REI_PLAYWRIGHT_MODULE)
   throw new Error(
@@ -190,7 +191,8 @@ const server = createServer(async (req, res) => {
     );
     res.end(await readFile(file));
   } catch (error) {
-    f?.unexpected.push(error.message);
+    // A reload may interrupt a request; that is not a fixture error.
+    if (error.code !== "ECONNRESET") f?.unexpected.push(error.message);
     if (!res.headersSent) json({ error: error.message }, 500);
     else res.end();
   }
@@ -242,6 +244,7 @@ async function scenario(name, device, run) {
     viewport: device.viewport,
     isMobile: !!device.isMobile,
     hasTouch: !!device.hasTouch,
+    reducedMotion: "reduce",
     extraHTTPHeaders: { "x-fixture": id },
   });
   await context.route("**/*", (route) =>
@@ -261,7 +264,7 @@ async function scenario(name, device, run) {
     console.log(`PASS ${device.name}: ${name}`);
   } catch (error) {
     failures.push(`${device.name}: ${name}: ${error.message}`);
-    console.error(error.stack);
+    reportFailure(`${device.name}: ${name}`, error);
     if (process.env.REI_BROWSER_ARTIFACTS) {
       await mkdir(resolve(process.env.REI_BROWSER_ARTIFACTS), {
         recursive: true,

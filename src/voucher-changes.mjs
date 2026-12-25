@@ -1,7 +1,14 @@
-import { randomUUID, randomBytes } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { fail, digest } from "./security.mjs";
-import { text, integer, isoDate } from "./domain.mjs";
+import { characters, text, integer, isoDate } from "./domain.mjs";
 import { belgradeToday } from "./reports.mjs";
+import {
+  customVoucherCode,
+  ensureVoucherCodeSchema,
+  rejectVoucherCodeConflict,
+  reservedVoucherCode,
+  reserveVoucherCode,
+} from "./voucher-code-sequence.mjs";
 const one = (db, sql, ...args) =>
   db
     .prepare(sql)
@@ -40,12 +47,14 @@ export function correctionDetails(row, body, validateDesign, checkDate = true) {
     expiresOn < belgradeToday()
   )
     fail(400, "The new validity date cannot be in the past.");
+  const code = customVoucherCode(input.code);
   return {
     recipientName: text(input.recipientName || "", 100, "recipient name", true),
     senderName: text(input.senderName || "", 100, "gift sender", true),
     message: text(input.message || "", 1000, "gift message", true),
     expiresOn,
     design: validateDesign(input.design),
+    ...(code ? { code } : {}),
   };
 }
 export async function changeVoucher(db, user, id, body, validateDesign) {
@@ -56,7 +65,8 @@ export async function changeVoucher(db, user, id, body, validateDesign) {
   if (!/^[a-zA-Z0-9_-]{16,100}$/.test(requestId))
     fail(400, "Start a new voucher action.");
   const reason = text(body.reason, 500, "reason");
-  if (reason.length < 3) fail(400, "Give a reason with at least 3 characters.");
+  if (characters(reason) < 3)
+    fail(400, "Give a reason with at least 3 characters.");
   if (body.confirmed !== true)
     fail(400, "Review and confirm this voucher action.");
   if (kind === "void" && body.noPaymentConfirmed !== true)
@@ -119,25 +129,25 @@ export async function changeVoucher(db, user, id, body, validateDesign) {
     kind: entry.kind,
     voucherId: entry.voucher_id,
     replacementId: entry.replacement_id || null,
+    replacementCode: entry.replacement_code || null,
   });
   const existing = await replay();
   if (existing) return response(existing, true);
-  if (kind === "replaced") correctionDetails(row, body, validateDesign);
+  const replacing = kind === "replaced";
+  if (replacing) correctionDetails(row, body, validateDesign);
+  const { code, ...details } = input.details ?? {};
+  const automatic = replacing && !code;
   const entry = {
     id: randomUUID(),
     kind,
     voucher_id: id,
-    replacement_id: kind === "replaced" ? randomUUID() : null,
+    replacement_id: replacing ? randomUUID() : null,
   };
-  const code =
-    kind === "replaced"
-      ? "REI-" +
-        randomBytes(12).toString("hex").toUpperCase().match(/.{4}/g).join("-")
-      : null;
   try {
-    await db
+    if (replacing) await ensureVoucherCodeSchema(db);
+    const query = db
       .prepare(
-        `INSERT INTO voucher_changes(id,voucher_id,request_id,request_hash,kind,expected_remaining_cents,amount_cents,reason,payment_method,payment_reference,replacement_id,replacement_code,replacement_json,created_by,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        `INSERT INTO voucher_changes(id,voucher_id,request_id,request_hash,kind,expected_remaining_cents,amount_cents,reason,payment_method,payment_reference,replacement_id,replacement_code,replacement_json,created_by,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,${automatic ? reservedVoucherCode : "?"},?,?,?)`,
       )
       .bind(
         entry.id,
@@ -146,21 +156,25 @@ export async function changeVoucher(db, user, id, body, validateDesign) {
         hash,
         kind,
         input.expectedRemainingCents,
-        kind === "replaced" ? 0 : input.expectedRemainingCents,
+        replacing ? 0 : input.expectedRemainingCents,
         reason,
         input.paymentMethod,
         input.paymentReference,
         entry.replacement_id,
-        code,
-        input.details ? JSON.stringify(input.details) : null,
+        ...(automatic ? [] : [code ?? null]),
+        replacing ? JSON.stringify(details) : null,
         user.id,
         new Date().toISOString(),
-      )
-      .run();
+      );
+    if (automatic) {
+      await db.batch([reserveVoucherCode(db), query]);
+    } else await query.run();
   } catch (error) {
     const old = await replay();
     if (old) return response(old, true);
+    rejectVoucherCodeConflict(error);
     voucherChangeError(error);
   }
-  return response(entry, false);
+  // The database chose an automatic code, so read what was saved.
+  return response(replacing ? await replay() : entry, false);
 }

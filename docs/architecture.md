@@ -8,19 +8,24 @@ The authoritative approved visual reference is `docs/reference/Rei-Booking-v11-P
 
 ## Access
 
-| Capability                                        | Owner | Reception | Therapist |
-| ------------------------------------------------- | ----- | --------- | --------- |
-| Full salon calendar                               | Yes   | Yes       | Yes       |
-| Client identities/contacts/notes                  | Yes   | Yes       | No        |
-| Create/edit appointments and clients              | Yes   | Yes       | No        |
-| Treatment prices and appointment financial fields | Yes   | No        | No        |
-| Team/private HR and treatment configuration       | Yes   | No        | No        |
-| Account management and audit API                  | Yes   | No        | No        |
-| Voucher sales, values, previews and delivery      | Yes   | No        | No        |
+| Capability                                         | Owner | Reception | Therapist |
+| -------------------------------------------------- | ----- | --------- | --------- |
+| Full salon calendar                                | Yes   | Yes       | Yes       |
+| Client identities/contacts/notes                   | Yes   | Yes       | No        |
+| Create/edit appointments and clients               | Yes   | Yes       | No        |
+| Treatment prices, appointment prices and discounts | Yes   | Yes       | No        |
+| Sell, use, void and refund gift vouchers           | Yes   | Yes       | No        |
+| Today's sales and completed treatment totals       | Yes   | Yes       | No        |
+| Voucher register, design, email and CSV            | Yes   | No        | No        |
+| Massage package register, sales and adjustments    | Yes   | No        | No        |
+| Earnings and bonus reports                         | Yes   | No        | No        |
+| Correction reasons and appointment price history   | Yes   | No        | No        |
+| Team/private HR and treatment configuration        | Yes   | No        | No        |
+| Account management and audit API                   | Yes   | No        | No        |
 
-Profile creation does not grant access. A therapist account requires a linked active therapist profile. The reception price/payment permission remains a product decision for the Sales stage; this first version conservatively excludes all financial fields for that role.
+Profile creation does not grant access. A therapist account requires a linked active therapist profile. Reception works with prices and vouchers because it sells them; every price change, void and refund records who made it. The owner sees price changes in the appointment details and voucher adjustments in the voucher details.
 
-Sessions use 32 random bytes, a database-stored SHA-256 token digest, a 12-hour expiry, and HttpOnly/SameSite=Strict cookies with the `__Host-` prefix over HTTPS. Each write checks origin and a session-bound CSRF token. Password changes revoke all sessions. Temporary credentials require replacement before accessing operational endpoints. There is no public signup. Sign-in is rate-limited in D1 by hashed IP and email keys. The API whitelists returned fields; it does not merely hide client data in HTML. The frontend discards responses from a previous session after sign-out/account changes.
+Sessions use 32 random bytes, a database-stored SHA-256 token digest, no fixed end during use (each day of use renews them for 400 days), and HttpOnly/SameSite=Strict cookies with the `__Host-` prefix over HTTPS. Each write checks origin and a session-bound CSRF token. Password changes revoke all sessions. Temporary credentials require replacement before accessing operational endpoints. There is no public signup. Sign-in is rate-limited in D1 by hashed IP and email keys. The API whitelists returned fields; it does not merely hide client data in HTML. The frontend discards responses from a previous session after sign-out/account changes.
 
 Password hashes use scrypt N=32768, r=8, p=3, a per-password random salt and 32-byte output. Hosted CPU/memory limits must be verified during test deployment; no claim is made that a free hosting tier supports the selected KDF budget.
 
@@ -44,7 +49,7 @@ Version 0.20 exposes one sessionless, read-only performance route using owner-is
 
 Version 0.2 implements the Dashboard, report API/CSV, Team bonus editor and saved booking rules. See [report definitions](reports.md) for completed-only treatment revenue, requested hours, percentage bonuses and rounding. Payout/adjustment history is not yet implemented.
 
-Version 0.3 adds immutable Sales/voucher snapshots, transactional issuance with request idempotency and catalogue-change guards, and a separate persisted email delivery lifecycle. Sale totals do not alter treatment-performance reports. See [Sales invariants](sales.md). All financial routes remain owner-only; the signed email webhook is the sole sessionless write route and verifies raw-body HMAC before storing events.
+Version 0.3 adds immutable Sales/voucher snapshots, transactional issuance with request idempotency and catalogue-change guards, and a separate persisted email delivery lifecycle. Sale totals do not alter treatment-performance reports. See [Sales invariants](sales.md). Financial routes follow the access table above; the signed email webhook is the sole sessionless write route and verifies raw-body HMAC before storing events.
 
 There is no delete endpoint for appointments or client history. Audit access is owner-only. Before production, define retention, corrections and export rules alongside reporting requirements.
 

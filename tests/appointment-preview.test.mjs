@@ -128,14 +128,15 @@ test("therapist rendering strips client identity, tag presence, notes, financial
   }
 });
 
-test("reception sees clients without financial values; previews are noninteractive and omit private notes", () => {
+test("reception sees booking prices; previews are noninteractive and omit private notes", () => {
   const html = appointmentDetailsHTML(appointment, {
     role: "reception",
     catalogue,
   });
   assert.match(html, /Fictional Customer/);
   assert.match(html, /appointment-summary-edit/);
-  assert.doesNotMatch(html, /RSD|5,900|6,500|Full price/);
+  assert.match(html, /RSD\s+5,900\.00/);
+  assert.match(html, /Full price RSD\s+6,500\.00/);
   const preview = appointmentDetailsHTML(appointment, {
     role: "owner",
     catalogue,
@@ -173,7 +174,7 @@ test("appointment summaries show package coverage only to booking operators", ()
   for (const role of ["owner", "reception"])
     assert.match(
       appointmentDetailsHTML(booking, { role, catalogue }),
-      /Massage package.*Relax &amp; Restore · PKG-EXAMPLE.*Package use.*Counted/,
+      /Massage package.*Relax &amp; Restore.*PKG-EXAMPLE.*Package use.*Counted/,
     );
   assert.doesNotMatch(
     appointmentDetailsHTML(booking, { role: "therapist", catalogue }),
