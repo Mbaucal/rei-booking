@@ -1593,10 +1593,10 @@ tr:last-child td {
 .report-controls label:has([name="dayBasis"]) {
   grid-column: span 2;
 }
-#report-more {
+.more-filters {
   display: contents;
 }
-#report-more-toggle {
+.more-filters-toggle {
   display: none;
 }
 @media (min-width: 701px) {
@@ -1794,10 +1794,10 @@ tr:last-child td {
   .report-controls {
     grid-template-columns: 1fr 1fr;
   }
-  #report-more:has(+ [aria-expanded="false"]) {
+  .more-filters:has(~ .more-filters-toggle[aria-expanded="false"]) {
     display: none;
   }
-  #report-more-toggle {
+  .more-filters-toggle {
     display: inline-flex;
   }
   .report-view {
@@ -2477,14 +2477,25 @@ tr:last-child td {
 }
 @media (max-width: 1100px) {
   .sales-filters {
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(3, minmax(0, 1fr)) auto auto;
   }
-  .sales-filters label:first-child,
-  .sales-filters label:has(select) {
+  .sales-filters > label:first-child {
     grid-column: 1/-1;
   }
   .sale-layout {
     grid-template-columns: 1fr;
+  }
+}
+@media (max-width: 700px) {
+  .sales-filters {
+    grid-template-columns: 1fr 1fr;
+  }
+  .sales-filters label:has(select),
+  .sales-filters > .btn:last-child {
+    grid-column: 1/-1;
+  }
+  .sales-filters > .more-filters-toggle[aria-expanded="false"] + .btn {
+    display: none;
   }
 }
 @media (max-width: 540px) {
@@ -2602,7 +2613,7 @@ tr:last-child td {
   }
 }
 
-@media (max-width: 1240px) {
+@media (min-width: 901px) and (max-width: 1240px) {
   #voucher-register .voucher-register-table :is(th, td) {
     padding-inline: 10px;
     white-space: normal;
@@ -2613,6 +2624,9 @@ tr:last-child td {
   #voucher-register .voucher-register-table td:first-child {
     min-width: 140px;
     max-width: 160px;
+  }
+  #voucher-register .voucher-register-table td:nth-child(4) {
+    min-width: 108px;
   }
 }
 /* On a small screen each voucher is one block, with its status next to the code. */
@@ -2646,6 +2660,8 @@ tr:last-child td {
   }
   #voucher-register .voucher-register-table td:first-child {
     grid-column: 1;
+    min-width: 0;
+    max-width: none;
   }
   #voucher-register .voucher-register-table td:last-child {
     grid-column: 2;

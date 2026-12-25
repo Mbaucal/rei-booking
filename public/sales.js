@@ -1,5 +1,6 @@
 import { mountClientMatches } from "./client-matches.js";
 import { renderMassagePackages } from "./massage-packages.js";
+import { moreFiltersButton, mountMoreFilters } from "./more-filters.js";
 import {
   openVoucherRedemption,
   redemptionHistoryHTML,
@@ -179,7 +180,7 @@ export async function renderSales(ctx) {
 <section class="sale-panel"><form id="voucher-exact-lookup" class="voucher-exact-lookup">${field("code", "Voucher code", "", "text", 'required maxlength="100" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="Enter the full code"')}<button class="btn" type="submit">Find voucher</button></form></section>
 <h3 class="sales-today-heading">Today’s voucher sales</h3>${errorHTML}<p class="hint" id="voucher-count" role="status">Loading vouchers…</p><div class="table-wrap" id="voucher-register"></div><div class="sales-actions" id="voucher-pages"></div>`
       : `<div class="sales-heading"><div><p class="eyebrow">Sales</p><h2>Gift vouchers</h2><p class="hint">Find an issued gift, view its sale or send it to the recipient.</p></div><div class="sales-actions">${button("sales-massage-packages", "Massage packages")}${button("redeem-voucher", "Use voucher")}${button("voucher-design", "Voucher design")}${button("new-sale", "New sale", true)}</div></div>
-<form id="voucher-filters" class="sales-filters">${field("q", "Search code, buyer or recipient", filters.q, "search", 'maxlength="100"')}${field("from", "Sold from", filters.from, "date")}${field("to", "Sold through", filters.to, "date")}<label>Show<select name="view"><option value="net"${choice(filters.view, "net")}>Net sales</option><option value="all"${choice(filters.view, "all")}>All records</option></select></label><button class="btn primary" type="submit">Search</button>${button("voucher-export", "Export CSV")}</form>
+<form id="voucher-filters" class="sales-filters">${field("q", "Search code, buyer or recipient", filters.q, "search", 'maxlength="100"')}<div class="more-filters" id="voucher-more">${field("from", "Sold from", filters.from, "date")}${field("to", "Sold through", filters.to, "date")}<label>Show<select name="view"><option value="net"${choice(filters.view, "net")}>Net sales</option><option value="all"${choice(filters.view, "all")}>All records</option></select></label></div><button class="btn primary" type="submit">Search</button>${moreFiltersButton("voucher-more-toggle", "voucher-more")}${button("voucher-export", "Export CSV")}</form>
 <p class="hint">Dates select the original sale period. Totals include all later adjustments to those sales. Net sales hides vouchers with zero net value.</p>${errorHTML}<p class="hint" id="voucher-count" role="status">Loading vouchers…</p><div class="table-wrap" id="voucher-register"></div><div class="sales-actions" id="voucher-pages"></div>`;
     $("redeem-voucher").onclick = () => useVoucher();
     $("new-sale").onclick = () => startSale().catch(err);
@@ -222,6 +223,11 @@ export async function renderSales(ctx) {
         page = 0;
         list().catch(err);
       };
+      mountMoreFilters($("voucher-more-toggle"), () => {
+        const { from, to, view: shown } = $("voucher-filters").elements;
+        return [from.value, to.value, shown.value !== "net"].filter(Boolean)
+          .length;
+      });
       $("voucher-export").onclick = () =>
         ctx.download(new URLSearchParams({ ...filters })).catch(err);
     }
