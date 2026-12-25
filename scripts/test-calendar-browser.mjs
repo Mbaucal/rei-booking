@@ -1794,6 +1794,8 @@ async function waitForReport(page, dashboard = false) {
 async function narrowSavedReport(page) {
   await navigate(page, "reports");
   await waitForReport(page);
+  const moreFilters = page.getByRole("button", { name: /^More filters/ });
+  if (await moreFilters.isVisible()) await moreFilters.click();
   for (const [name, value] of Object.entries({
     therapist: "tB",
     service: "s90",

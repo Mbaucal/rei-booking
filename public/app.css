@@ -1593,6 +1593,12 @@ tr:last-child td {
 .report-controls label:has([name="dayBasis"]) {
   grid-column: span 2;
 }
+#report-more {
+  display: contents;
+}
+#report-more-toggle {
+  display: none;
+}
 @media (min-width: 701px) {
   .shell[data-page="dashboard"] .report-controls {
     grid-template-columns: repeat(2, minmax(155px, 260px)) auto;
@@ -1777,6 +1783,12 @@ tr:last-child td {
   }
   .report-controls {
     grid-template-columns: 1fr 1fr;
+  }
+  #report-more:has(+ [aria-expanded="false"]) {
+    display: none;
+  }
+  #report-more-toggle {
+    display: inline-flex;
   }
   .report-view {
     flex-wrap: wrap;
