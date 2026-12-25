@@ -1,7 +1,7 @@
 import { voucherChangeError } from "./voucher-changes.mjs";
 import { randomUUID } from "node:crypto";
 import { fail, digest } from "./security.mjs";
-import { integer, text } from "./domain.mjs";
+import { characters, integer, text } from "./domain.mjs";
 import { belgradeToday } from "./reports.mjs";
 
 const stmt = (db, sql, ...args) => db.prepare(sql).bind(...args);
@@ -199,7 +199,7 @@ export async function reverseRedemption(db, user, id, body, today = null) {
     requestId: requestId(body.requestId),
     reason: text(body.reason, 500, "correction reason"),
   };
-  if (input.reason.length < 3)
+  if (characters(input.reason) < 3)
     fail(400, "Give a reason for this correction (at least 3 characters).");
   if (body.confirmed !== true)
     fail(

@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { integer, isoDate, text } from "./domain.mjs";
+import { characters, integer, isoDate, text } from "./domain.mjs";
 import { ensureMassagePackageSchema } from "./massage-package-schema.mjs";
 import { belgradeToday } from "./reports.mjs";
 import { digest, HttpError, fail, readJSON, requireRole } from "./security.mjs";
@@ -464,7 +464,7 @@ async function closePackage(db, user, packageId, input) {
       ? integer(input.amountCents, 1, 100000000, "refund amount")
       : 0,
     paymentMethod = refund ? input.paymentMethod : "";
-  if ([...reason].length < 3)
+  if (characters(reason) < 3)
     fail(400, "Give a reason with at least 3 characters.");
   if (refund && !paymentMethods.includes(paymentMethod))
     fail(400, "Choose how the refund was paid.");

@@ -1,6 +1,6 @@
 import { randomUUID, randomBytes } from "node:crypto";
 import { fail, digest } from "./security.mjs";
-import { text, integer, isoDate } from "./domain.mjs";
+import { characters, text, integer, isoDate } from "./domain.mjs";
 import { belgradeToday } from "./reports.mjs";
 const one = (db, sql, ...args) =>
   db
@@ -56,7 +56,8 @@ export async function changeVoucher(db, user, id, body, validateDesign) {
   if (!/^[a-zA-Z0-9_-]{16,100}$/.test(requestId))
     fail(400, "Start a new voucher action.");
   const reason = text(body.reason, 500, "reason");
-  if (reason.length < 3) fail(400, "Give a reason with at least 3 characters.");
+  if (characters(reason) < 3)
+    fail(400, "Give a reason with at least 3 characters.");
   if (body.confirmed !== true)
     fail(400, "Review and confirm this voucher action.");
   if (kind === "void" && body.noPaymentConfirmed !== true)

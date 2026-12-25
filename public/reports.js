@@ -1,4 +1,5 @@
 import { renderRecentSales } from "./recent-sales.js";
+import { dateRange, loadedReportQuery } from "./report-dates.js";
 
 const groups = {
   therapist: "Therapist",
@@ -205,15 +206,15 @@ export async function renderReports(ctx, dashboard = false, snapshot = null) {
     if (!report) return;
     const t = report.totals,
       c = report.comparison;
-    const period = `${report.options.from} – ${report.options.to} · Europe/Belgrade`;
+    const { from, to, previousFrom, previousTo } = report.options;
     $("report-period").textContent =
-      `${period}. ${c ? `Compared with ${report.options.previousFrom} – ${report.options.previousTo}. Last 7/30 days exclude today.` : "Full-day comparison is unavailable for periods including today or future dates."}`;
+      `${dateRange(from, to)}. ${c ? `Compared with ${dateRange(previousFrom, previousTo)}. Last 7/30 days exclude today.` : "Full-day comparison is unavailable for periods including today or future dates."}`;
     const imported = (t.historicalRows || 0) > 0;
     const combined = imported || report.options.source === "history";
     const history = report.history;
     if (history?.totalRows && !imported && report.options.source !== "native")
       $("report-period").textContent +=
-        ` No imported records match this selection. Imported history spans ${history.minDate} to ${history.maxDate}; check the dates and filters.`;
+        ` No imported records match this selection. Imported history covers ${dateRange(history.minDate, history.maxDate)}; check the dates and filters.`;
     const datesAction = $("report-history-dates");
     datesAction.hidden = !(
       history?.totalRows &&
@@ -531,7 +532,7 @@ export async function renderReports(ctx, dashboard = false, snapshot = null) {
       const next = snapshot || (await api("/reports/appointments?" + query));
       if (!isCurrent() || seq !== sequence) return;
       report = next;
-      loadedQuery = query;
+      loadedQuery = loadedReportQuery(query, next.options);
       if (!dashboard) {
         for (const key of ["from", "to"])
           if (!filter.elements[key].value)

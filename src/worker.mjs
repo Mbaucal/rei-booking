@@ -1008,6 +1008,10 @@ export default {
         status = 409;
         message =
           "These details already exist. Refresh or select the existing record.";
+      } else if (detail.includes("CHECK constraint failed")) {
+        status = 400;
+        message =
+          "Some details are too short, too long or not allowed. Check the form and try again.";
       } else if (detail.includes("FOREIGN KEY constraint failed")) {
         status = 400;
         message =

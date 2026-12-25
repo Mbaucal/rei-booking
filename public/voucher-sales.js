@@ -2,6 +2,7 @@ import {
   HISTORY_PREVIEW_LIMITS,
   parseHistoryCSV,
 } from "./history-preview-helpers.js";
+import { dateRange, loadedReportQuery } from "./report-dates.js";
 
 const periods = {
   last30: "Last 30 days",
@@ -241,10 +242,7 @@ export async function renderVoucherSales({
   }
   function renderData(report, selectedSource) {
     const { totals, days, bySource } = report;
-    show(
-      "voucher-report-status",
-      `${report.from} – ${report.to} · Europe/Belgrade`,
-    );
+    show("voucher-report-status", dateRange(report.from, report.to));
     $("voucher-report-metrics").innerHTML = [
       ["Net voucher sales", netValue(totals)],
       ["Vouchers sold", count(totals.count)],
@@ -340,7 +338,7 @@ export async function renderVoucherSales({
       const report = await api(`/reports/vouchers?${query}`);
       if (!isCurrent() || sequence !== reportSequence) return;
       renderData(report, values.get("source"));
-      loadedQuery = query;
+      loadedQuery = loadedReportQuery(query, report);
       exportButton.disabled = downloading;
       for (const field of ["from", "to"])
         if (!filter.elements[field].value)

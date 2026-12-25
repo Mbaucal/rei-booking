@@ -545,11 +545,12 @@ export function comparison(current, previous) {
       }),
   );
 }
-const csvCell = (value) => {
+// Spreadsheets run text that starts with = + - or @ as a formula, so it is
+// marked as text. A plain negative number stays a number that can be added up.
+export const csvCell = (value) => {
   const s = String(value ?? "");
-  return (
-    '"' + (/^[\s]*[=+@-]/.test(s) ? "'" + s : s).replaceAll('"', '""') + '"'
-  );
+  const formula = /^[\s]*[=+@-]/.test(s) && !/^-\d+(\.\d+)?$/.test(s);
+  return '"' + (formula ? "'" + s : s).replaceAll('"', '""') + '"';
 };
 const decimal = (value) => (value == null ? "" : (value / 100).toFixed(2));
 const yesNo = (value) => (value == null ? "Unknown" : value ? "Yes" : "No");

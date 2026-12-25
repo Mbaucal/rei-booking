@@ -674,11 +674,16 @@ SELECT ?,sale_id,?,kind,service_id,service_name,duration,price_cents,recipient_n
       });
       assert.equal(notes.status, 200);
       const updated = notes.data.appointment;
-      assert.equal((await reverse(r.id, { reason: "x" })).status, 400);
+      for (const reason of ["x", "😀x"]) {
+        const short = await reverse(r.id, { reason });
+        assert.equal(short.status, 400);
+        assert.match(short.data.error, /at least 3 characters/);
+      }
       assert.equal((await reverse(r.id, { confirmed: false })).status, 400);
       const correction = {
         requestId: randomUUID(),
-        reason: "Selected the wrong visit",
+        // An emoji counts as one character, as in the database.
+        reason: "😀xy",
         confirmed: true,
       };
       const responses = await Promise.all([
@@ -836,6 +841,10 @@ SELECT ?,sale_id,?,kind,service_id,service_name,duration,price_cents,recipient_n
         changeInput(v, "refund", { refundPaidConfirmed: false }),
         changeInput(v, "refund", { paymentMethod: "invalid" }),
         changeInput(v, "void", { reason: "x" }),
+        changeInput(v, "refund", { reason: "😀x" }),
+        changeInput(v, "refund", { reason: "😀".repeat(501) }),
+        // Refused by the database itself: still a clear answer, not an outage.
+        changeInput(v, "void", { reason: "a\0bc" }),
         changeInput(v, "void", { confirmed: false }),
       ])
         assert.equal((await change(v, body)).status, 400);
@@ -849,7 +858,9 @@ SELECT ?,sale_id,?,kind,service_id,service_name,duration,price_cents,recipient_n
         const giftVoucher = await gift();
         const result = await change(
           giftVoucher,
-          changeInput(giftVoucher, kind),
+          changeInput(giftVoucher, kind, {
+            reason: kind === "void" ? "😀xy" : "😀".repeat(500),
+          }),
           "reception",
         );
         assert.equal(result.status, 201, JSON.stringify(result.data));

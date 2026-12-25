@@ -1,12 +1,15 @@
 import { fail } from "./security.mjs";
+// Counts characters the way the database does: an emoji is one character.
+export const characters = (value) => [...value].length;
 export function text(value, max, label, optional = false) {
+  const clean = typeof value === "string" ? value.trim() : null;
   if (
-    typeof value !== "string" ||
-    value.trim().length > max ||
-    (!optional && !value.trim())
+    clean === null ||
+    (clean.length > max && characters(clean) > max) ||
+    (!optional && !clean)
   )
     fail(400, `Enter a valid ${label}.`);
-  return value.trim();
+  return clean;
 }
 export function integer(value, min, max, label) {
   if (!Number.isSafeInteger(value) || value < min || value > max)

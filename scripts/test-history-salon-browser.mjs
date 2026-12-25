@@ -783,7 +783,7 @@ try {
         );
         assert.match(
           await page.locator("#report-period").innerText(),
-          /2025-11-01.*2026-01-31/,
+          /1 Nov 2025 – 31 Jan 2026/,
         );
         await page.locator("#report-show-history-dates").click();
         await page.waitForFunction(() =>

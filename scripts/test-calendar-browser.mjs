@@ -747,7 +747,10 @@ const server = createServer(async (req, res) => {
           url.pathname,
         )
       ) {
-        const options = reportOptions(url.searchParams, "2026-10-26"),
+        const options = reportOptions(
+            url.searchParams,
+            f.reportToday ?? "2026-10-26",
+          ),
           result = buildReport(f.reportRows, options),
           previous = buildReport(f.reportRows, {
             ...options,
@@ -1821,9 +1824,12 @@ async function assertUnrestrictedDetails(page, f, dashboardReport) {
   const detailReport = f.reportResults.at(-1);
   assert.deepEqual(detailReport.options, dashboardReport.options);
   assert.deepEqual(detailReport.totals, dashboardReport.totals);
+  // The export keeps the days on screen after midnight has moved "today" on.
+  f.reportToday = "2026-10-27";
   const downloadPromise = page.waitForEvent("download");
   await page.locator("#report-export").click();
   const download = await downloadPromise;
+  f.reportToday = undefined;
   const chunks = [];
   for await (const chunk of await download.createReadStream())
     chunks.push(chunk);
@@ -1836,7 +1842,20 @@ async function assertUnrestrictedDetails(page, f, dashboardReport) {
       .replace(/^\uFEFF/, "")
       .replace(/\r\n/g, "\n"),
   );
-  assert.deepEqual(f.reportResults.at(-1).options, dashboardReport.options);
+  const exported = f.reportResults.at(-1).options;
+  assert.equal(exported.preset, "custom");
+  for (const key of [
+    "from",
+    "to",
+    "source",
+    "group",
+    "dayBasis",
+    "therapist",
+    "service",
+    "status",
+    "requested",
+  ])
+    assert.equal(exported[key], dashboardReport.options[key], key);
 }
 
 async function openTeamAccess(page, therapistId = "tA") {

@@ -6,7 +6,7 @@ import {
 import { randomUUID, randomBytes } from "node:crypto";
 import { fail, digest, requireRole, readJSON } from "./security.mjs";
 import { text, integer, isoDate, clientInput } from "./domain.mjs";
-import { belgradeToday } from "./reports.mjs";
+import { belgradeToday, csvCell } from "./reports.mjs";
 import { ensureSalesSchema } from "./sales-schema.mjs";
 import { ensureVoucherChangeSchema } from "./voucher-change-schema.mjs";
 import { changeVoucher, correctionDetails } from "./voucher-changes.mjs";
@@ -475,12 +475,6 @@ ORDER BY s.created_at DESC,v.id DESC LIMIT 10001`,
   };
 }
 function vouchersCSV(rows) {
-  const cell = (v) =>
-    '"' +
-    String(v ?? "")
-      .replace(/^[\s]*[=+@-]/, (m) => "'" + m)
-      .replace(/"/g, '""') +
-    '"';
   return (
     "\uFEFF" +
     [
@@ -543,7 +537,7 @@ function vouchersCSV(rows) {
         v.closure?.replacementId,
       ]),
     ]
-      .map((r) => r.map(cell).join(","))
+      .map((r) => r.map(csvCell).join(","))
       .join("\r\n")
   );
 }

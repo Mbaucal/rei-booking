@@ -12,8 +12,10 @@ import {
   bonusInput,
   belgradeMidnight,
   belgradeToday,
+  csvCell,
   withSales,
 } from "../src/reports.mjs";
+import { comparisonCSV } from "../src/monthly-periods.mjs";
 import {
   BONUS_PERIOD_SCHEMA,
   BONUS_RULE_COLUMNS,
@@ -360,6 +362,24 @@ test("incomplete records and duplicated IDs are rejected; CSV contains no client
   assert.throws(() =>
     bonusInput({ mode: "percent", regularRate: 10001, requestedRate: 0 }),
   );
+});
+test("CSV keeps negative amounts as numbers and marks text that could run as a formula", () => {
+  for (const value of ["-150.00", "-7", -150, "0.00", "2026-08-01", "Ana"])
+    assert.equal(csvCell(value), `"${value}"`);
+  for (const value of ["=1+1", "+x", "@x", "-x", " =x", "-1+1", "-5.", "- 5"])
+    assert.equal(csvCell(value), `"'${value}"`);
+  const csv = comparisonCSV({
+    options: options(),
+    comparison: {
+      revenueCents: {
+        value: 470000,
+        previous: 620000,
+        difference: -150000,
+        percent: -24.5,
+      },
+    },
+  });
+  assert.match(csv, /"4700\.00","6200\.00","-1500\.00","-24\.5000"/);
 });
 test("automatic additive schema matches migration and is safe to apply repeatedly", async () => {
   const migration = await readFile(
