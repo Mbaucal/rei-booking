@@ -18,6 +18,8 @@ import {
   historyPreviewContactKey,
 } from "./history-preview.mjs";
 import { planHistoryImport } from "./history-import-plan.mjs";
+import { resolveHistoryNetSales } from "./history-salon.mjs";
+import { ensureHistorySalonSchema } from "./history-salon-schema.mjs";
 
 export const HISTORY_ARCHIVE_LIMITS = Object.freeze({
   selection: 50,
@@ -857,6 +859,94 @@ async function confirm(db, user, body) {
   );
 }
 
+// Matches Reports: a corrected amount wins, a source amount repeated on several
+// service lines is unknown, and a visit that is also a Rei booking is left out.
+async function clientHistoryNetSales(db, clientId, includedStatuses, revision) {
+  if (!includedStatuses.length)
+    return { sourceNetSales: [], unavailableMoneyRows: 0 };
+  await ensureHistorySalonSchema(db);
+  const [settings, groups, clock] = await db.batch([
+    stmt(
+      db,
+      "SELECT currency,minor_unit_digits AS minorUnitDigits FROM history_salon_settings WHERE id=1",
+    ),
+    stmt(
+      db,
+      `${clientHistoryCandidates}, eligible AS (
+        SELECT h.record_json,json_extract(c.override_json,'$.netCents') AS corrected,
+          (SELECT COUNT(*) FROM history_archive x WHERE x.source=h.source AND x.ref_hash=h.ref_hash)>1 AS repeated
+        FROM client_history h LEFT JOIN history_appointment_corrections c ON c.id=h.correction_id
+        WHERE h.status_label IN (SELECT value FROM json_each(?2))
+        AND NOT EXISTS(
+          SELECT 1 FROM appointments a
+          WHERE a.client_id=?1 AND a.date=h.date
+          AND a.start_minute<h.start_minute+h.duration AND h.start_minute<a.start_minute+a.duration
+        )
+      ), amounts AS (
+        SELECT corrected,corrected IS NULL AND repeated AS ambiguous,
+          CASE WHEN corrected IS NULL AND NOT repeated THEN record_json END AS record
+        FROM eligible
+      )
+      SELECT corrected,ambiguous,
+        json_extract(record,'$.sourceNetSalesMinor') AS amount,
+        json_extract(record,'$.currency') AS currency,
+        json_extract(record,'$.raw.netSales') AS raw_amount,
+        json_extract(record,'$.interpretation.money') AS money,
+        COUNT(*) AS rows
+      FROM amounts GROUP BY 1,2,3,4,5,6`,
+      clientId,
+      JSON.stringify(includedStatuses),
+    ),
+    stmt(db, "SELECT revision FROM history_archive_state WHERE id=1"),
+  ]);
+  if (clock.results[0].revision !== revision)
+    fail(409, "Imported history changed while loading. Try again.");
+  const amounts = new Map();
+  let unavailableMoneyRows = 0;
+  for (const group of groups.results) {
+    const resolved =
+      group.corrected !== null
+        ? { amountMinor: group.corrected, currency: "RSD", minorUnitDigits: 2 }
+        : group.ambiguous
+          ? { amountMinor: null }
+          : resolveHistoryNetSales(
+              {
+                sourceNetSalesMinor: group.amount,
+                currency: group.currency,
+                raw: { netSales: group.raw_amount },
+                interpretation: {
+                  money: group.money ? JSON.parse(group.money) : null,
+                },
+              },
+              settings.results[0],
+            );
+    if (resolved.amountMinor === null) {
+      unavailableMoneyRows += group.rows;
+      continue;
+    }
+    const { currency, minorUnitDigits, amountMinor } = resolved;
+    const key = JSON.stringify([currency, minorUnitDigits]);
+    if (!amounts.has(key))
+      amounts.set(key, { currency, minorUnitDigits, amountMinor: 0n, rows: 0 });
+    const bucket = amounts.get(key);
+    bucket.amountMinor += BigInt(amountMinor) * BigInt(group.rows);
+    bucket.rows += group.rows;
+  }
+  const sourceNetSales = [...amounts.values()]
+    .map((bucket) => {
+      const amountMinor = Number(bucket.amountMinor);
+      if (!Number.isSafeInteger(amountMinor))
+        fail(422, "Historical source amounts exceed the report limit.");
+      return { ...bucket, amountMinor };
+    })
+    .sort(
+      (a, b) =>
+        a.currency.localeCompare(b.currency) ||
+        a.minorUnitDigits - b.minorUnitDigits,
+    );
+  return { sourceNetSales, unavailableMoneyRows };
+}
+
 async function clientHistory(db, user, clientId, url) {
   requireRole(user, "owner", "reception");
   await ensureHistoryAppointmentCorrectionSchema(db);
@@ -944,6 +1034,15 @@ async function clientHistory(db, user, clientId, url) {
   ).first();
   if (visits.revision !== clock.results[0].revision)
     fail(409, "Imported history changed while loading. Try again.");
+  const money =
+    user.role === "owner"
+      ? await clientHistoryNetSales(
+          db,
+          clientId,
+          includedStatuses,
+          visits.revision,
+        )
+      : {};
   const rows = data.results.map((r) => {
     const record = user.role === "owner" ? JSON.parse(r.record_json) : null;
     const safe = {
@@ -993,6 +1092,7 @@ async function clientHistory(db, user, clientId, url) {
     totalPages,
     visitCount: visits.total,
     statusCounts: groups.results,
+    ...money,
     rows,
   });
 }
