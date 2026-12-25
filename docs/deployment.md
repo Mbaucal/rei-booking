@@ -10,6 +10,16 @@ Release `0.6.0` adds private client/team portraits. `0006_profile_photos.sql` in
 
 Release `0.7.0` adds monthly report schedules, immutable archives and guarded email notifications. Its empty additive tables and indexes (`0007_monthly_reports.sql`) initialize on the first authorized monthly-report request or scheduled run; tracked migration parity is tested. The same Worker now has a `*/15 * * * *` Cron Trigger in both root and `env.test` configuration. It handles local Belgrade month boundaries and catches up after missed runs. No existing data, owner password or binding is replaced, and no manual SQL is needed for this update. `EMAIL_ENABLED` remains `false`; archive generation works independently. See [monthly reports](monthly-reports.md) and [email setup](email-setup.md).
 
+Release `0.21.0` adds reception sales, one rule for past days, restored bookings, package money in reports, package voids and refunds, dated bonuses, voucher validity on the treatment date, gift links and sessions without a fixed end. Its schema (`0020`, `0022`–`0024` and `0033`–`0036`) initializes at runtime when a screen first needs it. The same tracked migrations can be applied before or after the Worker is deployed. Both orders were rehearsed on a local copy of release `0.20.0` with fictional bookings, sales, bonuses and a saved monthly report: every existing row stayed unchanged, report totals and saved CSV files were identical, and the previous Worker still ran on the updated database. No password reset, new secret or console SQL is needed.
+
+After this deployment, check in order:
+
+1. Sign in as owner. **Reports** for the last closed month shows the same revenue and bonuses as before, plus package and voucher money received.
+2. Each profile in **Team** shows the bonus that is in use now.
+3. A cancelled booking can be restored from **Cancelled and no-show** in the calendar.
+4. Reception can open **Sales** and **Reports**, and a therapist's calendar opens on their own column.
+5. Open a gift link on a physical iPhone and an Android phone before sending one to a client (MBA-482).
+
 ## Recover a deployment blocked by Cron quota
 
 The initial `0.7.0` deployment on 24 September passed its build and uploaded the Worker, then failed while updating `/schedules` because the account had reached its Workers Free Cron Trigger limit. Cloudflare reported that successful trigger changes were not rolled back. A working application or a new version number therefore does not, by itself, confirm that monthly scheduling is active.

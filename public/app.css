@@ -1737,10 +1737,20 @@ tr:last-child td {
   margin-top: 10px;
   max-height: 65vh;
 }
+/* Two-line headings keep the revenue on screen next to the counts and hours. */
 .report-table th {
   position: sticky;
   top: 0;
   z-index: 1;
+  line-height: 1.35;
+  vertical-align: bottom;
+  white-space: normal;
+}
+.report-table th > span {
+  white-space: nowrap;
+}
+.report-table :is(th, td) {
+  padding-inline: 12px;
 }
 .report-table th:first-child,
 .report-table td:first-child {
@@ -2438,9 +2448,10 @@ tr:last-child td {
   border-collapse: collapse;
   background: var(--panel);
 }
+/* Every column of the register fits on a laptop: long codes may wrap. */
 #voucher-register th,
 #voucher-register td {
-  padding: 16px;
+  padding: 16px 12px;
   text-align: left;
   border-bottom: 1px solid var(--line);
   vertical-align: top;
@@ -2449,8 +2460,12 @@ tr:last-child td {
   font-size: 12px;
   color: var(--muted);
 }
+#voucher-register :is(th, td):first-child {
+  padding-left: 16px;
+}
 #voucher-register td:first-child {
-  min-width: 220px;
+  min-width: 170px;
+  max-width: 190px;
 }
 #voucher-register td:first-child .btn {
   font-size: 12px;
@@ -2547,16 +2562,6 @@ tr:last-child td {
   font-weight: 650;
 }
 
-/* Every column of the register fits on a laptop: long codes may wrap. */
-.voucher-register-table :is(th, td) {
-  padding-inline: 12px;
-}
-.voucher-register-table td {
-  vertical-align: top;
-}
-.voucher-register-table td:first-child {
-  max-width: 190px;
-}
 .voucher-register-table td > small {
   display: block;
   margin-top: 3px;
@@ -2597,8 +2602,21 @@ tr:last-child td {
   }
 }
 
-/* On a phone each voucher is one block, with its status next to the code. */
-@media (max-width: 700px) {
+@media (max-width: 1240px) {
+  #voucher-register .voucher-register-table :is(th, td) {
+    padding-inline: 10px;
+    white-space: normal;
+  }
+  #voucher-register .voucher-register-table td[data-label] {
+    white-space: nowrap;
+  }
+  #voucher-register .voucher-register-table td:first-child {
+    min-width: 140px;
+    max-width: 160px;
+  }
+}
+/* On a small screen each voucher is one block, with its status next to the code. */
+@media (max-width: 900px) {
   .voucher-register-table,
   .voucher-register-table tbody,
   .voucher-register-table tr {
@@ -2649,6 +2667,26 @@ tr:last-child td {
   }
   .voucher-register-table td:not(:first-child) > small::before {
     content: " · ";
+  }
+}
+@media (min-width: 701px) and (max-width: 900px) {
+  .voucher-register-table tbody tr {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    row-gap: 8px;
+  }
+  #voucher-register .voucher-register-table td {
+    grid-column: auto;
+  }
+  #voucher-register .voucher-register-table td:first-child {
+    grid-column: 1 / 3;
+  }
+  #voucher-register .voucher-register-table td:last-child {
+    grid-column: 3;
+    justify-self: end;
+  }
+  .voucher-register-table td[data-label] {
+    justify-content: flex-start;
+    gap: 8px;
   }
 }
 

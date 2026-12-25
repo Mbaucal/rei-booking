@@ -535,7 +535,7 @@ export async function renderReports(ctx, dashboard = false, snapshot = null) {
       footer = `<tfoot><tr>${cells(summary({ ...t, label: "TOTAL" }))}</tr></tfoot>`;
     }
     $("report-table").innerHTML =
-      `<p class="hint">${report.details.length} records in this report. Scroll the table sideways to see every column.</p><div class="table-wrap report-table" tabindex="0" role="region" aria-label="${details ? "Appointment list" : "Summary report"}"><table><thead><tr>${heads.map((h) => `<th scope="col">${esc(h)}</th>`).join("")}</tr></thead><tbody>${rows.map((r) => `<tr>${r}</tr>`).join("") || `<tr><td colspan="${heads.length}">No appointments match this period and filters.</td></tr>`}</tbody>${footer}</table></div>`;
+      `<p class="hint">${report.details.length} records in this report. Scroll the table sideways to see every column.</p><div class="table-wrap report-table" tabindex="0" role="region" aria-label="${details ? "Appointment list" : "Summary report"}"><table><thead><tr>${heads.map((h) => `<th scope="col">${esc(h).replace(/\w+-\w+/g, "<span>$&</span>")}</th>`).join("")}</tr></thead><tbody>${rows.map((r) => `<tr>${r}</tr>`).join("") || `<tr><td colspan="${heads.length}">No appointments match this period and filters.</td></tr>`}</tbody>${footer}</table></div>`;
     $("report-export").disabled = false;
   }
   // Stale results go as soon as the filters change, so an export never uses

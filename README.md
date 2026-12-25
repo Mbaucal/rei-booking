@@ -1,11 +1,17 @@
 # Rei Booking
 
-Current implementation release, **0.20.0** — 26 October 2026.
+Current implementation release, **0.21.0** — 25 December 2026.
 
 An English-language internal booking application for Rei Thailand Massage. This is a working development slice with a real server and persistent database. The test Worker is deployed, the database tables exist, and the owner confirmed successful hosted sign-in. This is **not the complete approved product**. The approved v11 prototype remains the reference for the remaining screens and workflows.
 
 ## Included
 
+- **A mistake can be corrected.** Cancelled and no-show bookings can be restored, a wrong package sale can be voided and a sold package refunded, and the owner sees who changed a price and when. A date before today in Belgrade stays editable for the owner and reception with a written reason. A deactivated therapist keeps earlier work, and that work stays correctable.
+- **Sales → Massage packages**: package sale, checklist of used massages, shared clients, printable confirmation, void and refund. Reports and Dashboard show package and voucher money received separately from the treatments they pay for, so prepaid massages are not counted twice. See [Sales](docs/sales.md) and [report definitions](docs/reports.md).
+- Reception sells, applies, voids and refunds gift vouchers, changes appointment prices and sees today's report. The owner sees who did it. Packages, earnings reports, Team and Accounts stay with the owner.
+- A gift voucher can be sent as a link: a public page with the envelope, the message, Serbian or English text and a PDF. Codes are short and sequential, or chosen at the sale. Validity is counted from the issue date and checked on the treatment date.
+- A bonus applies from the date the owner enters. Reports use the rule valid on the treatment date for the therapist who is on the booking now.
+- Staff stay signed in while they work. If a session ends, an open booking or client form is kept and returns after the same person signs in.
 - Owner **Reports → Google Sheets / API** provides scoped, revocable read-only report credentials and a downloadable Apps Script template. The API shares the application's report loader and calculations; the script creates separate dated snapshot tabs and preserves existing workbook content. No Google connection or automatic sync is enabled by deployment. See [API contract](docs/report-api.md) and [Google Sheets setup](docs/google-sheets.md).
 
 - Team → Edit access management: email or username sign-in, editable account roles, enable/disable and password replacement. Owner-only View as member uses actual target-role reads in a read-only preview, with Return to Owner. Profiles and login access remain separate. See [team access](docs/team-access.md).
@@ -14,15 +20,15 @@ An English-language internal booking application for Rei Thailand Massage. This 
 
 - Refresh restores the current page. Calendar refresh also keeps its selected date and resource view; browser Back/Forward and existing monthly-report links remain supported. Navigation URLs contain no client details or unsaved forms.
 
-- Owner **Sales → Gift vouchers**: sold register, search/date filters, CSV, treatment/custom-amount cart and atomic checkout with an optional buyer.
+- **Sales → Gift vouchers**: sold register, search/date filters, the owner's CSV, treatment/custom-amount cart and atomic checkout with an optional buyer.
 - Voucher code lookup from Sales/Calendar, completed-appointment use, partial amount balances, exact treatment entitlements and auditable corrections. See [voucher use](docs/voucher-redemption.md).
-- Owner voucher voids, externally paid refund records and corrected reissues with new codes. Net sales excludes zero-net vouchers; All records preserves history. See [voucher changes](docs/voucher-changes.md).
+- Voucher voids, externally paid refund records and corrected reissues with new codes. Net sales excludes zero-net vouchers; All records preserves history. See [voucher changes](docs/voucher-changes.md).
 - Personalised voucher design, unique immutable codes, treatment/price snapshots, separate buyer/recipient, preview and browser Print / Save as PDF.
 - Persisted email previews, guarded Resend sending/retries and signed delivery callbacks. **Live sending is disabled pending domain verification and Worker secrets.** No email was sent during development.
 - Owner Dashboard with completed treatment revenue, massage count and hours, Last 7/30 days and previous-period comparisons.
 - Owner Reports with shared filters, nine groupings, Summary/Appointment list, and CSV export without client identities.
 - Monthly report schedules in Belgrade time, immutable archives and corrected versions, previous-month comparisons and three saved CSV exports. Verified-recipient email notifications are implemented but remain disabled until sender setup. See [monthly reports](docs/monthly-reports.md).
-- Team bonus settings: 100 RSD/hour regular, 500 RSD/hour fulfilled requested by default; optional percentages on full price. Persisted booking rate snapshots and reconciled report totals.
+- Team bonus settings: 100 RSD/hour regular, 500 RSD/hour fulfilled requested by default; optional percentages on full price. Report totals reconcile with the appointment list.
 - Cookie-based sign-in, password change, first-login password replacement and owner-managed accounts.
 - Server-enforced owner, reception and therapist permissions.
 - Private client/team photo upload, preview, replace/remove/undo and persistent avatars in profiles, lists, booking details and calendar headers. See [profile photos](docs/profile-photos.md).
@@ -45,7 +51,7 @@ An English-language internal booking application for Rei Thailand Massage. This 
 - A floating Today button on narrow screens returns other dates to today in Europe/Belgrade.
 - Calendar hover and keyboard selection show the containing quarter-hour start; clicking an empty slot opens quick actions next to that slot. Add appointment retains the selected time, therapist or room. The popover stays in the viewport and closes on Escape, outside interaction, scrolling or navigation.
 - Booking forms give immediate loading and retry feedback, open at the top, and ignore stale responses after closing or navigation. Add a new client while booking, edit appointments and move bookings with a pointer-based drag handle using 5-minute snapping.
-- New/Edit appointment forms group Client, Treatment & time, Therapist & room, owner-only Pricing, and Requests & notes. A live Current selection summary follows time, duration, treatment and resource edits, including automatic resource suggestions. Incomplete values show prompts rather than invented times; availability feedback remains separate. Save/Cancel stay outside the form's scroll area.
+- New/Edit appointment forms group Client, Treatment & time, Therapist & room, Pricing, and Requests & notes. A live Current selection summary follows time, duration, treatment and resource edits, including automatic resource suggestions. Incomplete values show prompts rather than invented times; availability feedback remains separate. Save/Cancel stay outside the form's scroll area.
 - New-booking suggestions find an available therapist and room/table for the full treatment duration while keeping the clicked time and explicit resource choices. Availability messages remain advisory; the server authoritatively checks conflicts when saving.
 - Database-level prevention of simultaneous bookings for the same therapist or table, including concurrent requests.
 - Version checks against overwriting another user's edits, appointment creation timestamps, price/name snapshots and owner-only audit data.
@@ -129,7 +135,7 @@ The report update automatically creates two empty bonus-rule tables after authen
 1. Confirm Reports/Team/Dashboard and Sales on the test URL and complete role/device acceptance.
 2. Validate imported history and explicit client matches against the [history import contract](docs/history-import-contract.md). Apply the agreed imported-visit rule while keeping unknown source completion, requested flags and other missing evidence separate.
 3. Complete hosted monthly report acceptance. Optionally connect the delivered Google Sheets integration and reconcile its first snapshot before enabling a daily trigger. Agree loyalty rules before implementing rewards.
-4. Last, finish [voucher email setup](docs/email-setup.md) and agree package, substitution and reception sales permissions, as requested by Marko. See [the implemented Sales scope](docs/sales.md).
+4. Last, finish [voucher email setup](docs/email-setup.md) and agree whether reception may sell packages. See [the implemented Sales scope](docs/sales.md).
 
 These requirements are preserved in [scope and decisions](docs/scope.md). An item being in the prototype does not mean it is implemented in this release.
 

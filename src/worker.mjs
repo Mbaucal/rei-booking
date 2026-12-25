@@ -673,7 +673,7 @@ async function routes(request, env) {
   if (path === "/api/v1/reports/performance")
     return performanceApi(request, env);
   if (path === "/api/health" && method === "GET")
-    return json({ ok: true, version: "0.20.0", environment: env.APP_ENV });
+    return json({ ok: true, version: "0.21.0", environment: env.APP_ENV });
   if (path === "/api/login" && method === "POST") return login(request, env);
   const principal = await authenticate(request, db);
   await ensureAccountAccessSchema(db);
