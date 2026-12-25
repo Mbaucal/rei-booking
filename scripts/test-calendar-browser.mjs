@@ -4274,6 +4274,54 @@ try {
   }
   for (const device of [desktop, phone]) {
     await scenario(
+      "daily sales tables keep a day whose sales were all voided and leave out empty days",
+      device,
+      async ({ page, f }) => {
+        const none = {
+            count: 0,
+            originalCents: 0,
+            refundCents: 0,
+            voidCents: 0,
+            netCents: 0,
+            knownNetRows: 0,
+            unknownNetRows: 0,
+          },
+          voided = {
+            ...none,
+            originalCents: 470000,
+            voidCents: 470000,
+            knownNetRows: 1,
+          };
+        f.voucherReport = {
+          from: "2026-12-06",
+          to: "2026-12-07",
+          totals: voided,
+          bySource: { native: voided, history: none },
+          packages: voided,
+          days: [
+            { date: "2026-12-06", voucher: voided, package: voided },
+            { date: "2026-12-07", voucher: none, package: none },
+          ],
+        };
+        await page.goto(origin + "#page=voucher-reports");
+        await page.locator("#package-report-metrics").waitFor();
+        for (const name of ["Daily voucher sales", "Daily package sales"]) {
+          const rows = page.locator(
+            `.voucher-sales-table[aria-label="${name}"] tbody tr`,
+          );
+          assert.deepEqual(
+            await rows
+              .locator("time")
+              .evaluateAll((days) => days.map((day) => day.dateTime)),
+            ["2026-12-06"],
+            name,
+          );
+          assert.match(await rows.innerText(), /4,700/, name);
+        }
+        assert.deepEqual(f.writes, []);
+      },
+    );
+    await scenario(
       "report handoff keeps Dashboard period, source and totals through details and CSV",
       device,
       async ({ page, f, open }) => {

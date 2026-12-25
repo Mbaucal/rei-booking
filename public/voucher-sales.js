@@ -279,7 +279,8 @@ export async function renderVoucherSales({
       "Daily voucher sales",
       ["Date", ...voucherColumns],
       days
-        .filter((day) => day.voucher.count)
+        // A day whose sales were all voided still belongs here.
+        .filter((day) => day.voucher.originalCents)
         .map(
           (day) =>
             `<tr><th scope="row"><time datetime="${safe(day.date)}">${dateText(day.date)}</time></th>${saleCells(day.voucher)}</tr>`,
