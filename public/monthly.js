@@ -1,5 +1,6 @@
 import { renderReports } from "./reports.js";
 import { writePageLocation } from "./navigation.js";
+import { monthName } from "./report-dates.js";
 const groups = {
   therapist: "Therapist",
   month: "Month",
@@ -103,7 +104,7 @@ export async function renderMonthly(
       config.schedules
         .map(
           (s) =>
-            `<article class="monthly-card"><div><h3>${esc(s.name)}</h3><p>${s.paused ? "Paused" : "Active"} · ${esc(String(Math.floor(s.minute / 60)).padStart(2, "0") + ":" + String(s.minute % 60).padStart(2, "0"))} on the 1st · Europe/Belgrade</p><p class="hint">${s.paused ? "Resuming will catch up on missed months." : `Next pending month: ${esc(s.nextMonth)}. Due: ${esc(stamp(s.nextRunAt))}.`} ${s.lastRunAt ? "Last saved: " + esc(stamp(s.lastRunAt)) : ""}</p><p class="hint">${s.notifications ? "Notify: " + esc(s.recipient) : "Archive only; email notifications off"}</p>${s.error ? `<p class="error" role="status">${esc(s.error === "incomplete_data" ? "The saved report has incomplete data. Open it for details." : s.error)}</p>` : ""}</div><div class="toolbar"><button class="btn" data-edit="${s.id}">Edit</button><button class="btn" data-pause="${s.id}">${s.paused ? "Resume" : "Pause"}</button><button class="btn" data-generate="${s.id}">Save a month now</button></div></article>`,
+            `<article class="monthly-card"><div><h3>${esc(s.name)}</h3><p>${s.paused ? "Paused" : "Active"} · ${esc(String(Math.floor(s.minute / 60)).padStart(2, "0") + ":" + String(s.minute % 60).padStart(2, "0"))} on the 1st · Europe/Belgrade</p><p class="hint">${s.paused ? "Resuming will catch up on missed months." : `Next pending month: ${esc(monthName(s.nextMonth))}. Due: ${esc(stamp(s.nextRunAt))}.`} ${s.lastRunAt ? "Last saved: " + esc(stamp(s.lastRunAt)) : ""}</p><p class="hint">${s.notifications ? "Notify: " + esc(s.recipient) : "Archive only; email notifications off"}</p>${s.error ? `<p class="error" role="status">${esc(s.error === "incomplete_data" ? "The saved report has incomplete data. Open it for details." : s.error)}</p>` : ""}</div><div class="toolbar"><button class="btn" data-edit="${s.id}">Edit</button><button class="btn" data-pause="${s.id}">${s.paused ? "Resume" : "Pause"}</button><button class="btn" data-generate="${s.id}">Save a month now</button></div></article>`,
         )
         .join("") ||
       "<p>No monthly schedules yet. Create one using the filters you want to receive.</p>";
@@ -172,7 +173,7 @@ export async function renderMonthly(
   }
   function renderArchive() {
     $("#monthly-archive").innerHTML = archive.length
-      ? `<div class="table-wrap"><table><thead><tr><th>Report</th><th>Month</th><th>Version</th><th>Saved</th><th>Status</th><th>Email</th><th></th></tr></thead><tbody>${archive.map((r) => `<tr><td>${esc(r.name)}</td><td>${esc(r.period)}</td><td>${r.version}</td><td>${esc(stamp(r.generated_at))}</td><td>${r.incomplete ? "Needs review" : "Ready"}</td><td>${esc(status(r.email_status))}${r.email_error ? "<br>" + esc(r.email_error) : ""}</td><td><button class="btn" data-snapshot="${r.id}">Open</button></td></tr>`).join("")}</tbody></table></div>`
+      ? `<div class="table-wrap"><table><thead><tr><th>Report</th><th>Month</th><th>Version</th><th>Saved</th><th>Status</th><th>Email</th><th></th></tr></thead><tbody>${archive.map((r) => `<tr><td>${esc(r.name)}</td><td>${esc(monthName(r.period))}</td><td>${r.version}</td><td>${esc(stamp(r.generated_at))}</td><td>${r.incomplete ? "Needs review" : "Ready"}</td><td>${esc(status(r.email_status))}${r.email_error ? "<br>" + esc(r.email_error) : ""}</td><td><button class="btn" data-snapshot="${r.id}">Open</button></td></tr>`).join("")}</tbody></table></div>`
       : "<p>No saved monthly reports yet. Save a completed month from a schedule, or wait for its next scheduled run.</p>";
     root
       .querySelectorAll("[data-snapshot]")
@@ -256,7 +257,7 @@ export async function renderMonthly(
       r = await api("/reports/archive/" + encodeURIComponent(id));
     if (!isCurrent() || seq !== version) return;
     writePageLocation({ page: "monthly", reportId: id }, true);
-    root.innerHTML = `<div class="toolbar"><button class="btn" id="back-archive">Monthly reports</button><button class="btn" id="revise-report">Create corrected version</button></div><h2>${esc(r.name)} · ${esc(r.period)} · Version ${r.version}</h2><p class="hint">Saved ${esc(stamp(r.generated_at))}. Data captured ${esc(stamp(r.cutoff_at))}. Template version ${r.template_revision}. ${r.supersedes_id ? "Replaces an earlier version; both remain in the archive." : ""}</p>${r.reason ? `<p>Correction reason: ${esc(r.reason)}</p>` : ""}<p>${esc(status(r.email_status))}${r.email_error ? " (" + esc(r.email_error) + ")" : ""}</p>${r.job_id && ["queued", "retry", "sending"].includes(r.email_status) ? `<button class="btn" id="retry-notification">Retry notification</button>` : ""}<p class="error" id="monthly-error" role="alert" hidden></p>${r.report.warnings.map((w) => `<p class="notice" role="status">${esc(w)}</p>`).join("")}<div class="toolbar" id="saved-exports">${["summary", "details", "comparison"].map((v) => `<button class="btn" data-csv="${v}">${v === "summary" ? "Summary" : v === "details" ? "Appointment list" : "Comparison"} CSV</button>`).join("")}</div><section id="revision-form"></section><section id="saved-report"></section>`;
+    root.innerHTML = `<div class="toolbar"><button class="btn" id="back-archive">Monthly reports</button><button class="btn" id="revise-report">Create corrected version</button></div><h2>${esc(r.name)} · ${esc(monthName(r.period))} · Version ${r.version}</h2><p class="hint">Saved ${esc(stamp(r.generated_at))}. Data captured ${esc(stamp(r.cutoff_at))}. Template version ${r.template_revision}. ${r.supersedes_id ? "Replaces an earlier version; both remain in the archive." : ""}</p>${r.reason ? `<p>Correction reason: ${esc(r.reason)}</p>` : ""}<p>${esc(status(r.email_status))}${r.email_error ? " (" + esc(r.email_error) + ")" : ""}</p>${r.job_id && ["queued", "retry", "sending"].includes(r.email_status) ? `<button class="btn" id="retry-notification">Retry notification</button>` : ""}<p class="error" id="monthly-error" role="alert" hidden></p>${r.report.warnings.map((w) => `<p class="notice" role="status">${esc(w)}</p>`).join("")}<div class="toolbar" id="saved-exports">${["summary", "details", "comparison"].map((v) => `<button class="btn" data-csv="${v}">${v === "summary" ? "Summary" : v === "details" ? "Appointment list" : "Comparison"} CSV</button>`).join("")}</div><section id="revision-form"></section><section id="saved-report"></section>`;
     $("#back-archive").onclick = () => {
       writePageLocation({ page: "monthly" }, true);
       load().catch(error);

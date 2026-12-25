@@ -218,7 +218,7 @@ export async function renderReports(ctx, dashboard = false, snapshot = null) {
       c = report.comparison;
     const { from, to, previousFrom, previousTo } = report.options;
     $("report-period").textContent =
-      `${dateRange(from, to)}. ${c ? `Compared with ${dateRange(previousFrom, previousTo)}. Last 7/30 days exclude today.` : "Full-day comparison is unavailable for periods including today or future dates."}`;
+      `${dateRange(from, to)}. ${c ? `Compared with ${dateRange(previousFrom, previousTo)}.${["last7", "last30"].includes(report.options.preset) ? " Today is not included." : ""}` : "Full-day comparison is unavailable for periods including today or future dates."}`;
     const imported = (t.historicalRows || 0) > 0;
     const combined = imported || report.options.source === "history";
     const history = report.history;

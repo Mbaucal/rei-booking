@@ -15,6 +15,9 @@ export function dateRange(from, to) {
         : day;
   return `${start.format(at(from))} – ${full.format(at(to))}`;
 }
+// "2026-11" is November 2026.
+export const monthName = (period) =>
+  part({ month: "long", year: "numeric" }).format(at(period + "-01"));
 // An export covers the days already on screen, even when midnight has passed
 // and "Last 30 days" would now mean other dates.
 export function loadedReportQuery(query, { from, to }) {

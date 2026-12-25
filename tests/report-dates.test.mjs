@@ -1,10 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { reportOptions } from "../src/reports.mjs";
-import { dateRange, loadedReportQuery } from "../public/report-dates.js";
+import {
+  dateRange,
+  loadedReportQuery,
+  monthName,
+} from "../public/report-dates.js";
 
 test("a period reads as dates people use", () => {
   assert.equal(dateRange("2026-12-24", "2026-12-24"), "24 Dec 2026");
+  assert.equal(monthName("2026-11"), "November 2026");
   assert.equal(dateRange("2026-12-01", "2026-12-24"), "1 – 24 Dec 2026");
   assert.equal(dateRange("2026-11-25", "2026-12-24"), "25 Nov – 24 Dec 2026");
   assert.equal(

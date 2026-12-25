@@ -122,7 +122,7 @@ If the initial password is lost or was entered incorrectly, run `npm run owner:r
 
 ## Reporting operations
 
-The report update automatically creates two empty bonus-rule tables after authentication. It is an additive, idempotent migration and preserves all existing records; no terminal or manual SQL is needed. The same SQL is supplied as `migrations/0002_report_bonuses.sql` for tracked Wrangler migrations. Existing appointments retain their original hourly-rate columns until a snapshot is captured. Team rate changes apply to new bookings. Reassigning an unfinished appointment uses the new therapist's rate; completed appointments retain their saved rates. Reports count only Completed appointments as earned treatment revenue, hours and bonuses. Last 7/30 days exclude today; Last month compares calendar months. See [report definitions](docs/reports.md).
+The report update automatically creates two empty bonus-rule tables after authentication. It is an additive, idempotent migration and preserves all existing records; no terminal or manual SQL is needed. The same SQL is supplied as `migrations/0002_report_bonuses.sql` for tracked Wrangler migrations. Bonus rules now have dates: a completed treatment uses the rule that is valid on its own date for the therapist who is on it now. Reports count only Completed appointments as earned treatment revenue, hours and bonuses. Last 7/30 days exclude today; Last month compares calendar months. See [report definitions](docs/reports.md).
 
 ## Next implementation stages
 

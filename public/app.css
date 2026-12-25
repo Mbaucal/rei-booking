@@ -598,6 +598,11 @@ main {
 .calendar-headers .avatar {
   font-family: inherit;
 }
+.calendar-headers .is-own .avatar {
+  box-shadow:
+    0 0 0 2px var(--panel),
+    0 0 0 4px var(--gold);
+}
 .avatar {
   width: 36px;
   height: 36px;
@@ -2501,6 +2506,60 @@ tr:last-child td {
     min-height: 40px;
   }
 }
+/* On a phone each voucher is one block, with its status next to the code. */
+@media (max-width: 700px) {
+  .voucher-register-table,
+  .voucher-register-table tbody,
+  .voucher-register-table tr {
+    display: block;
+  }
+  .voucher-register-table thead {
+    display: none;
+  }
+  .voucher-register-table tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 4px 12px;
+    padding: 14px;
+    border-bottom: 1px solid var(--line);
+  }
+  .voucher-register-table tbody tr:last-child {
+    border-bottom: 0;
+  }
+  #voucher-register .voucher-register-table td {
+    grid-column: 1 / -1;
+    min-width: 0;
+    max-width: none;
+    padding: 0;
+    border: 0;
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+  #voucher-register .voucher-register-table td:first-child {
+    grid-column: 1;
+  }
+  #voucher-register .voucher-register-table td:last-child {
+    grid-column: 2;
+    grid-row: 1;
+    align-self: center;
+  }
+  .voucher-register-table td[data-label] {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .voucher-register-table td[data-label]::before {
+    content: attr(data-label);
+    color: var(--muted);
+  }
+  #voucher-register td:not(:first-child) > small {
+    display: inline;
+    margin: 0;
+  }
+  .voucher-register-table td:not(:first-child) > small::before {
+    content: " · ";
+  }
+}
 
 /* Private profile portraits preserve the initials fallback and touch targets. */
 .avatar {
@@ -2574,6 +2633,9 @@ tr:last-child td {
   border-radius: 12px;
   padding: 20px;
   margin: 16px 0;
+}
+#monthly-archive {
+  margin-top: 12px;
 }
 .monthly-card h3 {
   margin-top: 0;
@@ -4962,6 +5024,7 @@ body:has(.is-rescheduling) .calendar-today-floating {
     padding: 0;
     border: 0;
     overflow-wrap: anywhere;
+    white-space: normal;
   }
   .list-table td:first-child {
     display: block;

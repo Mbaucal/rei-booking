@@ -1325,6 +1325,18 @@ function calendarTreatmentSetupHTML() {
   if (!operator() || state.catalogue.services.some((s) => s.active)) return "";
   return `<div class="calendar-setup-hint" id="calendar-treatment-setup" role="status"><p>${owner() ? "Add a treatment to start booking." : "Ask the owner to add treatments."}</p>${owner() ? '<button type="button" class="btn" id="calendar-treatment-add">Add treatment</button>' : ""}</div>`;
 }
+const ownColumn = (resource) =>
+  state.user.role === "therapist" &&
+  resource.kind === "therapist" &&
+  resource.id === state.user.therapistId;
+// On a phone a therapist would otherwise start on someone else's bookings.
+function ownColumnLeft(scroll, list) {
+  const column =
+    scroll.querySelectorAll(".calendar-column")[list.findIndex(ownColumn)];
+  if (!column || column.offsetLeft + column.offsetWidth <= scroll.clientWidth)
+    return 0;
+  return column.offsetLeft - scroll.querySelector(".time-axis").offsetWidth;
+}
 function renderCalendarShell() {
   applyCalendarTheme();
   const oldScroll = $("calendar-scroll"),
@@ -1527,7 +1539,9 @@ function renderCalendar() {
     left =
       scroll.dataset.restoreLeft !== undefined
         ? Number(scroll.dataset.restoreLeft)
-        : scroll.scrollLeft;
+        : scroll.dataset.initialized
+          ? scroll.scrollLeft
+          : null;
   $("calendar-history-notice")?.remove();
   $("calendar-summary").parentElement.hidden = false;
   $("calendar-load-state").hidden = true;
@@ -1603,7 +1617,7 @@ function renderCalendar() {
     list
       .map(
         (r) =>
-          `<div data-kind="${r.kind}">${r.kind === "room" ? `<span class="avatar room-avatar">${esc("R" + r.id.slice(1))}</span>` : avatar("therapists", r, esc)}<div>${esc(r.name)}<small>${r.kind === "room" ? r.capacity + " tables" : r.historyOnly ? "Imported history" : "Therapist"}</small></div></div>`,
+          `<div data-kind="${r.kind}"${ownColumn(r) ? ' class="is-own"' : ""}>${r.kind === "room" ? `<span class="avatar room-avatar">${esc("R" + r.id.slice(1))}</span>` : avatar("therapists", r, esc)}<div>${esc(r.name)}<small>${r.kind === "room" ? r.capacity + " tables" : r.historyOnly ? "Imported history" : "Therapist"}</small></div></div>`,
       )
       .join("");
   let ticks = "";
@@ -1633,7 +1647,7 @@ function renderCalendar() {
     calendarOpening.minute = scroll.scrollTop / SCALE;
     calendarOpening.fresh = false;
   }
-  scroll.scrollLeft = left;
+  scroll.scrollLeft = left ?? ownColumnLeft(scroll, list);
   updateClock();
   const date = state.date,
     version = state.version,
@@ -3005,6 +3019,8 @@ function bookingStatusDialog(
   const form = $("booking-status-form"),
     edit = $("booking-status-edit"),
     correction = mountCalendarCorrectionField(form, today, a.date);
+  // For an earlier day only the reason is left to write.
+  form.elements.correctionReason.focus();
   // The old time may be taken by now. The full form can move the booking.
   edit.onclick = () =>
     appointmentDialog(
@@ -3439,7 +3455,7 @@ async function renderTeam() {
                 )
                 .filter(Boolean)
                 .join(", ") || "None set"
-            }<br>${t.timeOff.length} dated days off${t.bonus ? `<br>Bonus: <span data-team-bonus="${esc(t.id)}">${esc(bonusRateText(t.bonus, money))}</span>` : ""}</p><button class="btn" data-team="${esc(t.id)}">Edit team member</button></article>`,
+            }${t.timeOff.length ? `<br>${t.timeOff.length} dated ${t.timeOff.length === 1 ? "day" : "days"} off` : ""}${t.bonus ? `<br>Bonus: <span data-team-bonus="${esc(t.id)}">${esc(bonusRateText(t.bonus, money))}</span>` : ""}</p><button class="btn" data-team="${esc(t.id)}">Edit team member</button></article>`,
         )
         .join("") ||
       '<div class="empty"><h2>Your team starts here</h2><p>Add therapist profiles before booking.</p></div>'

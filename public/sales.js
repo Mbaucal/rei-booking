@@ -226,7 +226,7 @@ export async function renderSales(ctx) {
     $("voucher-count").textContent =
       `${result.count} ${result.count === 1 ? "voucher" : "vouchers"} · Net sales ${money(result.totalCents)} · Before adjustments ${money(result.originalCents)} · Voided ${money(result.voidedCents)} · Refunded ${money(result.refundedCents)}`;
     $("voucher-register").innerHTML = result.vouchers.length
-      ? `<table class="data-table voucher-register-table"><thead><tr><th>Voucher</th><th>Gift</th><th>Buyer / recipient</th><th>Sold</th><th>Face value</th><th>Net sale</th><th>Remaining</th><th>Status</th></tr></thead><tbody>${result.vouchers.map((v) => `<tr><td><button type="button" class="btn link" data-voucher="${e(v.id)}">${e(v.code)}</button><small>${e(v.reference)}</small></td><td>${e(v.serviceName || "Custom amount")}${v.duration ? `<small>${v.duration} min</small>` : ""}</td><td>${e(v.buyerName || "Walk-in buyer")}<small>For ${e(v.recipientName || "Gift recipient")}</small></td><td>${e(stamp(v.soldAt))}</td><td>${money(v.priceCents)}</td><td>${money(v.netSaleCents)}</td><td>${v.closure ? "Unavailable" : v.kind === "treatment" ? (v.remainingCents > 0 ? "1 treatment" : "Used") : money(v.remainingCents)}</td><td><span class="status">${labelStatus(v.status)}</span></td></tr>`).join("")}</tbody></table>`
+      ? `<table class="data-table voucher-register-table"><thead><tr><th>Voucher</th><th>Gift</th><th>Buyer / recipient</th><th>Sold</th><th>Face value</th><th>Net sale</th><th>Remaining</th><th>Status</th></tr></thead><tbody>${result.vouchers.map((v) => `<tr><td><button type="button" class="btn link" data-voucher="${e(v.id)}">${e(v.code)}</button><small>${e(v.reference)}</small></td><td>${e(v.serviceName || "Custom amount")}${v.duration ? `<small>${v.duration} min</small>` : ""}</td><td>${e(v.buyerName || "Walk-in buyer")}<small>For ${e(v.recipientName || "Gift recipient")}</small></td><td>${e(stamp(v.soldAt))}</td><td data-label="Face value">${money(v.priceCents)}</td><td data-label="Net sale">${money(v.netSaleCents)}</td><td data-label="Remaining">${v.closure ? "Unavailable" : v.kind === "treatment" ? (v.remainingCents > 0 ? "1 treatment" : "Used") : money(v.remainingCents)}</td><td><span class="status">${labelStatus(v.status)}</span></td></tr>`).join("")}</tbody></table>`
       : reception
         ? '<div class="empty"><h3>No voucher sales today</h3></div>'
         : '<div class="empty"><h3>No vouchers in this selection</h3><p>Use All records to include voided, fully refunded and replaced vouchers, or start a New sale.</p></div>';
@@ -235,6 +235,7 @@ export async function renderSales(ctx) {
       .forEach(
         (b) => (b.onclick = () => openVoucher(b.dataset.voucher).catch(err)),
       );
+    $("voucher-pages").hidden = !page && result.count <= 50;
     $("voucher-pages").innerHTML =
       `${button("previous-vouchers", "Previous")}<span>Page ${page + 1} of ${Math.max(1, Math.ceil(result.count / 50))}</span>${button("next-vouchers", "Next")}`;
     $("previous-vouchers").disabled = page === 0;
