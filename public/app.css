@@ -254,6 +254,10 @@ select:not([multiple]) {
   color: #943b35;
   background: #f8e5df;
 }
+.status.is-closed {
+  color: var(--muted);
+  background: var(--soft);
+}
 .shell {
   display: flex;
   min-height: 100vh;
