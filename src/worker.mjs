@@ -91,6 +91,11 @@ import {
 import { salesRoutes } from "./sales.mjs";
 import { voucherSalesImportRoutes } from "./voucher-sales-import.mjs";
 import { voucherSalesReport } from "./voucher-sales-report.mjs";
+import {
+  giftHeaders,
+  giftLinkToken,
+  readGiftLink,
+} from "./voucher-gift-link.mjs";
 import { appointmentTagStatements, tagRoutes } from "./tags.mjs";
 import { ensureTagSchema } from "./tag-schema.mjs";
 import {
@@ -648,9 +653,23 @@ async function routes(request, env) {
     path = url.pathname,
     method = request.method,
     db = env.DB;
+  if (path === "/gift" || path === "/gift.html" || path.startsWith("/gift/")) {
+    if (method !== "GET" || !giftLinkToken(path))
+      return giftHeaders(
+        new Response("Gift voucher not found.", { status: 404 }),
+      );
+    return giftHeaders(await env.ASSETS.fetch(new URL("/gift", url)));
+  }
   if (!path.startsWith("/api/")) return env.ASSETS.fetch(request);
   if (path === "/api/email/webhook") return emailWebhook(request, env);
   checkOrigin(request, env);
+  if (path === "/api/gift" || path.startsWith("/api/gift/")) {
+    if (method !== "GET")
+      return giftHeaders(
+        json({ error: "Method not allowed." }, 405, { Allow: "GET" }),
+      );
+    return readGiftLink(db, giftLinkToken(path));
+  }
   if (path === "/api/v1/reports/performance")
     return performanceApi(request, env);
   if (path === "/api/health" && method === "GET")

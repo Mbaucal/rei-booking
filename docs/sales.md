@@ -8,7 +8,9 @@ The owner's register searches voucher code, buyer name or recipient display name
 
 The buyer is optional. Choose an existing client or stage a new client in the cart; a new client, the sale, all vouchers and audit records commit together. Duplicate client contacts reject the entire transaction. The buyer never determines the delivery address automatically. After issuance, **Use buyer’s email** is an explicit optional action in the email form; there are no automatic CC/BCC recipients.
 
-Each voucher has a unique code and an immutable copy of its treatment or amount, price, recipient display name, gift sender, message, validity and design. Treatments are checked again by a database trigger during checkout, preventing issuance using a concurrently changed menu. Staff choose the validity for each voucher: 1, 2, 3 or 6 months, 1 year, **No expiry date** or another date. The length is counted from the issue date to the same day number, or to the last day of a shorter month, and the form shows the last valid day before saving.
+Leave **Voucher code** blank to issue a unique sequential code such as `R-00001` or `R-00002`. Staff can also enter a code during a new sale or correction. Custom codes use 3–24 letters A–Z, digits or hyphens and start and end with a letter or digit. The register stores them in uppercase and rejects duplicates, including codes from closed vouchers. Automatic numbering skips occupied codes. Previously issued codes keep their original terms.
+
+Each voucher has an immutable copy of its treatment or amount, price, recipient display name, gift sender, message, validity and design. Treatments are checked again by a database trigger during checkout, preventing issuance using a concurrently changed menu. Staff choose the validity for each voucher: 1, 2, 3 or 6 months, 1 year, **No expiry date** or another date. The length is counted from the issue date to the same day number, or to the last day of a shorter month, and the form shows the last valid day before saving.
 
 Design controls cover the ivory or forest brand palette, centred or personal-letter layout, title, terms, message and optional treatment price. The original logo is used. The owner can save defaults for future vouchers. A server-rendered preview is required by the cart interface before adding a voucher. The owner and reception can print or save an issued voucher as PDF through the browser's print dialog.
 
@@ -37,9 +39,15 @@ Open a package and use **Wrong entry or refund** when something has to be correc
 
 Both need a reason and a confirmation, stay in the package and the audit log with the staff name and time, and cannot be edited or deleted. A voided or refunded package is no longer offered when booking. Voiding and booking at the same moment never both succeed. `0034_massage_package_changes.sql` adds the change history and rebuilds the balance view; it does not rewrite packages or bookings.
 
+## Share an issued voucher
+
+Open an active voucher in **Sales → Gift vouchers** and choose **Copy gift link**. Paste the link in the message you send to the buyer or recipient. If clipboard access is unavailable, the link appears in a selectable field. Anyone with the link can open the envelope, see the gift details and download a PDF. The link only works while the voucher is available. A corrected voucher has its own link.
+
+The recipient can choose Serbian, English or Russian. The PDF uses the chosen language. The saved recipient name, sender, dedication, treatment name and custom terms keep their original wording. The link uses its own unpredictable identifier. Opening the envelope or downloading the PDF does not record a use. The link preview in messaging apps displays generic Rei gift information.
+
 ## Email delivery
 
-From is fixed to **Rei Thailand Massage <info@reithailandmassage.com>**. The owner enters the recipient and subject, opens **Review email**, then explicitly clicks **Send email**. Preparing or selling a voucher never sends it. The preview is the exact persisted HTML/text payload, with a unique delivery record. The voucher appears in the body of the email; no public voucher URL or attachment is generated. Printed vouchers are available independently of email setup. Used or closed vouchers cannot prepare or send a new original-entitlement email; historical accepted/delivered records remain available.
+From is fixed to **Rei Thailand Massage <info@reithailandmassage.com>**. The owner enters the recipient and subject, opens **Review email**, then explicitly clicks **Send email**. Preparing or selling a voucher never sends it. The preview is the exact persisted HTML/text payload, with a unique delivery record. The voucher appears in the body of the email. Copy the gift link separately for manual delivery. Printed vouchers are available independently of email setup. Used or closed vouchers cannot prepare or send a new original-entitlement email; historical accepted/delivered records remain available.
 
 Sending requires `EMAIL_ENABLED=true`, the server-only `RESEND_API_KEY` secret and `RESEND_WEBHOOK_SECRET`. See [email setup](email-setup.md). A successful provider API response is **Accepted by email service**, not **Delivered**. Signed Resend callbacks record delivery, delay, failure, bounce, complaint or suppression. Event IDs are deduplicated and late events cannot downgrade a terminal result. Callback-before-API-response races are reconciled after the provider ID is saved. Bounce/complaint/suppression blocks subsequent sends to that recipient.
 
