@@ -81,13 +81,17 @@ export function resolveHistoryNetSales(record, settings = {}) {
     issue: null,
   };
 }
-export async function readHistorySalonContext(db) {
+/**
+ * Settings and catalogue links. `more` adds the caller's own statements to the
+ * same read, so everything comes from one moment and in one trip.
+ */
+export async function readHistorySalonContext(db, more = () => []) {
   await ensureClientContacts(db);
   await ensureClientTransferSchema(db);
   await ensureHistoryPreviewSchema(db);
   await ensureHistoryArchiveSchema(db);
   await ensureHistorySalonSchema(db);
-  const [settings, links, clocks] = await db.batch([
+  const [settings, links, clocks, ...results] = await db.batch([
     stmt(
       db,
       "SELECT currency,minor_unit_digits,time_zone,version FROM history_salon_settings WHERE id=1",
@@ -100,6 +104,7 @@ export async function readHistorySalonContext(db) {
       db,
       `SELECT ${archiveClock} AS archiveRevision,${catalogueClock} AS catalogueRevision`,
     ),
+    ...(await more()),
   ]);
   if (links.results.length > 10000)
     fail(
@@ -109,6 +114,7 @@ export async function readHistorySalonContext(db) {
   const s = settings.results[0];
   return {
     ...clocks.results[0],
+    results,
     settings: {
       currency: s.currency,
       minorUnitDigits: s.minor_unit_digits,

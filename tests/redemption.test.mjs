@@ -42,6 +42,7 @@ test("Voucher Worker + D1: balances, linked treatments, concurrent use and corre
         "massage-package-schema.mjs",
         "account-access.mjs",
         "account-access-schema.mjs",
+        "database-setup.mjs",
         "report-access.mjs",
         "report-access-schema.mjs",
         "tags.mjs",

@@ -1,3 +1,4 @@
+import { applySchema } from "./database-setup.mjs";
 export const CLIENT_TRANSFER_SCHEMA = [
   `CREATE TABLE IF NOT EXISTS client_transfer_state (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL)`,
   `INSERT OR IGNORE INTO client_transfer_state VALUES(1,0)`,
@@ -26,12 +27,10 @@ const initialized = new WeakMap();
 export async function ensureClientTransferSchema(db) {
   let promise = initialized.get(db);
   if (!promise) {
-    promise = db
-      .batch(CLIENT_TRANSFER_SCHEMA.map((s) => db.prepare(s)))
-      .catch((e) => {
-        initialized.delete(db);
-        throw e;
-      });
+    promise = applySchema(db, CLIENT_TRANSFER_SCHEMA).catch((e) => {
+      initialized.delete(db);
+      throw e;
+    });
     initialized.set(db, promise);
   }
   await promise;

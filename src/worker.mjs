@@ -6,6 +6,7 @@ import {
   loginIdentifier,
   accountSession,
   resolveAccountPreview,
+  savedAccountPreview,
   previewRoute,
   logoutAccount,
   accountAccessRoutes,
@@ -37,6 +38,8 @@ import {
   photoInput,
   photoStatement,
   addPhotoMetadata,
+  readPhotoMetadata,
+  withPhotoMetadata,
   photoRoute,
 } from "./photos.mjs";
 import { randomUUID } from "node:crypto";
@@ -149,13 +152,16 @@ const SESSION_LIFETIME_MS = SESSION_COOKIE_SECONDS * 1000;
 const SESSION_RENEWAL_STEP_MS = 86400000;
 const ELIGIBLE_ACCOUNT = "u.active=1 AND (u.role!='therapist' OR t.active=1)";
 
-async function authenticate(request, db) {
+function sessionTokenHash(request) {
   const raw = readSessionToken(request);
   if (!/^[A-Za-z0-9_-]{43}$/.test(raw)) fail(401, "Please sign in.");
+  return digest(raw);
+}
+async function authenticate(db, tokenHash) {
   const found = await one(
     db,
     `SELECT u.*,s.token_hash,s.csrf_token,s.expires_at AS session_expires_at FROM sessions s JOIN users u ON u.id=s.user_id LEFT JOIN therapists t ON t.id=u.therapist_id WHERE s.token_hash=? AND s.expires_at>? AND ${ELIGIBLE_ACCOUNT}`,
-    digest(raw),
+    tokenHash,
     Date.now(),
   );
   if (!found) fail(401, "Please sign in.");
@@ -180,7 +186,8 @@ async function renewSessionCookie(request, db, principal) {
   );
   // Check the current expiry when another heartbeat or a revocation won.
   const expiresAt =
-    updated?.expires_at ?? (await authenticate(request, db)).session_expires_at;
+    updated?.expires_at ??
+    (await authenticate(db, principal.token_hash)).session_expires_at;
   const maxAge = Math.min(
     SESSION_COOKIE_SECONDS,
     Math.floor((expiresAt - Date.now()) / 1000),
@@ -675,9 +682,13 @@ async function routes(request, env) {
   if (path === "/api/health" && method === "GET")
     return json({ ok: true, version: "0.21.0", environment: env.APP_ENV });
   if (path === "/api/login" && method === "POST") return login(request, env);
-  const principal = await authenticate(request, db);
+  const tokenHash = sessionTokenHash(request);
+  const [principal, savedPreview] = await Promise.all([
+    authenticate(db, tokenHash),
+    savedAccountPreview(db, tokenHash),
+  ]);
   await ensureAccountAccessSchema(db);
-  const effective = await resolveAccountPreview(db, principal);
+  const effective = await resolveAccountPreview(db, principal, savedPreview);
   const user = effective.user;
   if (
     !["GET", "HEAD"].includes(method) &&
@@ -783,23 +794,27 @@ async function routes(request, env) {
   )
     return voucherSalesReport(request, db, user);
   if (path === "/api/catalogue" && method === "GET") {
-    if (user.role === "owner")
-      await ensureImportedTreatmentColours(db, user.id);
-    const [therapists, rooms, services, bonuses] = await Promise.all([
-      all(db, "SELECT * FROM therapists ORDER BY name"),
-      all(db, "SELECT * FROM rooms ORDER BY id"),
-      all(db, "SELECT * FROM services ORDER BY name,duration"),
-      user.role === "owner" ? therapistBonuses(db) : null,
-    ]);
+    const owner = user.role === "owner";
+    const readServices = () =>
+      all(db, "SELECT * FROM services ORDER BY name,duration");
+    const [recoloured, therapists, photos, rooms, saved, bonuses] =
+      await Promise.all([
+        owner && ensureImportedTreatmentColours(db, user.id),
+        all(db, "SELECT * FROM therapists ORDER BY name"),
+        readPhotoMetadata(db, "therapists"),
+        all(db, "SELECT * FROM rooms ORDER BY id"),
+        readServices(),
+        owner && therapistBonuses(db),
+      ]);
+    const services = recoloured ? await readServices() : saved;
     return json({
       treatmentColours: TREATMENT_COLOURS,
-      therapists: await addPhotoMetadata(
-        db,
-        "therapists",
+      therapists: withPhotoMetadata(
         therapists.map((t) => ({
           ...projectTherapist(t, user.role),
-          ...bonuses?.(t.id),
+          ...(bonuses && bonuses(t.id)),
         })),
+        photos,
       ),
       rooms,
       services: services.map((s) => ({
@@ -956,17 +971,21 @@ async function routes(request, env) {
       await ensureTagSchema(db);
       await ensureMassagePackageSchema(db);
     }
-    const rows = await all(
-      db,
-      (operator ? APP_SELECT_FOR_BOOKING : APP_SELECT) +
-        " WHERE a.date BETWEEN ? AND ? ORDER BY a.date,a.start_minute",
-      from,
-      to,
-    );
+    const [rows, blocks, history] = await Promise.all([
+      all(
+        db,
+        (operator ? APP_SELECT_FOR_BOOKING : APP_SELECT) +
+          " WHERE a.date BETWEEN ? AND ? ORDER BY a.date,a.start_minute",
+        from,
+        to,
+      ),
+      listCalendarBlocks(db, user.role, from, to),
+      loadCalendarHistory(db, { from, to }, user.role),
+    ]);
     return json({
       appointments: rows.map((a) => projectAppointment(a, user.role, true)),
-      blocks: await listCalendarBlocks(db, user.role, from, to),
-      history: await loadCalendarHistory(db, { from, to }, user.role),
+      blocks,
+      history,
     });
   }
   if (path === "/api/appointments" && method === "POST")

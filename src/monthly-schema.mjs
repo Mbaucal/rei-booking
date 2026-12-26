@@ -1,3 +1,4 @@
+import { applySchema } from "./database-setup.mjs";
 export const MONTHLY_SCHEMA = [
   `CREATE TABLE IF NOT EXISTS report_schedules (
  id TEXT PRIMARY KEY, owner_id TEXT NOT NULL REFERENCES users(id), revision INTEGER NOT NULL DEFAULT 1,
@@ -57,12 +58,10 @@ const initialized = new WeakMap();
 export async function ensureMonthlySchema(db) {
   let promise = initialized.get(db);
   if (!promise) {
-    promise = db
-      .batch(MONTHLY_SCHEMA.map((sql) => db.prepare(sql)))
-      .catch((error) => {
-        initialized.delete(db);
-        throw error;
-      });
+    promise = applySchema(db, MONTHLY_SCHEMA).catch((error) => {
+      initialized.delete(db);
+      throw error;
+    });
     initialized.set(db, promise);
   }
   await promise;

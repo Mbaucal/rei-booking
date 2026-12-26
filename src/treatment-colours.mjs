@@ -1,3 +1,4 @@
+import { databaseObjects } from "./database-setup.mjs";
 // The catalogue stores the chosen colour. Rendering never guesses or overrides
 // a manually saved colour, even when it matches the former import default.
 export const TREATMENT_COLOURS = Object.freeze(
@@ -52,16 +53,17 @@ export async function ensureImportedTreatmentColours(db, actorId) {
     });
     initialized.set(db, pending);
   }
-  await pending;
+  return pending;
 }
 
+// Tells whether a colour changed after the caller may have read the catalogue.
 async function applyImportedTreatmentColours(db, actorId) {
-  const schema = await db
-    .prepare(
-      "SELECT count(*) AS n FROM sqlite_master WHERE type='table' AND name IN ('history_catalogue_links','history_salon_receipts')",
-    )
-    .first();
-  if (schema.n !== 2) return;
+  const objects = await databaseObjects(db);
+  if (
+    !objects.has("history_catalogue_links") ||
+    !objects.has("history_salon_receipts")
+  )
+    return false;
   const untouched = `version=1 AND lower(color)='#2e87a0' AND created_at=updated_at
     AND EXISTS(SELECT 1 FROM history_catalogue_links l WHERE l.kind='service' AND l.entity_id=services.id AND l.created_at=services.created_at)
     AND EXISTS(SELECT 1 FROM history_salon_receipts r WHERE r.created_at=services.created_at AND json_extract(r.result_json,'$.createdServices')>0)`;
@@ -94,4 +96,5 @@ async function applyImportedTreatmentColours(db, actorId) {
     }
     await db.batch(statements);
   }
+  return results.length > 0;
 }

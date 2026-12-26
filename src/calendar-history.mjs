@@ -5,7 +5,10 @@ import {
   readHistorySalonContext,
 } from "./history-salon.mjs";
 import { historicalReportStatus } from "./history-reports.mjs";
-import { ensureHistoryAppointmentCorrectionSchema } from "./history-appointment-correction-schema.mjs";
+import {
+  ensureHistoryAppointmentCorrectionSchema,
+  historyPeriodCandidates,
+} from "./history-appointment-correction-schema.mjs";
 import { suggestedTreatmentColour } from "./treatment-colours.mjs";
 
 export const CALENDAR_HISTORY_LIMIT = 5000;
@@ -27,15 +30,15 @@ export async function loadCalendarHistory(db, { from, to = from }, role) {
   if (from > to || (Date.parse(to) - Date.parse(from)) / 86400000 > 30)
     fail(400, "Choose a range of up to 31 days.");
   const operator = role === "owner" || role === "reception";
-  const context = await readHistorySalonContext(db);
-  await ensureHistoryAppointmentCorrectionSchema(db);
   // Even the SQL projection omits client identity for therapist requests. Raw
   // source rows, contact details, private notes and financial fields stay out of
   // every calendar-history response.
-  const [selected, therapists, services, revisionRows] = await db.batch([
-    stmt(
-      db,
-      `SELECT h.id,h.source,h.date,h.start_minute,h.duration,h.source_duration,h.source_status,h.completion_state,
+  const read = async () => {
+    await ensureHistoryAppointmentCorrectionSchema(db);
+    return [
+      stmt(
+        db,
+        `${historyPeriodCandidates} SELECT h.id,h.source,h.date,h.start_minute,h.duration,h.source_duration,h.source_status,h.completion_state,
         h.correction_status,h.status_label,h.correction_therapist_id,h.correction_service_id,
         h.correction_room_id,h.correction_bed,h.correction_room_overridden,
         t.name AS corrected_therapist_name,s.name AS corrected_service_name,
@@ -45,35 +48,28 @@ export async function loadCalendarHistory(db, { from, to = from }, role) {
         json_extract(h.record_json,'$.sourceRoomLabel') AS room_label,
         COALESCE(h.correction_request_state,json_extract(h.record_json,'$.requestState')) AS request_state
         ${operator ? ",h.client_id,h.correction_client_overridden,c.name AS client_name,json_extract(h.record_json,'$.sourceClientLabel') AS client_label" : ""}
-       FROM history_appointments_effective h
+       FROM candidates CROSS JOIN history_appointments_effective h ON h.id=candidates.id
        LEFT JOIN therapists t ON t.id=h.correction_therapist_id
        LEFT JOIN services s ON s.id=h.correction_service_id
        LEFT JOIN rooms r ON r.id=h.correction_room_id
        ${operator ? "LEFT JOIN clients c ON c.id=h.client_id" : ""}
-       WHERE h.date BETWEEN ? AND ?
+       WHERE h.date BETWEEN ?1 AND ?2
        ORDER BY h.date,h.start_minute,h.id LIMIT ${CALENDAR_HISTORY_LIMIT + 1}`,
-      from,
-      to,
-    ),
-    stmt(
-      db,
-      "SELECT id,name FROM therapists WHERE id IN(SELECT entity_id FROM history_catalogue_links WHERE kind='therapist')",
-    ),
-    stmt(
-      db,
-      "SELECT id,color FROM services WHERE id IN(SELECT entity_id FROM history_catalogue_links WHERE kind='service')",
-    ),
-    stmt(
-      db,
-      "SELECT (SELECT revision FROM history_archive_state WHERE id=1) AS archiveRevision,(SELECT revision FROM history_salon_state WHERE id=1) AS catalogueRevision",
-    ),
-  ]);
-  const revision = revisionRows.results[0];
-  if (
-    revision.archiveRevision !== context.archiveRevision ||
-    revision.catalogueRevision !== context.catalogueRevision
-  )
-    fail(409, "Imported history changed. Refresh the calendar.");
+        from,
+        to,
+      ),
+      stmt(
+        db,
+        "SELECT id,name FROM therapists WHERE id IN(SELECT entity_id FROM history_catalogue_links WHERE kind='therapist')",
+      ),
+      stmt(
+        db,
+        "SELECT id,color FROM services WHERE id IN(SELECT entity_id FROM history_catalogue_links WHERE kind='service')",
+      ),
+    ];
+  };
+  const context = await readHistorySalonContext(db, read);
+  const [selected, therapists, services] = context.results;
   if (selected.results.length > CALENDAR_HISTORY_LIMIT)
     fail(
       422,
@@ -175,7 +171,8 @@ export async function loadCalendarHistory(db, { from, to = from }, role) {
       loadedRows: appointments.length,
       roomlessRows: appointments.filter((appointment) => !appointment.roomId)
         .length,
-      ...revision,
+      archiveRevision: context.archiveRevision,
+      catalogueRevision: context.catalogueRevision,
     },
   };
 }

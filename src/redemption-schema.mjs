@@ -1,3 +1,4 @@
+import { applySchema } from "./database-setup.mjs";
 // Additive only. Keep synchronized with migrations/0004_voucher_redemptions.sql.
 export const REDEMPTION_SCHEMA = [
   `CREATE TABLE IF NOT EXISTS voucher_redemptions (
@@ -106,16 +107,13 @@ const initialized = new WeakMap();
 export async function ensureRedemptionSchema(db) {
   let pending = initialized.get(db);
   if (!pending) {
-    pending = db
-      .batch(
-        [...REDEMPTION_SCHEMA, ...VOUCHER_VALIDITY_SCHEMA].map((sql) =>
-          db.prepare(sql),
-        ),
-      )
-      .catch((error) => {
-        initialized.delete(db);
-        throw error;
-      });
+    pending = applySchema(db, [
+      ...REDEMPTION_SCHEMA,
+      ...VOUCHER_VALIDITY_SCHEMA,
+    ]).catch((error) => {
+      initialized.delete(db);
+      throw error;
+    });
     initialized.set(db, pending);
   }
   await pending;

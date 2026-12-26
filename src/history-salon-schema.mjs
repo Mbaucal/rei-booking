@@ -1,3 +1,4 @@
+import { applySchema } from "./database-setup.mjs";
 // Catalogue setup reads immutable historical evidence without rewriting it.
 export const HISTORY_SALON_SCHEMA = [
   `CREATE TABLE IF NOT EXISTS history_salon_state(id INTEGER PRIMARY KEY CHECK(id=1),revision INTEGER NOT NULL)`,
@@ -29,12 +30,10 @@ const initialized = new WeakMap();
 export async function ensureHistorySalonSchema(db) {
   let promise = initialized.get(db);
   if (!promise) {
-    promise = db
-      .batch(HISTORY_SALON_SCHEMA.map((q) => db.prepare(q)))
-      .catch((e) => {
-        initialized.delete(db);
-        throw e;
-      });
+    promise = applySchema(db, HISTORY_SALON_SCHEMA).catch((e) => {
+      initialized.delete(db);
+      throw e;
+    });
     initialized.set(db, promise);
   }
   await promise;

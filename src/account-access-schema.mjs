@@ -1,3 +1,4 @@
+import { applySchema } from "./database-setup.mjs";
 // Account metadata is additive: existing logins, passwords and sessions stay intact.
 export const ACCOUNT_ACCESS_SCHEMA = [
   `CREATE TABLE IF NOT EXISTS account_access_versions (
@@ -23,12 +24,10 @@ const initialized = new WeakMap();
 export async function ensureAccountAccessSchema(db) {
   let pending = initialized.get(db);
   if (!pending) {
-    pending = db
-      .batch(ACCOUNT_ACCESS_SCHEMA.map((sql) => db.prepare(sql)))
-      .catch((error) => {
-        initialized.delete(db);
-        throw error;
-      });
+    pending = applySchema(db, ACCOUNT_ACCESS_SCHEMA).catch((error) => {
+      initialized.delete(db);
+      throw error;
+    });
     initialized.set(db, pending);
   }
   await pending;

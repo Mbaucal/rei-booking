@@ -9,6 +9,7 @@ import {
   token,
 } from "./security.mjs";
 import { ensureAccountAccessSchema } from "./account-access-schema.mjs";
+import { databaseObjects } from "./database-setup.mjs";
 
 const stmt = (db, sql, ...args) => db.prepare(sql).bind(...args);
 const one = (db, sql, ...args) => stmt(db, sql, ...args).first();
@@ -68,12 +69,16 @@ export const accountSession = (
   mustChangePassword: preview ? false : !!principal.must_change_password,
   preview,
 });
-export async function resolveAccountPreview(db, principal) {
-  const saved = await one(
+// Needs only the sign-in token, so it can be read together with the account.
+export async function savedAccountPreview(db, tokenHash) {
+  if (!(await databaseObjects(db)).has("account_previews")) return null;
+  return one(
     db,
     "SELECT * FROM account_previews WHERE session_token_hash=?",
-    principal.token_hash,
+    tokenHash,
   );
+}
+export async function resolveAccountPreview(db, principal, saved) {
   if (!saved) return { user: principal, preview: null };
   const target = await one(
     db,
@@ -190,7 +195,11 @@ export async function previewRoute(request, db, principal, currentPreview) {
     ),
   ]);
   if (!results[0].meta.changes) fail(409, STALE);
-  const effective = await resolveAccountPreview(db, principal);
+  const effective = await resolveAccountPreview(
+    db,
+    principal,
+    await savedAccountPreview(db, principal.token_hash),
+  );
   return Response.json(
     accountSession(principal, effective.user, effective.preview),
   );

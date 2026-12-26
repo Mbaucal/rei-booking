@@ -1,6 +1,7 @@
 import { text } from "./domain.mjs";
 import { belgradeToday } from "./reports.mjs";
 import { fail, requireRole } from "./security.mjs";
+import { applySchema } from "./database-setup.mjs";
 
 const entities = {
   appointment: { table: "appointments", auditName: "appointment" },
@@ -61,12 +62,10 @@ const priceHistoryReady = new WeakMap();
 async function ensurePriceHistorySchema(db) {
   let pending = priceHistoryReady.get(db);
   if (!pending) {
-    pending = db
-      .batch(PRICE_HISTORY_SCHEMA.map((sql) => db.prepare(sql)))
-      .catch((error) => {
-        priceHistoryReady.delete(db);
-        throw error;
-      });
+    pending = applySchema(db, PRICE_HISTORY_SCHEMA).catch((error) => {
+      priceHistoryReady.delete(db);
+      throw error;
+    });
     priceHistoryReady.set(db, pending);
   }
   await pending;

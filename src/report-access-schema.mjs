@@ -1,4 +1,5 @@
 import { ensureAccountAccessSchema } from "./account-access-schema.mjs";
+import { applySchema } from "./database-setup.mjs";
 
 export const REPORT_ACCESS_SCHEMA = [
   `CREATE TABLE IF NOT EXISTS report_api_tokens (
@@ -19,12 +20,10 @@ export async function ensureReportAccessSchema(db) {
   await ensureAccountAccessSchema(db);
   let pending = initialized.get(db);
   if (!pending) {
-    pending = db
-      .batch(REPORT_ACCESS_SCHEMA.map((sql) => db.prepare(sql)))
-      .catch((error) => {
-        initialized.delete(db);
-        throw error;
-      });
+    pending = applySchema(db, REPORT_ACCESS_SCHEMA).catch((error) => {
+      initialized.delete(db);
+      throw error;
+    });
     initialized.set(db, pending);
   }
   await pending;

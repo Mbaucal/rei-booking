@@ -1,4 +1,5 @@
 import { ensureCalendarBlockSchema } from "./calendar-block-schema.mjs";
+import { changeSchema, databaseObjects } from "./database-setup.mjs";
 
 // Keep the runtime upgrade synchronized with 0020_calendar_corrections.sql.
 // The context exists only inside the successful correction transaction. It
@@ -133,17 +134,9 @@ export async function ensureCalendarCorrectionSchema(db) {
   if (!pending) {
     pending = (async () => {
       await ensureCalendarBlockSchema(db);
-      if (
-        !(await db
-          .prepare(
-            "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='calendar_correction_context'",
-          )
-          .first())
-      ) {
-        await db.batch(
-          CALENDAR_CORRECTION_SCHEMA.map((sql) => db.prepare(sql)),
-        );
-      }
+      const objects = await databaseObjects(db);
+      if (!objects.has("calendar_correction_context"))
+        await changeSchema(db, CALENDAR_CORRECTION_SCHEMA);
     })().catch((error) => {
       initialized.delete(db);
       throw error;

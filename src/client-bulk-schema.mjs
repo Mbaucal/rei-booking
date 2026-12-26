@@ -1,3 +1,4 @@
+import { applySchema } from "./database-setup.mjs";
 export const CLIENT_BULK_SCHEMA = [
   `CREATE TABLE IF NOT EXISTS client_bulk_uploads (import_id TEXT PRIMARY KEY REFERENCES client_imports(id) ON DELETE CASCADE, total INTEGER NOT NULL, uploaded INTEGER NOT NULL DEFAULT 0, phase TEXT NOT NULL DEFAULT 'upload', file_hash TEXT NOT NULL, config_json TEXT NOT NULL CHECK(json_valid(config_json)))`,
   `CREATE TABLE IF NOT EXISTS client_bulk_chunks (import_id TEXT NOT NULL REFERENCES client_imports(id) ON DELETE CASCADE, offset INTEGER NOT NULL, hash TEXT NOT NULL, token TEXT NOT NULL, PRIMARY KEY(import_id,offset))`,
@@ -9,7 +10,7 @@ const initialized = new WeakMap();
 export async function ensureClientBulk(db) {
   let p = initialized.get(db);
   if (!p) {
-    p = db.batch(CLIENT_BULK_SCHEMA.map((q) => db.prepare(q))).catch((e) => {
+    p = applySchema(db, CLIENT_BULK_SCHEMA).catch((e) => {
       initialized.delete(db);
       throw e;
     });
