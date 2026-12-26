@@ -5003,6 +5003,12 @@ body:has(.is-rescheduling) .calendar-today-floating {
     display: none;
   }
 }
+/* Beside the time there is place for a letter or two, not for a name. */
+@container calendar-event (max-height: 37px) and (max-width: 75px) {
+  .event-client {
+    display: none;
+  }
+}
 @container calendar-event (max-height: 37px) and (min-width: 170px) {
   .calendar-event .event-content {
     grid-template-columns: auto auto minmax(44px, 1fr) auto;
