@@ -77,9 +77,9 @@ export function readSessionToken(request) {
       ?.slice(name.length + 1) || ""
   );
 }
-export function secureHeaders(response) {
+export function secureHeaders(response, cache = "no-store") {
   const out = new Response(response.body, response);
-  out.headers.set("Cache-Control", "no-store");
+  out.headers.set("Cache-Control", cache);
   out.headers.set("X-Content-Type-Options", "nosniff");
   out.headers.set("Referrer-Policy", "no-referrer");
   out.headers.set("X-Frame-Options", "DENY");

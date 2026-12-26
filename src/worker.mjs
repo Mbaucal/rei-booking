@@ -655,19 +655,20 @@ ON CONFLICT(appointment_id) DO UPDATE SET mode=excluded.mode,regular_rate=exclud
   if (!saved) fail(409, CONFLICT_MESSAGE);
   return appointmentResponse(db, user.role, recordId, id ? 200 : 201);
 }
+const isGiftPage = (path) =>
+  path === "/gift" || path === "/gift.html" || path.startsWith("/gift/");
 async function routes(request, env) {
   const url = new URL(request.url),
     path = url.pathname,
     method = request.method,
     db = env.DB;
-  if (path === "/gift" || path === "/gift.html" || path.startsWith("/gift/")) {
+  if (isGiftPage(path)) {
     if (method !== "GET" || !giftLinkToken(path))
       return giftHeaders(
         new Response("Gift voucher not found.", { status: 404 }),
       );
     return giftHeaders(await env.ASSETS.fetch(new URL("/gift", url)));
   }
-  if (!path.startsWith("/api/")) return env.ASSETS.fetch(request);
   if (path === "/api/email/webhook") return emailWebhook(request, env);
   checkOrigin(request, env);
   if (path === "/api/gift" || path.startsWith("/api/gift/")) {
@@ -1034,6 +1035,11 @@ export default {
   },
   async fetch(request, env) {
     try {
+      const path = new URL(request.url).pathname;
+      // The files of the page hold no salon data. The browser may keep them, but
+      // asks each time whether they changed, so a release is seen at once.
+      if (!path.startsWith("/api/") && !isGiftPage(path))
+        return secureHeaders(await env.ASSETS.fetch(request), "no-cache");
       return secureHeaders(await routes(request, env));
     } catch (caught) {
       const error = massagePackageWriteError(caught);

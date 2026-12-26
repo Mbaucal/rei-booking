@@ -90,6 +90,14 @@ import {
   readPageLocation,
   writePageLocation,
 } from "./navigation.js";
+import {
+  calendarDayPath,
+  dropFirstAnswers,
+  mobileCalendarMedia,
+  rememberRole,
+  takeFirstAnswer,
+} from "./first-answers.js";
+import { dateParts, nowMinute, today } from "./salon-clock.js";
 document.addEventListener(
   "error",
   (event) => {
@@ -122,24 +130,6 @@ const money = (cents) =>
   new Intl.NumberFormat("en-GB", { style: "currency", currency: "RSD" }).format(
     cents / 100,
   );
-const dateParts = () =>
-  Object.fromEntries(
-    new Intl.DateTimeFormat("en-GB", {
-      timeZone: "Europe/Belgrade",
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-      hourCycle: "h23",
-    })
-      .formatToParts(new Date())
-      .map((p) => [p.type, p.value]),
-  );
-const today = () => {
-  const p = dateParts();
-  return `${p.year}-${p.month}-${p.day}`;
-};
 const prettyDate = (value) =>
   new Intl.DateTimeFormat("en-GB", {
     weekday: "short",
@@ -148,10 +138,6 @@ const prettyDate = (value) =>
     year: "numeric",
     timeZone: "UTC",
   }).format(new Date(value + "T12:00:00Z"));
-const nowMinute = () => {
-  const { hour, minute } = dateParts();
-  return Number(hour) * 60 + Number(minute);
-};
 const stamp = (value) =>
   new Intl.DateTimeFormat("en-GB", {
     dateStyle: "medium",
@@ -166,9 +152,6 @@ const statusName = (value) =>
     cancelled: "Cancelled",
     no_show: "No-show",
   })[value] || value;
-const mobileCalendarMedia = window.matchMedia(
-  "(max-width:700px), (max-height:560px) and (pointer:coarse)",
-);
 const calendarLayout = () =>
   mobileCalendarMedia.matches ? "mobile" : "desktop";
 const calendarModes = { mobile: "therapists", desktop: "all" };
@@ -286,16 +269,17 @@ async function api(path, { method = "GET", body, signal } = {}) {
   }
   const epoch = sessionEpoch,
     requestVersion = authRequestEpoch;
-  const response = await fetch("/api" + path, {
-    method,
-    credentials: "same-origin",
-    signal,
-    headers: {
-      ...(body ? { "Content-Type": "application/json" } : {}),
-      ...(method === "GET" ? {} : { "X-CSRF-Token": state.csrf }),
-    },
-    body: body ? JSON.stringify(body) : undefined,
-  });
+  const response = await ((method === "GET" && takeFirstAnswer(path)) ||
+    fetch("/api" + path, {
+      method,
+      credentials: "same-origin",
+      signal,
+      headers: {
+        ...(body ? { "Content-Type": "application/json" } : {}),
+        ...(method === "GET" ? {} : { "X-CSRF-Token": state.csrf }),
+      },
+      body: body ? JSON.stringify(body) : undefined,
+    }));
   const data = await response.json();
   if (epoch !== sessionEpoch || requestVersion !== authRequestEpoch)
     throw new Error("The session changed.");
@@ -355,6 +339,7 @@ function signOutView() {
   $("page-content").textContent = "";
   $("drawer-title").textContent = "";
   $("drawer-kicker").textContent = "";
+  rememberRole(null);
   showSignIn();
 }
 function showSignIn() {
@@ -723,6 +708,7 @@ async function enterApp(session, { page = null } = {}) {
     passwordDialog(true);
     return;
   }
+  rememberRole(state.user.role);
   firstPage = openFirstPage(epoch, page);
   await firstPage;
   if (epoch !== sessionEpoch) return;
@@ -1490,7 +1476,7 @@ async function loadCalendar({
   if (state.calendarDataDate !== date) renderCalendar();
   let data;
   try {
-    data = await api(`/appointments?from=${date}&to=${date}`);
+    data = await api(calendarDayPath(date));
   } catch (error) {
     if (!current()) return;
     if (state.calendarDataDate === date) throw error;
@@ -3939,6 +3925,8 @@ try {
 } catch (error) {
   signOutView();
   if (error.status !== 401) signInNotice(error.message);
+} finally {
+  dropFirstAnswers();
 }
 
 window.addEventListener("hashchange", () => {
