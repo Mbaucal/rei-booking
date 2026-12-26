@@ -27,7 +27,15 @@ import {
   BAND,
   calendarTop,
   calendarHeight,
+  calendarScaleFor,
 } from "./calendar-geometry.js";
+import {
+  calendarModeIcons,
+  calendarResourceColours,
+  calendarResourceDot,
+  drawCalendarHeaders,
+  forgetCalendarHeaders,
+} from "./calendar-resources.js";
 import { mountCalendarReschedule } from "./calendar-reschedule.js";
 import {
   appointmentPriceChangeText,
@@ -36,10 +44,13 @@ import {
   requiresCalendarCorrection,
 } from "./calendar-corrections.js";
 import {
+  bookingStatusMark,
+  bookingStatusMarkName,
   calendarEventContent,
   calendarEventLabelAttributes,
   calendarTreatmentColour,
-  fitCalendarClientNames,
+  calendarTreatmentKey,
+  fitCalendarCards,
   requestedTherapistHeart,
 } from "./calendar-event.js";
 import {
@@ -169,6 +180,16 @@ function readCalendarPreference(key, defaultValue) {
 let calendarClientNames = readCalendarPreference(calendarClientNamesKey, true),
   calendarDark = readCalendarPreference(calendarDarkKey, false);
 const showCalendarClientNames = () => calendarClientNames;
+// A phone keeps 60 pixels to the hour. A larger screen shows the working day at
+// once, with room left for the controls, column headers and key around it.
+const coarsePointer = matchMedia("(pointer: coarse)");
+const calendarDensity = () =>
+  mobileCalendarMedia.matches
+    ? 1
+    : calendarScaleFor(
+        innerHeight - 200,
+        coarsePointer.matches ? 1 : undefined,
+      );
 let calendarLayoutKey = calendarLayout(),
   calendarRenderedWidth = 0,
   calendarOpening = null,
@@ -339,6 +360,7 @@ function signOutView() {
   $("page-content").textContent = "";
   $("drawer-title").textContent = "";
   $("drawer-kicker").textContent = "";
+  forgetCalendarHeaders();
   rememberRole(null);
   showSignIn();
 }
@@ -1194,15 +1216,16 @@ function mobileAddMenu() {
   }
 }
 function calendarLegendHTML() {
+  // The marks come first: a card names its treatment, but not its marks.
   return (
-    state.catalogue.services
-      .filter((s) => s.active)
+    `<span>${requestedTherapistHeart()}Requested therapist</span><span>${bookingStatusMark("confirmed")}Confirmed</span><span>${bookingStatusMark("done")}Completed</span>` +
+    '<span><i class="calendar-block-swatch" aria-hidden="true"></i>Blocked time</span><span><i class="calendar-note-swatch" aria-hidden="true"></i>Note only</span><span><i class="calendar-no-show-swatch" aria-hidden="true"></i>No show</span>' +
+    calendarTreatmentKey(state.catalogue.services.filter((s) => s.active))
       .map(
-        (s) =>
-          `<span><i class="calendar-treatment-swatch" aria-hidden="true" style="--service:${esc(calendarTreatmentColour(s.color))}"></i>${esc(s.name)} · ${s.duration} min</span>`,
+        ({ name, colour }) =>
+          `<span><i class="calendar-treatment-swatch" aria-hidden="true" style="--service:${esc(colour)}"></i>${esc(name)}</span>`,
       )
-      .join("") +
-    '<span>♥ Requested therapist</span><span><i class="calendar-block-swatch" aria-hidden="true"></i>Blocked time</span><span><i class="calendar-note-swatch" aria-hidden="true"></i>Note only</span><span><i class="calendar-no-show-swatch" aria-hidden="true"></i>No show</span>'
+      .join("")
   );
 }
 function selectCalendarMode(mode) {
@@ -1293,7 +1316,7 @@ function calendarOptions() {
     ]
       .map(
         ([mode, label]) =>
-          `<button type="button" class="btn ${state.mode === mode ? "primary" : ""}" data-mobile-mode="${mode}" aria-pressed="${state.mode === mode}">${label}</button>`,
+          `<button type="button" class="btn ${state.mode === mode ? "primary" : ""}" data-mobile-mode="${mode}" aria-pressed="${state.mode === mode}">${calendarModeIcons[mode]}${label}</button>`,
       )
       .join(
         "",
@@ -1314,7 +1337,7 @@ function calendarOptions() {
   $("mobile-calendar-refresh").onclick = () => {
     closeDrawer();
     $("calendar-view-options")?.focus({ preventScroll: true });
-    loadCalendar().catch(showAppError);
+    refreshCalendar($("calendar-view-options"));
   };
 }
 function scheduleCalendarLayoutSync() {
@@ -1332,7 +1355,7 @@ function scheduleCalendarLayoutSync() {
         calendarLayoutKey !== calendarLayout() ||
         (scroll.hidden && state.calendarDataDate === state.date) ||
         (!scroll.hidden &&
-          (SCALE !== (mobileCalendarMedia.matches ? 1 : 2) ||
+          (SCALE !== calendarDensity() ||
             Math.abs(scroll.clientWidth - calendarRenderedWidth) >= 1));
     calendarLayoutPending = false;
     if (changed) renderCalendar();
@@ -1396,11 +1419,11 @@ function renderCalendarShell() {
     ]
       .map(
         ([value, label]) =>
-          `<button data-mode="${value}" class="${state.mode === value ? "active" : ""}" aria-pressed="${state.mode === value}">${label}</button>`,
+          `<button data-mode="${value}" class="${state.mode === value ? "active" : ""}" aria-pressed="${state.mode === value}">${calendarModeIcons[value]}${label}</button>`,
       )
       .join(
         "",
-      )}</div><button class="btn" id="calendar-refresh" aria-label="Refresh" title="Refresh"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 6.6M20 5v6h-6"/></svg></button><div class="calendar-display-options">${calendarDisplayControls("calendar")}</div></div></div>${operator() ? '<div class="calendar-add-actions"><button class="btn" id="calendar-block-add">Block time</button><button class="btn primary" id="appointment-add">+ Add appointment</button></div>' : ""}</div><div class="calendar-card${operator() && !showCalendarClientNames() ? " hide-client-names" : ""}"><div class="calendar-meta"><span id="calendar-summary"></span>${operator() ? '<button type="button" class="btn link" id="calendar-released" aria-haspopup="dialog" hidden></button>' : ""}<span>${operator() ? "Book in 15-minute steps · move in 5-minute steps · hold on touch" : "Full salon schedule · requested · read-only"}</span></div><div class="empty" id="calendar-load-state" hidden><p id="calendar-load-message" role="status"></p><button type="button" class="btn" id="calendar-load-retry" hidden>Try again</button></div><div class="calendar-scroll" id="calendar-scroll"><div class="calendar-grid" id="calendar-grid"><div class="calendar-headers" id="calendar-headers"></div><div class="calendar-body" id="calendar-body"></div></div></div></div><button class="btn calendar-today-floating" id="calendar-today-floating" aria-label="Return to today" ${state.date === today() ? "hidden" : ""}><svg width="21" height="21" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 2v4m8-4v4M3 9h18M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M9 15h6m-3-3v6" fill="none" stroke="currentColor" stroke-width="1.7"/></svg><span>Today</span></button><div class="legend">${calendarLegendHTML()}</div>`;
+      )}</div><button class="btn" id="calendar-refresh" aria-label="Refresh" title="Refresh"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 6.6M20 5v6h-6"/></svg></button><div class="calendar-display-options">${calendarDisplayControls("calendar")}</div></div></div>${operator() ? '<div class="calendar-add-actions"><button class="btn" id="calendar-block-add">Block time</button><button class="btn primary" id="appointment-add">+ Add<span class="calendar-add-long">appointment</span></button></div>' : ""}</div><div class="calendar-card${operator() && !showCalendarClientNames() ? " hide-client-names" : ""}"><div class="calendar-meta"><span id="calendar-summary"></span>${operator() ? '<button type="button" class="btn link" id="calendar-released" aria-haspopup="dialog" hidden></button>' : ""}${operator() ? '<span class="calendar-touch-hint">Hold a booking to move it</span>' : "<span>Full salon schedule · read-only</span>"}</div><div class="empty" id="calendar-load-state" hidden><p id="calendar-load-message" role="status"></p><button type="button" class="btn" id="calendar-load-retry" hidden>Try again</button></div><div class="calendar-scroll" id="calendar-scroll"><div class="calendar-grid" id="calendar-grid"><div class="calendar-headers" id="calendar-headers"></div><div class="calendar-body" id="calendar-body"></div></div></div></div><button class="btn calendar-today-floating" id="calendar-today-floating" aria-label="Return to today" ${state.date === today() ? "hidden" : ""}><svg width="21" height="21" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 2v4m8-4v4M3 9h18M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M9 15h6m-3-3v6" fill="none" stroke="currentColor" stroke-width="1.7"/></svg><span>Today</span></button><div class="legend">${calendarLegendHTML()}</div>`;
   if (previousScroll) {
     $("calendar-scroll").dataset.initialized = "true";
     // The full grid has not been rendered yet; restore once its height exists.
@@ -1422,7 +1445,8 @@ function renderCalendarShell() {
       d.setUTCDate(d.getUTCDate() + delta);
       change(d.toISOString().slice(0, 10));
     };
-  $("calendar-refresh").onclick = () => loadCalendar().catch(showAppError);
+  $("calendar-refresh").onclick = (event) =>
+    refreshCalendar(event.currentTarget);
   bindCalendarDisplayControls("calendar");
   $("calendar-load-retry").onclick = (event) => {
     if (document.activeElement === event.currentTarget)
@@ -1438,6 +1462,14 @@ function renderCalendarShell() {
   document
     .querySelectorAll("[data-mode]")
     .forEach((b) => (b.onclick = () => selectCalendarMode(b.dataset.mode)));
+  $("calendar-headers").onclick = (event) => {
+    const button = event.target.closest("[data-calendar-switch]");
+    if (!button) return;
+    selectCalendarMode(button.dataset.calendarSwitch);
+    $("calendar-headers")
+      .querySelector("[data-calendar-switch]")
+      ?.focus({ preventScroll: true });
+  };
   const setup = calendarTreatmentSetupHTML();
   if (setup) {
     $("page-content").insertAdjacentHTML("afterbegin", setup);
@@ -1445,6 +1477,15 @@ function renderCalendarShell() {
       $("calendar-treatment-add").onclick = () =>
         openTreatmentSetup().catch(showAppError);
   }
+}
+// The answer often comes back before the eye can see that anything happened.
+async function refreshCalendar(button) {
+  if (button?.getAttribute("aria-busy") === "true") return;
+  button?.setAttribute("aria-busy", "true");
+  const noticed = new Promise((done) => setTimeout(done, 450));
+  await loadCalendar().catch(showAppError);
+  await noticed;
+  button?.removeAttribute("aria-busy");
 }
 async function changeCalendarDate(date) {
   if (date !== state.date) {
@@ -1539,18 +1580,30 @@ function renderCalendarLoadState() {
     $("calendar-load-message").textContent = message;
   $("calendar-load-retry").hidden = !state.calendarLoadFailed;
 }
+// The first working hour or entry of the day. Time blocked since midnight does
+// not count.
+function firstCalendarMinute(columns) {
+  const starts = [
+    ...state.catalogue.therapists.map((t) => workingHours(t)?.start),
+    ...columns.flatMap(({ items }) => items.map(({ record }) => record.start)),
+  ];
+  return Math.min(600, ...starts.filter((start) => start >= 480));
+}
 // A day opens where the work is: today just before the current time, any other
-// day at 09:00. Once someone scrolls, that place is kept from day to day.
-function calendarScrollMinute(scrolled) {
+// day at its beginning, and never further than it takes to see the last
+// bookings. Once someone scrolls, that place is kept from day to day.
+function calendarScrollMinute(scrolled, visible, first) {
   const untouched =
     calendarOpening && Math.abs(scrolled - calendarOpening.minute) < 1;
   if (scrolled !== null && (!untouched || calendarOpening.date === state.date))
     return scrolled;
-  const minute =
-    state.date === today()
-      ? Math.min(Math.max(nowMinute() - 60, 540), 1080)
-      : 540;
-  calendarOpening = { date: state.date, minute: minute - START, fresh: true };
+  const latest = Math.min(nowMinute() - 60, 1350 - visible),
+    start =
+      state.date === today()
+        ? Math.max(first, Math.floor(latest / 30) * 30)
+        : first;
+  // Ten minutes more keep the label of that time clear of the headers.
+  calendarOpening = { date: state.date, minute: start - 10, fresh: true };
   return calendarOpening.minute;
 }
 function renderCalendar() {
@@ -1561,7 +1614,7 @@ function renderCalendar() {
     return;
   }
   const mobile = mobileCalendarMedia.matches,
-    desiredScale = mobile ? 1 : 2,
+    desiredScale = calendarDensity(),
     previousScroll = $("calendar-scroll");
   if (
     $("drawer").open &&
@@ -1577,13 +1630,12 @@ function renderCalendar() {
   disposeCalendarUI();
   const scroll = $("calendar-scroll"),
     oldScale = Number(scroll.dataset.scale) || SCALE,
-    logicalTop = calendarScrollMinute(
+    scrolled =
       scroll.dataset.restoreMinute !== undefined
         ? Number(scroll.dataset.restoreMinute)
         : scroll.dataset.initialized
           ? scroll.scrollTop / oldScale
           : null,
-    ),
     left =
       scroll.dataset.restoreLeft !== undefined
         ? Number(scroll.dataset.restoreLeft)
@@ -1612,7 +1664,8 @@ function renderCalendar() {
       ({ resource, items }) =>
         resource.kind === "room" || resource.active || items.length > 0,
     );
-  const list = columns.map(({ resource }) => resource);
+  const list = columns.map(({ resource }) => resource),
+    colours = calendarResourceColours(state.catalogue);
   setCalendarScale(desiredScale);
   scroll.dataset.scale = String(SCALE);
   calendarRenderedWidth = scroll.clientWidth;
@@ -1643,9 +1696,12 @@ function renderCalendar() {
     $("calendar-history-view-therapists").onclick = () =>
       selectCalendarMode("therapists");
   }
-  const timeAxis = mobile ? 44 : 60,
+  // Two people can lie side by side in a room, so its column is a little wider.
+  const timeAxis = mobile ? 44 : 56,
     mobileColumnWidth = Math.max(80, (scroll.clientWidth - timeAxis) / 3),
-    widths = list.map(() => (mobile ? mobileColumnWidth : 180));
+    widths = list.map(({ kind }) =>
+      mobile ? mobileColumnWidth : kind === "room" ? 128 : 100,
+    );
   $("calendar-grid").style.setProperty("--time-axis-width", `${timeAxis}px`);
   $("calendar-grid").style.setProperty(
     "--calendar-quarter-height",
@@ -1654,20 +1710,22 @@ function renderCalendar() {
   $("calendar-body").style.height = `${calendarHeight(END - START)}px`;
   $("calendar-grid").style.setProperty(
     "--columns",
-    widths.map((w) => `minmax(${w}px, 1fr)`).join(" "),
+    widths.map((w) => `minmax(${w}px, ${w}fr)`).join(" "),
   );
   $("calendar-grid").style.setProperty(
     "--grid-width",
     timeAxis + widths.reduce((a, b) => a + b, 0) + "px",
   );
-  $("calendar-headers").innerHTML =
-    "<div>Time</div>" +
-    list
-      .map(
-        (r) =>
-          `<div data-kind="${r.kind}"${ownColumn(r) ? ' class="is-own"' : ""}>${r.kind === "room" ? `<span class="avatar room-avatar">${esc("R" + r.id.slice(1))}</span>` : avatar("therapists", r, esc)}<div>${esc(r.name)}<small>${r.kind === "room" ? r.capacity + " tables" : r.historyOnly ? "Imported history" : "Therapist"}</small></div></div>`,
-      )
-      .join("");
+  drawCalendarHeaders(
+    $("calendar-headers"),
+    list.map((resource) => ({
+      resource,
+      own: ownColumn(resource),
+      colour: colours.get(resource.id),
+      detail: resourceDetail(resource),
+    })),
+    { date: state.date, mode: state.mode, esc },
+  );
   let ticks = "";
   for (let m = START; m <= END; m += 30)
     ticks += `<span class="${m % 60 ? "time-half-hour" : "time-hour"}" style="top:${calendarTop(m)}px">${clock(m)}</span>`;
@@ -1682,14 +1740,19 @@ function renderCalendar() {
             .map((item) =>
               item.kind === "block"
                 ? calendarBlockHTML(item, state.user.role)
-                : eventHTML(item.record, r, item),
+                : eventHTML(item.record, r, item, colours),
             )
             .join("")}</div>`,
       )
       .join("") +
     '<div class="now-line" id="now-line" hidden><span id="now-time"></span></div>';
-  fitCalendarClientNames($("calendar-body"));
-  scroll.scrollTop = logicalTop * SCALE;
+  fitCalendarCards($("calendar-body"));
+  scroll.scrollTop =
+    calendarScrollMinute(
+      scrolled,
+      (scroll.clientHeight - $("calendar-headers").offsetHeight) / SCALE,
+      firstCalendarMinute(columns),
+    ) * SCALE;
   // A short day can stop the grid earlier than asked.
   if (calendarOpening?.date === state.date && calendarOpening.fresh) {
     calendarOpening.minute = scroll.scrollTop / SCALE;
@@ -1841,37 +1904,49 @@ function renderCalendar() {
     };
   });
 }
+// A day off has no working hours.
+function workingHours(r) {
+  const day = r.weekly[new Date(state.date + "T12:00:00Z").getUTCDay()];
+  return r.active && day.enabled && !r.timeOff.includes(state.date)
+    ? day
+    : null;
+}
+function resourceDetail(r) {
+  if (r.kind === "room")
+    return `${r.capacity} ${r.capacity === 1 ? "table" : "tables"}`;
+  if (r.historyOnly) return "Imported history";
+  if (!r.active) return "Inactive";
+  const hours = workingHours(r);
+  return hours ? `${clock(hours.start)}–${clock(hours.end)}` : "Day off";
+}
 function availability(r) {
-  if (r.kind !== "therapist") return "";
-  if (r.historyOnly) return "";
-  const day = r.weekly[new Date(state.date + "T12:00:00Z").getUTCDay()],
-    off = !r.active || !day.enabled || r.timeOff.includes(state.date);
+  if (r.kind !== "therapist" || r.historyOnly) return "";
+  const hours = workingHours(r);
   return (
-    off
-      ? [[START, END]]
-      : [
-          [START, day.start],
-          [day.end, END],
+    hours
+      ? [
+          [START, hours.start],
+          [hours.end, END],
         ]
+      : [[START, END]]
   )
     .filter(([a, b]) => b > a)
     .map(
       ([a, b]) =>
-        `<div class="unavailable" style="top:${calendarTop(a)}px;height:${calendarHeight(b - a)}px"><span>${off ? "Day off" : "Outside working hours"}</span></div>`,
+        `<div class="unavailable" style="top:${calendarTop(a)}px;height:${calendarHeight(b - a)}px"></div>`,
     )
     .join("");
 }
-function eventHTML(a, r, layout = null) {
+function eventHTML(a, r, layout, colours) {
   const showClientNames = showCalendarClientNames();
   if (isImportedAppointment(a))
     return calendarHistoryEventHTML(
       a,
       state.user.role,
-      layout || {},
+      layout,
       showClientNames,
     );
-  const left = layout?.left ?? 0,
-    width = layout?.width ?? 100,
+  const { left, width } = layout,
     canSeeClient = operator(),
     client = canSeeClient ? a.clientName || "Walk-in" : "",
     hasTags = canSeeClient && a.hasTags === true,
@@ -1881,21 +1956,30 @@ function eventHTML(a, r, layout = null) {
         `${clock(a.start)}–${clock(a.start + a.duration)}`,
         `${a.duration} minutes`,
         ...(a.requestedTherapistId ? ["Requested therapist"] : []),
+        ...(bookingStatusMarkName(a.status)
+          ? [bookingStatusMarkName(a.status)]
+          : []),
         ...(hasTags ? ["Has tags"] : []),
       ],
       client,
       showClientNames,
     ),
+    [otherId, resource] =
+      r.kind === "room"
+        ? [a.therapistId, therapist(a.therapistId)?.name]
+        : [
+            a.roomId,
+            room(a.roomId)?.name +
+              (room(a.roomId)?.capacity > 1 ? ` · T${a.bed + 1}` : ""),
+          ],
+    dot = calendarResourceDot(colours.get(otherId)),
     markers = [
       hasTags ? appointmentTagIndicator({ trigger: true }) : "",
       a.requestedTherapistId ? requestedTherapistHeart() : "",
-      canSeeClient ? '<span class="drag-grip" aria-hidden="true">⠿</span>' : "",
-    ].join(""),
-    resource =
-      r.kind === "room"
-        ? therapist(a.therapistId)?.name
-        : `${room(a.roomId)?.name} · table ${a.bed + 1}`;
-  return `<div class="calendar-event is-native${width < 100 ? " is-overlapping" : ""}${a.duration <= 30 ? " short" : ""}${a.duration <= 15 ? " very-short" : ""}" role="button" tabindex="0" data-appointment="${esc(a.id)}" style="top:${calendarTop(a.start)}px;height:${calendarHeight(a.duration, 3)}px;left:calc(${left}% + 3px);width:calc(${width}% - 6px);--service:${esc(calendarTreatmentColour(a.color))}" ${label}>${calendarEventContent(a, { client, markers, meta: `<span class="event-room">${esc(resource)}</span>` })}</div>`;
+      bookingStatusMark(a.status),
+      dot,
+    ].join("");
+  return `<div class="calendar-event is-native${width < 100 ? " is-overlapping" : ""}" role="button" tabindex="0" data-appointment="${esc(a.id)}" style="top:${calendarTop(a.start)}px;height:${calendarHeight(a.duration, 3)}px;left:calc(${left}% + 3px);width:calc(${width}% - 6px);--service:${esc(calendarTreatmentColour(a.color))}" ${label}>${calendarEventContent(a, { client, markers, meta: `${dot}<span class="event-room">${esc(resource)}</span>` })}</div>`;
 }
 function updateClock() {
   const p = dateParts();
@@ -1908,6 +1992,14 @@ function updateClock() {
   $("now-line").hidden = state.date !== today() || m < START || m >= END;
   $("now-line").style.top = calendarTop(m) + "px";
   $("now-time").textContent = clock(m);
+  for (const label of $("now-line").parentElement.querySelectorAll(
+    ".time-axis span",
+  ))
+    label.classList.toggle(
+      "is-under-now",
+      !$("now-line").hidden &&
+        Math.abs(parseFloat(label.style.top) - calendarTop(m)) < 15,
+    );
 }
 async function appointmentDialog(existing = null, defaults = {}) {
   if (!operator()) return;
@@ -3920,6 +4012,10 @@ document.addEventListener("visibilitychange", () => {
     refreshSessionContext().catch(showAppError);
 });
 setInterval(updateClock, 15000);
+// Links and the Back button work while the first page is still loading.
+window.addEventListener("hashchange", () => {
+  void restorePageLocation().catch(showAppError);
+});
 try {
   await enterApp(await api("/session"));
 } catch (error) {
@@ -3928,7 +4024,3 @@ try {
 } finally {
   dropFirstAnswers();
 }
-
-window.addEventListener("hashchange", () => {
-  void restorePageLocation().catch(showAppError);
-});

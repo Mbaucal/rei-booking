@@ -19,6 +19,8 @@ The processed portrait is a private D1 BLOB, capped at 150 KiB per profile, in t
 
 Each request authenticates and checks role before returning image bytes. Responses are JPEG, nosniff, no-store and same-origin; there are no public object URLs, base64 images in client/catalogue JSON or image bytes in report/CSV exports. Image revisions prevent concurrent edits from silently overwriting one another, including removal/re-upload races. Form writes and photo writes are atomic. Clients must reopen a profile after a version conflict.
 
+The calendar keeps the elements of its column headers while it is open. A team portrait is fetched once, and a refresh or another day neither asks for it again nor makes the row flicker. Signing out drops them.
+
 This bounded storage choice needs no additional Cloudflare resources for the current small salon. Image storage consumes D1 capacity; review database growth and move to private object storage if volume grows materially. No original photo archive or bulk-photo import is provided.
 
 ## Verification and acceptance

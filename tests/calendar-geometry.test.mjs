@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   SCALE,
   setCalendarScale,
+  calendarScaleFor,
   calendarTop,
   calendarHeight,
   calendarStartAtY,
@@ -10,10 +11,11 @@ import {
 } from "../public/calendar-geometry.js";
 
 const rect = { top: 83, left: 44, width: 204 };
+const scales = [0.8, 1, 1.2, 1.4, 1.6, 1.8, 2];
 
-test("both calendar densities preserve every 15-minute slot and independent room beds", () => {
+test("every calendar density preserves every 15-minute slot and independent room beds", () => {
   try {
-    for (const scale of [1, 2]) {
+    for (const scale of scales) {
       setCalendarScale(scale);
       assert.equal(SCALE, scale);
       assert.equal(calendarHeight(1440), 1440 * scale);
@@ -42,7 +44,7 @@ test("both calendar densities preserve every 15-minute slot and independent room
 
 test("dense and desktop movement snap to five minutes without changing duration or grab offset", () => {
   try {
-    for (const scale of [1, 2]) {
+    for (const scale of scales) {
       setCalendarScale(scale);
       for (let minute = 0; minute <= 1350; minute += 5) {
         const grabOffset = 27;
@@ -76,11 +78,48 @@ test("dense and desktop movement snap to five minutes without changing duration 
 test("invalid calendar density cannot corrupt shared geometry", () => {
   try {
     setCalendarScale(1);
-    for (const value of [0, -1, 0.5, 3, NaN, Infinity, "1", undefined, null]) {
+    for (const value of [
+      0,
+      -1,
+      0.5,
+      0.9,
+      3,
+      NaN,
+      Infinity,
+      "1",
+      undefined,
+      null,
+    ]) {
       assert.throws(() => setCalendarScale(value), RangeError);
       assert.equal(SCALE, 1);
     }
   } finally {
     setCalendarScale(2);
   }
+});
+
+test("the hours grow with the screen, as long as the whole working day fits", () => {
+  // 10:00 to 22:00 with ten minutes on either side.
+  for (const [height, scale] of [
+    [320, 0.8],
+    [600, 0.8],
+    [739, 0.8],
+    [740, 1],
+    [900, 1.2],
+    [1240, 1.6],
+    [1480, 2],
+    [4000, 2],
+  ])
+    assert.equal(calendarScaleFor(height), scale, `${height} pixels`);
+  assert.equal(
+    calendarScaleFor(400, 1),
+    1,
+    "A finger needs taller hours than a mouse",
+  );
+  assert.equal(calendarScaleFor(900, 1), 1.2);
+  for (const scale of scales)
+    assert.ok(
+      Number.isInteger(Number((5 * scale).toFixed(6))),
+      "Five minutes stay on whole pixels",
+    );
 });

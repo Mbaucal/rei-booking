@@ -24,8 +24,21 @@ const root = resolve("public"),
 const date = "2026-10-01",
   nextDate = "2026-10-02";
 // Measure the rendered 24-hour column. Density itself is asserted separately:
-// one pixel per minute on the compact phone UI and two on desktop/tablet.
+// one pixel per minute on the compact phone UI; elsewhere the largest step that
+// still shows the working day at once.
 const displayStart = 0;
+const expectedDensity = (page) =>
+  page.evaluate(() => {
+    if (
+      matchMedia("(max-width:700px), (max-height:560px) and (pointer:coarse)")
+        .matches
+    )
+      return 1;
+    const least = matchMedia("(pointer: coarse)").matches ? 1 : 0.8;
+    return [2, 1.8, 1.6, 1.4, 1.2, 1, 0.8].find(
+      (scale) => scale === least || scale * 740 <= innerHeight - 200,
+    );
+  });
 async function pixelsPerMinute(page) {
   return page.evaluate(
     () =>
@@ -65,6 +78,7 @@ function calendarDensityReady({
 }
 const pixelAt = async (page, minute) =>
   (minute - displayStart) * (await pixelsPerMinute(page));
+const pixels = async (page, minutes) => minutes * (await pixelsPerMinute(page));
 const week = () =>
   Array.from({ length: 7 }, () => ({ enabled: true, start: 600, end: 1320 }));
 function fixture() {
@@ -690,6 +704,19 @@ const server = createServer(async (req, res) => {
         res.writeHead(200, { "Content-Type": "image/jpeg" });
         return res.end(Buffer.from(data, "base64"));
       }
+      if (url.pathname.startsWith("/api/photos/therapists/")) {
+        // One grey pixel. Like the real answer, it may not be stored.
+        res.writeHead(200, {
+          "Content-Type": "image/gif",
+          "Cache-Control": "no-store",
+        });
+        return res.end(
+          Buffer.from(
+            "R0lGODdhAQABAIAAAMzMzAAAACwAAAAAAQABAAACAkQBADs=",
+            "base64",
+          ),
+        );
+      }
       if (url.pathname === "/api/reports/monthly")
         return json({
           schedules: [],
@@ -1076,7 +1103,7 @@ async function scenario(name, device, run) {
     const geometryArgs = {
       fixtureDate: date,
       summaryDate: "1 Oct 2026",
-      expectedScale: compact ? 1 : 2,
+      expectedScale: await expectedDensity(page),
     };
     let geometry;
     try {
@@ -1104,8 +1131,8 @@ async function scenario(name, device, run) {
       );
     }
     assert.ok(
-      Math.abs(geometry.density - (compact ? 1 : 2)) < 0.001,
-      "Rendered calendar density matches compact 60px/hour or desktop 120px/hour",
+      Math.abs(geometry.density - geometryArgs.expectedScale) < 0.001,
+      "Rendered calendar density matches compact 60px/hour or the day-on-screen step",
     );
   };
   try {
@@ -2994,7 +3021,9 @@ try {
       );
       await page.mouse.move(point.x, point.y);
       await page.mouse.down();
-      await page.mouse.move(point.x, point.y + 10, { steps: 3 });
+      await page.mouse.move(point.x, point.y + (await pixels(page, 5)), {
+        steps: 3,
+      });
       await page.mouse.up();
       assert.equal((await moved).status(), 200);
       await page
@@ -5176,9 +5205,14 @@ try {
           Math.abs(
             (await page
               .locator("#calendar-scroll")
-              .evaluate((el) => el.scrollTop)) - (await pixelAt(page, 540)),
+              .evaluate((el) => el.scrollTop)) - (await pixelAt(page, 590)),
           ) <= 2,
-          "A new full-day calendar initially opens near 09:00",
+          "A new full-day calendar initially opens just above its first hour",
+        );
+        await withinViewport(
+          page,
+          page.locator(".time-axis span").filter({ hasText: /^10:00$/ }),
+          "Complete label of the first working hour",
         );
         await column.evaluate((el) => {
           el.closest(".calendar-scroll").scrollTop = 0;
@@ -5603,7 +5637,9 @@ try {
       const grip = await bodyPoint(event);
       await page.mouse.move(grip.x, grip.y);
       await page.mouse.down();
-      await page.mouse.move(grip.x, grip.y + 20, { steps: 5 });
+      await page.mouse.move(grip.x, grip.y + (await pixels(page, 10)), {
+        steps: 5,
+      });
       const moved = page.waitForResponse(
         (r) =>
           r.request().method() === "PUT" &&
@@ -5637,62 +5673,70 @@ try {
       );
       const trace = await page
         .locator('[data-appointment="batched-drag"]')
-        .evaluate(async (card) => {
-          const root = card.closest("#calendar-scroll"),
-            box = card.getBoundingClientRect(),
-            x = box.left + box.width / 2,
-            y = box.top + 24;
-          // Dispatch within one browser task to put every sample before the next frame.
-          const pointer = (type, offset) =>
-            (type === "pointerdown" ? card : document).dispatchEvent(
-              new PointerEvent(type, {
-                bubbles: true,
-                cancelable: true,
-                pointerId: 101,
-                pointerType: "mouse",
-                isPrimary: true,
-                button: 0,
-                buttons: type === "pointerup" ? 0 : 1,
-                clientX: x,
-                clientY: y + offset,
-              }),
-            );
-          const nextFrame = () =>
-            new Promise((done) =>
-              requestAnimationFrame(() => requestAnimationFrame(done)),
-            );
-          const preview = () =>
-            root.querySelector(".calendar-reschedule-preview");
-          pointer("pointerdown", 0);
-          pointer("pointermove", 10);
-          await nextFrame();
+        .evaluate(
+          async (card, minute) => {
+            const root = card.closest("#calendar-scroll"),
+              box = card.getBoundingClientRect(),
+              x = box.left + box.width / 2,
+              y = box.top + 24;
+            // Dispatch within one browser task to put every sample before the next frame.
+            const pointer = (type, minutes) =>
+              (type === "pointerdown" ? card : document).dispatchEvent(
+                new PointerEvent(type, {
+                  bubbles: true,
+                  cancelable: true,
+                  pointerId: 101,
+                  pointerType: "mouse",
+                  isPrimary: true,
+                  button: 0,
+                  buttons: type === "pointerup" ? 0 : 1,
+                  clientX: x,
+                  clientY: y + minutes * minute,
+                }),
+              );
+            const nextFrame = () =>
+              new Promise((done) =>
+                requestAnimationFrame(() => requestAnimationFrame(done)),
+              );
+            const preview = () =>
+              root.querySelector(".calendar-reschedule-preview");
+            pointer("pointerdown", 0);
+            pointer("pointermove", 5);
+            await nextFrame();
 
-          let paints = 0;
-          const observer = new MutationObserver((mutations) => {
-            for (const mutation of mutations)
-              for (const node of mutation.addedNodes)
-                if (node.classList?.contains("calendar-reschedule-preview"))
-                  paints++;
-          });
-          observer.observe(root, { childList: true, subtree: true });
-          for (const offset of [20, 30, 40]) pointer("pointermove", offset);
-          await nextFrame();
-          const burstPaints = paints,
-            afterBurst = document.querySelector(
-              "#calendar-reschedule-time",
-            ).textContent,
-            currentPreview = preview();
+            let paints = 0;
+            const observer = new MutationObserver((mutations) => {
+              for (const mutation of mutations)
+                for (const node of mutation.addedNodes)
+                  if (node.classList?.contains("calendar-reschedule-preview"))
+                    paints++;
+            });
+            observer.observe(root, { childList: true, subtree: true });
+            for (const minutes of [10, 15, 20]) pointer("pointermove", minutes);
+            await nextFrame();
+            const burstPaints = paints,
+              afterBurst = document.querySelector(
+                "#calendar-reschedule-time",
+              ).textContent,
+              currentPreview = preview();
 
-          for (const offset of [39, 41, 40]) pointer("pointermove", offset);
-          await nextFrame();
-          const sameSlotPreserved = currentPreview === preview();
-          const sameSlotPaints = paints - burstPaints;
-          observer.disconnect();
+            for (const minutes of [19, 21, 20]) pointer("pointermove", minutes);
+            await nextFrame();
+            const sameSlotPreserved = currentPreview === preview();
+            const sameSlotPaints = paints - burstPaints;
+            observer.disconnect();
 
-          pointer("pointermove", 50);
-          pointer("pointerup", 60);
-          return { burstPaints, sameSlotPaints, sameSlotPreserved, afterBurst };
-        });
+            pointer("pointermove", 25);
+            pointer("pointerup", 30);
+            return {
+              burstPaints,
+              sameSlotPaints,
+              sameSlotPreserved,
+              afterBurst,
+            };
+          },
+          await pixelsPerMinute(page),
+        );
       assert.equal((await saved).status(), 200);
       assert.deepEqual(trace, {
         burstPaints: 1,
@@ -5722,33 +5766,38 @@ try {
       );
       await page
         .locator('[data-resource="tA"] [data-appointment="combined-drag"]')
-        .evaluate((card) => {
-          const box = card.getBoundingClientRect(),
-            centre = (element) => {
-              const rect = element.getBoundingClientRect();
-              return rect.left + rect.width / 2;
-            },
-            roomX = centre(document.querySelector('[data-resource="r2"]')),
-            therapistX = centre(document.querySelector('[data-resource="tC"]'));
-          const send = (type, x, offset) =>
-            (type === "pointerdown" ? card : document).dispatchEvent(
-              new PointerEvent(type, {
-                bubbles: true,
-                cancelable: true,
-                pointerId: 103,
-                pointerType: "mouse",
-                isPrimary: true,
-                button: 0,
-                buttons: type === "pointerup" ? 0 : 1,
-                clientX: x,
-                clientY: box.top + 24 + offset,
-              }),
-            );
-          send("pointerdown", centre(card), 0);
-          send("pointermove", roomX, 10);
-          send("pointermove", therapistX, 20);
-          send("pointerup", therapistX, 30);
-        });
+        .evaluate(
+          (card, minute) => {
+            const box = card.getBoundingClientRect(),
+              centre = (element) => {
+                const rect = element.getBoundingClientRect();
+                return rect.left + rect.width / 2;
+              },
+              roomX = centre(document.querySelector('[data-resource="r2"]')),
+              therapistX = centre(
+                document.querySelector('[data-resource="tC"]'),
+              );
+            const send = (type, x, minutes) =>
+              (type === "pointerdown" ? card : document).dispatchEvent(
+                new PointerEvent(type, {
+                  bubbles: true,
+                  cancelable: true,
+                  pointerId: 103,
+                  pointerType: "mouse",
+                  isPrimary: true,
+                  button: 0,
+                  buttons: type === "pointerup" ? 0 : 1,
+                  clientX: x,
+                  clientY: box.top + 24 + minutes * minute,
+                }),
+              );
+            send("pointerdown", centre(card), 0);
+            send("pointermove", roomX, 5);
+            send("pointermove", therapistX, 10);
+            send("pointerup", therapistX, 15);
+          },
+          await pixelsPerMinute(page),
+        );
       assert.equal((await saved).status(), 200);
       assert.equal(f.writes.length, 1);
       const [{ body }] = f.writes;
@@ -5823,11 +5872,11 @@ try {
         box = await column.boundingBox();
       await page.mouse.move(
         box.x + box.width * 0.75,
-        box.y + (await pixelAt(page, 585)) + 20,
+        box.y + (await pixelAt(page, 595)),
       );
       await page.mouse.click(
         box.x + box.width * 0.75,
-        box.y + (await pixelAt(page, 585)) + 20,
+        box.y + (await pixelAt(page, 595)),
       );
       assert.equal(
         await page.locator("#calendar-slot-menu").isVisible(),
@@ -6059,6 +6108,10 @@ try {
                 : 0;
             };
             return {
+              grid: luminance(
+                getComputedStyle(root.querySelector(".calendar-column"))
+                  .backgroundColor,
+              ),
               header: measure(headers.firstElementChild),
               resourceDetail: measure(headers.querySelector("small"), headers),
               hour: measure(timeAxis.querySelector(".time-hour"), timeAxis),
@@ -6104,18 +6157,24 @@ try {
         if (mobileView) await page.locator("#drawer-close").click();
         await renderedFrames(page);
         const dark = await contrast();
-        assert.ok(dark.header.background < light.header.background / 3);
-        for (const label of [
-          "header",
-          "resourceDetail",
-          "hour",
-          "halfHour",
-          "noShow",
-        ])
-          assert.ok(
-            dark[label].ratio >= 4.5,
-            `${label} contrast ${dark[label].ratio.toFixed(2)}:1`,
-          );
+        assert.ok(dark.grid < light.grid / 3);
+        for (const [look, measured] of Object.entries({ light, dark }))
+          for (const label of [
+            "header",
+            "resourceDetail",
+            "hour",
+            "halfHour",
+            "noShow",
+          ])
+            assert.ok(
+              measured[label].ratio >= 4.5,
+              `${look} ${label} contrast ${measured[label].ratio.toFixed(2)}:1`,
+            );
+        assert.ok(light.events.every(({ ratio }) => ratio >= 4.5));
+        assert.ok(
+          light.headerAgainstGrid >= 3,
+          "The header band frames the day in the light calendar",
+        );
         for (const time of [dark.hour, dark.halfHour])
           assert.equal(
             time.fontWeight,
@@ -6790,10 +6849,7 @@ try {
       await hover.waitFor({ state: "hidden" });
       await badge.tap();
       await hover.waitFor({ state: "visible" });
-      await page
-        .locator("#calendar-headers")
-        .getByText("Time", { exact: true })
-        .tap();
+      await page.locator("#calendar-headers .resource-name").first().tap();
       await hover.waitFor({ state: "hidden" });
       assert.equal(tagReads().length, 1);
       await badge.tap();
@@ -6898,7 +6954,9 @@ try {
       );
       await page.mouse.move(point.x, point.y);
       await page.mouse.down();
-      await page.mouse.move(point.x, point.y - 10, { steps: 3 });
+      await page.mouse.move(point.x, point.y - (await pixels(page, 5)), {
+        steps: 3,
+      });
       await page
         .locator("#calendar-reschedule-time")
         .filter({ hasText: "18:55–20:25 · 90 min" })
@@ -7210,7 +7268,10 @@ try {
       assert.ok((await prior.count()) > 0);
       assert.ok((await priorBlock.count()) > 0);
       const scroll = page.locator("#calendar-scroll");
-      await scroll.evaluate((element) => (element.scrollTop = 900));
+      const place = await scroll.evaluate((element) => {
+        element.scrollTop = 600;
+        return element.scrollTop;
+      });
 
       const hold = deferred();
       f.delayed.set(nextDate, hold);
@@ -7261,7 +7322,10 @@ try {
           .evaluate((input) => input === document.activeElement),
         true,
       );
-      assert.equal(await scroll.evaluate((element) => element.scrollTop), 900);
+      assert.equal(
+        await scroll.evaluate((element) => element.scrollTop),
+        place,
+      );
       assert.equal(f.writes.length, 0);
       assert.equal(f.blockWrites.length, 0);
     },
@@ -7339,7 +7403,10 @@ try {
         await page.locator("#calendar-load-state").isVisible(),
         false,
       );
-      assert.equal(await pixelsPerMinute(page), 2);
+      assert.equal(
+        Number((await pixelsPerMinute(page)).toFixed(3)),
+        await expectedDensity(page),
+      );
     },
   );
   await scenario(
@@ -7469,7 +7536,9 @@ try {
       const point = await bodyPoint(event);
       await page.mouse.move(point.x, point.y);
       await page.mouse.down();
-      await page.mouse.move(point.x, point.y - 20, { steps: 3 });
+      await page.mouse.move(point.x, point.y - (await pixels(page, 10)), {
+        steps: 3,
+      });
       await page.mouse.up();
       assert.equal(f.writes.length, 1);
       assert.equal(await page.locator("#calendar-reschedule-bar").count(), 0);
@@ -7501,7 +7570,9 @@ try {
           const point = await bodyPoint(event);
           await page.mouse.move(point.x, point.y);
           await page.mouse.down();
-          await page.mouse.move(point.x, point.y - 10, { steps: 3 });
+          await page.mouse.move(point.x, point.y - (await pixels(page, 5)), {
+            steps: 3,
+          });
         }
         await page
           .locator("#calendar-reschedule-time")
@@ -7625,9 +7696,11 @@ try {
       const roomBox = await roomColumn.boundingBox();
       await page.mouse.move(source.x, source.y);
       await page.mouse.down();
-      await page.mouse.move(roomBox.x + roomBox.width * 0.75, source.y - 10, {
-        steps: 8,
-      });
+      await page.mouse.move(
+        roomBox.x + roomBox.width * 0.75,
+        source.y - (await pixels(page, 5)),
+        { steps: 8 },
+      );
       await page.mouse.up();
       const mirrored = await page
         .locator(".calendar-reschedule-preview .event-time")
@@ -9122,6 +9195,14 @@ try {
         } finally {
           await controlPage.close();
         }
+        // Enough people that the columns do not all fit beside each other.
+        f.catalogue.therapists.push(
+          ...["D", "E", "F"].map((letter) => ({
+            ...f.catalogue.therapists[0],
+            id: "t" + letter,
+            name: "QA Therapist " + letter,
+          })),
+        );
         await open();
         await calendarScaleStable(page);
         assert.equal(
@@ -9540,14 +9621,17 @@ try {
       assert.equal(f.writes.length, 0);
       await capture(page, "tablet-resize-preserved-mobile-draft");
       await page.locator("#calendar-reschedule-cancel").click();
+      const tabletDensity = await expectedDensity(page);
+      assert.ok(tabletDensity > 1, "This tablet has room for taller hours");
       await page.waitForFunction(
-        () =>
+        (density) =>
           Math.abs(
             document.querySelector(".calendar-column").getBoundingClientRect()
               .height /
               1440 -
-              2,
+              density,
           ) < 0.001,
+        tabletDensity,
       );
       assert.equal(f.writes.length, 0, "Resize and cancel do not save a move");
       assert.match(
@@ -9559,7 +9643,7 @@ try {
       );
       const logical = await page
         .locator("#calendar-scroll")
-        .evaluate((el) => el.scrollTop / 2);
+        .evaluate((el, density) => el.scrollTop / density, tabletDensity);
       await page.setViewportSize(phone.viewport);
       await page.waitForFunction(
         () =>
@@ -9836,7 +9920,7 @@ try {
         await page.mouse.down();
         await page.mouse.move(
           destination.x + destination.width * fraction,
-          source.y - 10,
+          source.y - (await pixels(page, 5)),
           { steps: 8 },
         );
         await page.mouse.up();
@@ -9917,6 +10001,466 @@ try {
         assert.equal(write.body.start, 1135);
         assert.equal(write.body.duration, 90);
       }
+    },
+  );
+  const shownColumns = (page) =>
+    page
+      .locator("#calendar-body .calendar-column")
+      .evaluateAll((columns) =>
+        columns.map(({ dataset }) => `${dataset.kind} ${dataset.resource}`),
+      );
+  for (const device of [desktop, tablet, phone])
+    await scenario(
+      "rooms alone are one tap away and stay chosen through a refresh, another day and a reload",
+      device,
+      async ({ page, f, open }) => {
+        f.appointments = [
+          booking("in-room", "tA", "r1", 0, 660),
+          booking("next-in-room", "tB", "r2", 0, 660, 60, nextDate),
+        ];
+        await open();
+        const compact = device === phone,
+          choice = page.locator(
+            compact ? "[data-calendar-switch]" : '[data-mode="rooms"]',
+          ),
+          rooms = ["room r1", "room r2"];
+        if (compact) await selectMode(page, "therapists");
+        assert.ok((await shownColumns(page)).includes("therapist tA"));
+        assert.equal(await choice.isVisible(), true);
+        const box = await choice.boundingBox();
+        assert.ok(
+          box.width >= 44 && box.height >= 44,
+          "The choice is large enough for a finger: " + JSON.stringify(box),
+        );
+        await (device.mobile ? choice.tap() : choice.click());
+        assert.deepEqual(await shownColumns(page), rooms);
+        assert.match(
+          await page.locator('[data-appointment="in-room"]').innerText(),
+          /QA Therapist A/,
+          "A room shows who works in it",
+        );
+        const read = waitForCalendarRead(page);
+        await refreshCalendar(page);
+        await read;
+        await renderedFrames(page);
+        assert.deepEqual(await shownColumns(page), rooms);
+        await page.locator("#calendar-next").click();
+        await page.locator('[data-appointment="next-in-room"]').waitFor();
+        assert.deepEqual(await shownColumns(page), rooms);
+        await page.reload();
+        await page.locator('[data-appointment="next-in-room"]').waitFor();
+        assert.deepEqual(await shownColumns(page), rooms);
+        if (compact) {
+          assert.equal(
+            await choice.getAttribute("aria-label"),
+            "Show therapists",
+          );
+          await choice.press("Enter");
+          assert.deepEqual(await shownColumns(page), [
+            "therapist tA",
+            "therapist tB",
+            "therapist tC",
+          ]);
+          assert.equal(
+            await choice.getAttribute("aria-label"),
+            "Show rooms only",
+          );
+          assert.equal(
+            await choice.evaluate((el) => el === document.activeElement),
+            true,
+            "The keyboard stays on the choice",
+          );
+        } else {
+          assert.equal(await choice.getAttribute("aria-pressed"), "true");
+          await page.locator('[data-mode="all"]').click();
+          assert.equal((await shownColumns(page)).length, 5);
+        }
+        assert.deepEqual(f.writes, []);
+      },
+    );
+  for (const [width, height, scale] of [
+    [1440, 800, 0.8],
+    [1728, 960, 1],
+    [2560, 1300, 1.4],
+  ])
+    await scenario(
+      `the whole working day is on a ${width} by ${height} screen without scrolling`,
+      { name: "desktop", viewport: { width, height } },
+      async ({ page, f, open }) => {
+        // Six people and three rooms, as many columns as the salon has.
+        for (const letter of ["D", "E", "F"])
+          f.catalogue.therapists.push({
+            ...f.catalogue.therapists[0],
+            id: "t" + letter,
+            name: "QA Therapist " + letter,
+          });
+        f.catalogue.rooms.push({ id: "r3", name: "QA Third", capacity: 1 });
+        f.appointments = [
+          booking("first-of-day", "tA", "r1", 0, 600),
+          booking("last-of-day", "tB", "r1", 0, 1260),
+        ];
+        await open();
+        assert.equal(
+          Number((await pixelsPerMinute(page)).toFixed(3)),
+          scale,
+          "Hours are as tall as the screen allows",
+        );
+        const seen = await page.locator("#calendar-scroll").evaluate((el) => {
+          const top = el
+              .querySelector(".calendar-headers")
+              .getBoundingClientRect().bottom,
+            body = el.querySelector(".calendar-body").getBoundingClientRect(),
+            minute = body.height / 1440;
+          return {
+            from: (top - body.top) / minute,
+            to: (el.getBoundingClientRect().bottom - body.top) / minute,
+            hidden: el.scrollWidth - el.clientWidth,
+          };
+        });
+        assert.ok(
+          seen.from <= 600 && seen.from >= 570 && seen.to >= 1320,
+          "10:00 to 22:00 are visible: " + JSON.stringify(seen),
+        );
+        assert.equal(seen.hidden, 0, "All nine columns fit");
+        for (const id of ["first-of-day", "last-of-day"])
+          await withinViewport(
+            page,
+            page.locator(`[data-appointment="${id}"]`).first(),
+            id,
+          );
+      },
+    );
+  await scenario(
+    "a day opens at its first entry, and today where the work is",
+    desktop,
+    async ({ page, f, open }) => {
+      f.blocks = [
+        calendarBlock("since-midnight", { start: 0, duration: 60 }),
+        calendarBlock("early-note", { start: 510, duration: 30 }),
+      ];
+      await open();
+      const firstMinute = async () =>
+        (await page
+          .locator("#calendar-scroll")
+          .evaluate((el) => el.scrollTop)) / (await pixelsPerMinute(page));
+      assert.ok(
+        Math.abs((await firstMinute()) - 500) < 1,
+        "An early entry is in view: " + (await firstMinute()),
+      );
+      const taller = await pixelsPerMinute(page);
+      await page.setViewportSize({ width: 1440, height: 700 });
+      await page.waitForFunction(
+        (taller) =>
+          document.querySelector(".calendar-column").getBoundingClientRect()
+            .height /
+            1440 <
+          taller - 0.1,
+        taller,
+      );
+      assert.equal(await pixelsPerMinute(page), await expectedDensity(page));
+      // The clock of this page says 14:00 in Belgrade on 30 September.
+      const read = page.waitForResponse(
+        (response) =>
+          new URL(response.url()).searchParams.get("from") === "2026-09-30",
+      );
+      await page.locator("#calendar-prev").click();
+      await read;
+      await page.waitForFunction(
+        () => !document.querySelector("#now-line")?.hidden,
+      );
+      const now = await firstMinute();
+      assert.ok(now > 600 && now <= 780, "Today opens near 14:00: " + now);
+      const label = page.locator("#now-time");
+      assert.equal(await label.textContent(), "14:00");
+      await withinViewport(page, label, "Current time");
+      assert.equal(
+        await page
+          .locator(".time-axis span")
+          .filter({ hasText: /^14:00$/ })
+          .isVisible(),
+        false,
+        "The hour under the current time does not show through",
+      );
+    },
+  );
+  await scenario(
+    "refresh shows that it works, asks once and recovers from a failure",
+    desktop,
+    async ({ page, f, open }) => {
+      f.appointments = [booking("before", "tA", "r1", 0, 660)];
+      await open();
+      const button = page.locator("#calendar-refresh"),
+        busy = () => button.getAttribute("aria-busy"),
+        reads = () =>
+          f.requests.filter(({ path }) => path === "/api/appointments").length,
+        rested = () =>
+          page.waitForFunction(
+            () =>
+              !document
+                .querySelector("#calendar-refresh")
+                .hasAttribute("aria-busy"),
+          );
+      assert.equal(await busy(), null);
+      const hold = deferred(),
+        asked = reads();
+      f.delayed.set(date, hold);
+      f.appointments.push(booking("after", "tB", "r2", 0, 660));
+      const sent = page.waitForRequest(
+        (request) => new URL(request.url()).pathname === "/api/appointments",
+      );
+      await button.click();
+      await sent;
+      assert.equal(await busy(), "true");
+      await button.click();
+      await renderedFrames(page);
+      assert.ok(
+        (await page.locator('[data-appointment="before"]').count()) > 0,
+        "The day stays readable meanwhile",
+      );
+      hold.release();
+      f.delayed.delete(date);
+      await page.locator('[data-appointment="after"]').first().waitFor();
+      await rested();
+      assert.equal(reads(), asked + 1, "A second press does not ask again");
+
+      f.failDates.add(date);
+      await button.click();
+      await page.locator("#app-error").waitFor();
+      await rested();
+      f.failDates.delete(date);
+      const again = waitForCalendarRead(page);
+      await button.click();
+      assert.equal((await again).status(), 200);
+      await rested();
+      assert.ok((await page.locator('[data-appointment="after"]').count()) > 0);
+    },
+  );
+  await scenario(
+    "headers tell working hours, days off and tables, and fetch a photo once",
+    desktop,
+    async ({ page, f, open }) => {
+      const [first, second, third] = f.catalogue.therapists;
+      for (const therapist of [first, second])
+        Object.assign(therapist, { hasPhoto: true, photoVersion: 1 });
+      second.timeOff = [date];
+      Object.assign(third, { active: false });
+      f.appointments = [
+        booking("inactive-still-listed", third.id, "r1", 0, 660),
+        booking("tomorrow", first.id, "r1", 0, 660, 60, nextDate),
+      ];
+      await open();
+      const details = () =>
+        page
+          .locator("#calendar-headers > [data-kind]")
+          .evaluateAll((headers) =>
+            headers.map((header) =>
+              [
+                header.querySelector(".resource-name").textContent,
+                header.querySelector("small").textContent,
+              ].join(": "),
+            ),
+          );
+      assert.deepEqual(await details(), [
+        "QA Therapist A: 10:00–22:00",
+        "QA Therapist B: Day off",
+        "QA Therapist C: Inactive",
+        "QA Couple: 2 tables",
+        "QA Single: 1 table",
+      ]);
+      const photos = () =>
+        f.requests
+          .filter(({ path }) => path.startsWith("/api/photos/"))
+          .map(({ path }) => path.split("/").at(-1))
+          .sort();
+      await page.waitForFunction(() =>
+        [...document.querySelectorAll("#calendar-headers img")].every(
+          (image) => image.complete && image.naturalWidth > 0,
+        ),
+      );
+      const fetched = photos();
+      const read = waitForCalendarRead(page);
+      await page.locator("#calendar-refresh").click();
+      await read;
+      await page.locator('[data-mode="rooms"]').click();
+      await page.locator('[data-mode="all"]').click();
+      await page.locator("#calendar-next").click();
+      await page.locator('[data-appointment="tomorrow"]').first().waitFor();
+      assert.deepEqual(await details(), [
+        "QA Therapist A: 10:00–22:00",
+        "QA Therapist B: 10:00–22:00",
+        "QA Couple: 2 tables",
+        "QA Single: 1 table",
+      ]);
+      await page.waitForFunction(() =>
+        [...document.querySelectorAll("#calendar-headers img")].every(
+          (image) => image.complete && image.naturalWidth > 0,
+        ),
+      );
+      assert.equal(
+        await page.evaluate(async () => {
+          const { drawCalendarHeaders } =
+            await import("/calendar-resources.js");
+          const root = document.createElement("div"),
+            namesake = (id) => ({
+              resource: { id, kind: "therapist", name: "QA Namesake" },
+              detail: "Imported history",
+            });
+          drawCalendarHeaders(root, [namesake("one"), namesake("two")], {
+            date: "2026-10-01",
+            mode: "all",
+            esc: String,
+          });
+          return root.children.length;
+        }),
+        3,
+        "Two people with the same name keep a header each",
+      );
+      // Another detail under the name is another header, so B is asked for twice
+      // at most. A looks the same on both days.
+      assert.equal(photos().filter((id) => id === first.id).length, 1);
+      assert.ok(photos().length <= fetched.length + 1, photos().join());
+    },
+  );
+  for (const device of [desktop, phone])
+    await scenario(
+      "cards mark confirmed and completed bookings, and the key explains the marks",
+      device,
+      async ({ page, f, open }) => {
+        f.appointments = [
+          { ...booking("is-booked", "tA", "r1", 0, 660, 90) },
+          {
+            ...booking("is-confirmed", "tA", "r1", 0, 780, 90),
+            status: "confirmed",
+          },
+          { ...booking("is-done", "tA", "r1", 0, 900, 90), status: "done" },
+        ];
+        await open();
+        await selectMode(page, "therapists");
+        for (const [id, mark, name] of [
+          ["is-booked", null, null],
+          ["is-confirmed", ".is-confirmed", "Confirmed"],
+          ["is-done", ".is-done", "Completed"],
+        ]) {
+          const card = page.locator(`[data-appointment="${id}"]`),
+            label = await card.getAttribute("aria-label");
+          assert.equal(
+            await card.locator(".event-status").count(),
+            mark ? 1 : 0,
+            id,
+          );
+          if (mark) {
+            assert.equal(await card.locator(mark).isVisible(), true);
+            assert.ok(label.includes(name), label);
+          } else assert.doesNotMatch(label, /Confirmed|Completed/);
+        }
+        if (device === phone)
+          await page.locator("#calendar-view-options").click();
+        const key = page
+          .locator(device === phone ? "#drawer .legend" : ".legend")
+          .first();
+        await key.waitFor();
+        const text = await key.innerText();
+        for (const entry of [
+          "Requested therapist",
+          "Confirmed",
+          "Completed",
+          "Blocked time",
+          "QA Massage",
+          "QA Longer Massage",
+        ])
+          assert.equal(text.split(entry).length, 2, `${entry} is there once`);
+        assert.doesNotMatch(text, /\d+ min/);
+      },
+    );
+  await scenario(
+    "a reload asks for the sign-in, the catalogue and the day at the same time",
+    desktop,
+    async ({ page, f, open }) => {
+      f.appointments = [booking("first-answers", "tA", "r1", 0, 660)];
+      await open();
+      // From now on the browser knows the account and the day it opens with.
+      await page.reload();
+      await page
+        .locator('[data-appointment="first-answers"]')
+        .first()
+        .waitFor();
+      const hold = deferred();
+      await page.route("**/api/session", async (route) => {
+        await hold.promise;
+        await route.continue();
+      });
+      f.requests.length = 0;
+      const day = waitForCalendarRead(page),
+        catalogue = page.waitForResponse((response) =>
+          response.url().endsWith("/api/catalogue"),
+        ),
+        reloaded = page.reload();
+      try {
+        await Promise.all([day, catalogue]);
+        assert.deepEqual(f.requests.map(({ path }) => path).sort(), [
+          "/api/appointments",
+          "/api/catalogue",
+        ]);
+        assert.equal(
+          await page.locator("[data-appointment]").count(),
+          0,
+          "Nothing is shown before the sign-in is confirmed",
+        );
+      } finally {
+        hold.release();
+      }
+      await reloaded;
+      await page
+        .locator('[data-appointment="first-answers"]')
+        .first()
+        .waitFor();
+      for (const path of ["/api/catalogue", "/api/appointments"])
+        assert.equal(
+          f.requests.filter((request) => request.path === path).length,
+          1,
+          path + " is asked for once",
+        );
+
+      f.authenticated = false;
+      f.requests.length = 0;
+      await page.reload();
+      await page.locator("#login-form").waitFor();
+      f.requests.length = 0;
+      await page.reload();
+      await page.locator("#login-form").waitFor();
+      assert.deepEqual(
+        f.requests.map(({ path }) => path),
+        ["/api/session"],
+        "A signed-out browser asks only for the sign-in",
+      );
+    },
+  );
+  await scenario(
+    "a link opened while the app is still loading leads where it says",
+    phone,
+    async ({ page, f }) => {
+      const hold = deferred();
+      await page.route("**/api/catalogue", async (route) => {
+        await hold.promise;
+        await route.continue();
+      });
+      await page.goto(origin);
+      await page.locator("#app").waitFor();
+      try {
+        await navigate(page, "reports");
+        await page.locator("#report-imports").click();
+        await page.locator("#history-preview-open").click();
+        await page.locator("#history-salon-open").waitFor();
+      } finally {
+        hold.release();
+      }
+      await page.waitForResponse((response) =>
+        response.url().endsWith("/api/catalogue"),
+      );
+      await renderedFrames(page);
+      assert.equal(await page.locator("#history-salon-open").isVisible(), true);
+      assert.equal(new URL(page.url()).hash, "#page=history-preview");
+      assert.deepEqual(f.writes, []);
     },
   );
   assert.ok(passed > 0, "No browser acceptance scenarios ran");

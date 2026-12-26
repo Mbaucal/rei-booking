@@ -417,6 +417,11 @@ const frames = (page) =>
   );
 const card = (page, id) =>
   page.locator(`[data-kind="therapist"] [data-appointment="${id}"]`);
+const pixelsPerMinute = (page) =>
+  page
+    .locator("#calendar-body .calendar-column")
+    .first()
+    .evaluate((column) => column.getBoundingClientRect().height / 1440);
 async function setDate(page, day) {
   await page.locator("#calendar-date").fill(day);
   await page.locator("#calendar-date").dispatchEvent("change");
@@ -616,7 +621,7 @@ try {
           (el, scale) => {
             el.scrollTop = 570 * scale;
           },
-          device.isMobile ? 1 : 2,
+          await pixelsPerMinute(page),
         );
         await frames(page);
         await noOverflow(page);
@@ -929,7 +934,7 @@ try {
           .evaluateAll((grids) =>
             grids.map((grid) => getComputedStyle(grid).gridTemplateColumns),
           ),
-        ["60px", "60px"],
+        ["56px", "56px"],
         "The empty therapist view retains the desktop time axis",
       );
       assert.deepEqual(f.writes, []);
@@ -1211,7 +1216,11 @@ try {
       const live = await point(card(page, "native"));
       await page.mouse.move(live.x, live.y);
       await page.mouse.down();
-      await page.mouse.move(live.x, live.y - 110, { steps: 8 });
+      await page.mouse.move(
+        live.x,
+        live.y - 55 * (await pixelsPerMinute(page)),
+        { steps: 8 },
+      );
       await page
         .locator("#calendar-reschedule-bar")
         .waitFor({ state: "visible" });
@@ -1376,11 +1385,12 @@ try {
         await sourceColumn.getAttribute("data-history-only"),
         "true",
       );
-      await sourceColumn.evaluate((el) => {
-        el.closest(".calendar-scroll").scrollLeft = el.offsetLeft - 60;
-        el.closest(".calendar-scroll").scrollTop = 540 * 2;
-      });
-      await sourceColumn.click({ position: { x: 90, y: 600 * 2 } });
+      const minute = await pixelsPerMinute(page);
+      await sourceColumn.evaluate((el, minute) => {
+        el.closest(".calendar-scroll").scrollLeft = el.offsetLeft - 56;
+        el.closest(".calendar-scroll").scrollTop = 540 * minute;
+      }, minute);
+      await sourceColumn.click({ position: { x: 90, y: 600 * minute } });
       assert.equal(
         await page.locator("#calendar-slot-menu").isVisible(),
         false,

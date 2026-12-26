@@ -1,6 +1,10 @@
-# Treatment colours — 0.18.2
+# Treatment colours
 
-The calendar uses pastel fills, a coloured edge and dark text. Both native and imported cards use the configured treatment colour. The previous amber preset (`#e7a346`) displays as honey yellow in the calendar and its preview. No Show has a pale background, dark text and a red badge, while Cancelled stays neutral. Blocked time is lavender and notes use a cool grey.
+The calendar fills a card with the treatment's own colour, light enough for dark text on any choice, and gives it a darker edge. The hue stays the configured one; only very dark and very light choices are brought into the readable range. Both native and imported cards use it. The previous amber preset (`#e7a346`) displays as honey yellow in the calendar and its preview. No Show has a pale background, dark text and a red badge, while Cancelled stays neutral. Blocked time is grey, and a note is white with a dashed edge, so neither looks like a treatment.
+
+The key below the calendar names each treatment once, without its durations, after the marks for a requested therapist, a confirmed and a completed booking.
+
+Therapists and rooms have colours of their own, separate from treatments: a ring around the photo or the room symbol in the column header, and a small dot beside the name on cards in the other columns. A therapist's colour follows the order of joining. A new name, a new colleague or a departure does not change anyone else's, and two active therapists share a colour only when all eight are taken.
 
 ## Palette
 
@@ -24,7 +28,7 @@ New services created through reviewed history setup receive a family colour imme
 
 ## Independent review handoff
 
-Rendered with fictional records in the actual application:
+Release 0.18.2, before the stronger fills of 0.22.0, rendered with fictional records in the actual application:
 
 ![Desktop treatment colours](review/treatment-colours-desktop.png)
 

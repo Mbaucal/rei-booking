@@ -801,7 +801,11 @@ async function routes(request, env) {
     const [recoloured, therapists, photos, rooms, saved, bonuses] =
       await Promise.all([
         owner && ensureImportedTreatmentColours(db, user.id),
-        all(db, "SELECT * FROM therapists ORDER BY name"),
+        // The order of joining gives each person a colour that stays theirs.
+        all(
+          db,
+          "SELECT *,row_number() OVER (ORDER BY created_at,id) AS joined FROM therapists ORDER BY name",
+        ),
         readPhotoMetadata(db, "therapists"),
         all(db, "SELECT * FROM rooms ORDER BY id"),
         readServices(),
@@ -813,6 +817,7 @@ async function routes(request, env) {
       therapists: withPhotoMetadata(
         therapists.map((t) => ({
           ...projectTherapist(t, user.role),
+          joined: t.joined,
           ...(bonuses && bonuses(t.id)),
         })),
         photos,
