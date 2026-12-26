@@ -12,7 +12,11 @@ Release `0.7.0` adds monthly report schedules, immutable archives and guarded em
 
 Release `0.21.0` adds reception sales, one rule for past days, restored bookings, package money in reports, package voids and refunds, dated bonuses, voucher validity on the treatment date, gift links and sessions without a fixed end. Its schema (`0020`, `0022`–`0024` and `0033`–`0036`) initializes at runtime when a screen first needs it. The same tracked migrations can be applied before or after the Worker is deployed. Both orders were rehearsed on a local copy of release `0.20.0` with fictional bookings, sales, bonuses and a saved monthly report: every existing row stayed unchanged, report totals and saved CSV files were identical, and the previous Worker still ran on the updated database. No password reset, new secret or console SQL is needed.
 
-After this deployment, check in order:
+Release `0.22.0` changes the look and the speed of the calendar. `0037_history_date_indexes.sql` adds three indexes over the imported history and changes no rows; it initializes at runtime with the first calendar or report, or can be applied earlier through tracked migrations. A page that was already open keeps working with the new Worker until it is reloaded. No password reset, new secret or console SQL is needed.
+
+The files of the page (`/`, scripts, styles, images) are now sent with `Cache-Control: no-cache` and an `ETag`: the browser keeps them and asks each time whether they changed, so a release is visible on the next load. Everything under `/api/`, team and client photos and public gift pages stay `no-store`.
+
+After a deployment of `0.21.0` or later, check in order:
 
 1. Sign in as owner. **Reports** for the last closed month shows the same revenue and bonuses as before, plus package and voucher money received.
 2. Each profile in **Team** shows the bonus that is in use now.

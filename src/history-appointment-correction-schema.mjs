@@ -1,3 +1,4 @@
+import { applySchema } from "./database-setup.mjs";
 // Keep synchronized with migrations/0029_history_appointment_corrections.sql.
 export const HISTORY_APPOINTMENT_CORRECTION_SCHEMA = [
   `CREATE TABLE IF NOT EXISTS history_appointment_corrections (
@@ -49,19 +50,33 @@ export const HISTORY_APPOINTMENT_CORRECTION_SCHEMA = [
     )`,
 ];
 
+// Keep synchronized with migrations/0037_history_date_indexes.sql.
+export const HISTORY_DATE_SCHEMA = [
+  `CREATE INDEX IF NOT EXISTS history_archive_date ON history_archive(date,id)`,
+  `CREATE INDEX IF NOT EXISTS history_archive_revision_date ON history_archive_revisions(date,archive_id)`,
+  `CREATE INDEX IF NOT EXISTS history_appointment_correction_date ON history_appointment_corrections(json_extract(override_json,'$.date'),archive_id)
+    WHERE json_type(override_json,'$.date')='text'`,
+];
+
+// One period out of many years: the source date, a later export and a correction
+// can each name the day. The view then decides which of them applies.
+export const historyPeriodCandidates = `WITH candidates(id) AS (
+  SELECT id FROM history_archive WHERE date BETWEEN ?1 AND ?2
+  UNION SELECT archive_id FROM history_archive_revisions WHERE date BETWEEN ?1 AND ?2
+  UNION SELECT archive_id FROM history_appointment_corrections
+    WHERE json_type(override_json,'$.date')='text' AND json_extract(override_json,'$.date') BETWEEN ?1 AND ?2
+)`;
+
 const initialized = new WeakMap();
 // Initialize after the archive schema so the evidence view and its clock exist.
 export async function ensureHistoryAppointmentCorrectionSchema(db) {
   let pending = initialized.get(db);
   if (!pending) {
     pending = (async () => {
-      const [{ results }] = await db.batch([
-        db.prepare("PRAGMA table_info(history_appointments_effective)"),
+      await applySchema(db, [
+        ...HISTORY_APPOINTMENT_CORRECTION_SCHEMA,
+        ...HISTORY_DATE_SCHEMA,
       ]);
-      if (!results.some((column) => column.name === "correction_id"))
-        await db.batch(
-          HISTORY_APPOINTMENT_CORRECTION_SCHEMA.map((sql) => db.prepare(sql)),
-        );
     })().catch((error) => {
       initialized.delete(db);
       throw error;

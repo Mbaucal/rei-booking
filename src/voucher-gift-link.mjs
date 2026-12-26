@@ -1,5 +1,6 @@
 import { belgradeToday } from "./reports.mjs";
 import { fail, token } from "./security.mjs";
+import { applySchema } from "./database-setup.mjs";
 
 const pathToken = /^\/(?:api\/)?gift\/([A-Za-z0-9_-]{43})$/;
 const giftUnavailable = "This gift voucher is unavailable.";
@@ -17,13 +18,10 @@ const initialized = new WeakMap();
 async function ensureGiftLinkSchema(db) {
   let pending = initialized.get(db);
   if (!pending) {
-    pending = db
-      .prepare(schema)
-      .run()
-      .catch((error) => {
-        initialized.delete(db);
-        throw error;
-      });
+    pending = applySchema(db, [schema]).catch((error) => {
+      initialized.delete(db);
+      throw error;
+    });
     initialized.set(db, pending);
   }
   await pending;

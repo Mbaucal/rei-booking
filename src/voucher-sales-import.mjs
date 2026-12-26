@@ -8,6 +8,7 @@ import {
   requireRole,
   token,
 } from "./security.mjs";
+import { applySchema } from "./database-setup.mjs";
 
 const maxRows = 1000;
 const maxAmount = 100000000;
@@ -45,12 +46,12 @@ const initialized = new WeakMap();
 export async function ensureHistoricalVoucherSalesSchema(db) {
   let promise = initialized.get(db);
   if (!promise) {
-    promise = db
-      .batch(HISTORICAL_VOUCHER_SALES_SCHEMA.map((sql) => db.prepare(sql)))
-      .catch((error) => {
+    promise = applySchema(db, HISTORICAL_VOUCHER_SALES_SCHEMA).catch(
+      (error) => {
         initialized.delete(db);
         throw error;
-      });
+      },
+    );
     initialized.set(db, promise);
   }
   await promise;

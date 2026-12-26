@@ -2,6 +2,7 @@ import { HISTORY_BULK_SCHEMA } from "./history-bulk-schema.mjs";
 import { ensureHistoryIdentitySchema } from "./history-identity-schema.mjs";
 import { HISTORY_SOURCE_DETAILS_SCHEMA } from "./history-source-details.mjs";
 import { ensureHistoryRevisionSchema } from "./history-revision-schema.mjs";
+import { applySchema } from "./database-setup.mjs";
 // Accepted source evidence is separate from live appointments and financial reports.
 export const HISTORY_ARCHIVE_SCHEMA = [
   `CREATE TABLE IF NOT EXISTS history_archive_state (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL)`,
@@ -55,16 +56,12 @@ const initialized = new WeakMap();
 export async function ensureHistoryArchiveSchema(db) {
   let promise = initialized.get(db);
   if (!promise) {
-    promise = db
-      .batch(
-        [...HISTORY_ARCHIVE_SCHEMA, ...HISTORY_BULK_SCHEMA].map((q) =>
-          db.prepare(q),
-        ),
-      )
+    promise = applySchema(db, [
+      ...HISTORY_ARCHIVE_SCHEMA,
+      ...HISTORY_BULK_SCHEMA,
+    ])
       .then(() => ensureHistoryIdentitySchema(db))
-      .then(() =>
-        db.batch(HISTORY_SOURCE_DETAILS_SCHEMA.map((q) => db.prepare(q))),
-      )
+      .then(() => applySchema(db, HISTORY_SOURCE_DETAILS_SCHEMA))
       .then(() => ensureHistoryRevisionSchema(db))
       .catch((e) => {
         initialized.delete(db);

@@ -1,3 +1,4 @@
+import { applySchema } from "./database-setup.mjs";
 // Additive only. Keep synchronized with migrations/0019_tags.sql.
 export const MAX_TAGS_PER_TARGET = 20;
 export const MAX_TAG_LENGTH = 40;
@@ -33,12 +34,10 @@ const initialized = new WeakMap();
 export async function ensureTagSchema(db) {
   let pending = initialized.get(db);
   if (!pending) {
-    pending = db
-      .batch(TAG_SCHEMA.map((sql) => db.prepare(sql)))
-      .catch((error) => {
-        initialized.delete(db);
-        throw error;
-      });
+    pending = applySchema(db, TAG_SCHEMA).catch((error) => {
+      initialized.delete(db);
+      throw error;
+    });
     initialized.set(db, pending);
   }
   await pending;

@@ -80,7 +80,7 @@ export function calendarHistoryEventHTML(
     ),
     markers = a.requestState === "yes" ? requestedTherapistHeart() : "",
     meta = `${released(a) ? `<span class="event-history-status">${esc(status)}</span>` : ""}<span class="event-origin" title="Imported history">Imported</span>`;
-  return `<div class="calendar-event is-imported ${released(a) ? "is-released" : ""} ${a.status === "no_show" ? "is-no-show" : ""} ${width < 100 ? "is-overlapping" : ""} ${a.duration <= 30 ? "short" : ""} ${a.duration <= 15 ? "very-short" : ""}" role="button" tabindex="0" data-appointment="${esc(a.id)}" data-imported="true" style="top:${calendarTop(a.start)}px;height:${Math.max(4, calendarHeight(a.duration, 3))}px;left:calc(${left}% + 3px);width:calc(${width}% - 6px);--service:${color(a.color)}" ${label}>${calendarEventContent(a, { client, markers, meta })}</div>`;
+  return `<div class="calendar-event is-imported ${released(a) ? "is-released" : ""} ${a.status === "no_show" ? "is-no-show" : ""} ${width < 100 ? "is-overlapping" : ""}" role="button" tabindex="0" data-appointment="${esc(a.id)}" data-imported="true" style="top:${calendarTop(a.start)}px;height:${Math.max(4, calendarHeight(a.duration, 3))}px;left:calc(${left}% + 3px);width:calc(${width}% - 6px);--service:${color(a.color)}" ${label}>${calendarEventContent(a, { client, markers, meta })}</div>`;
 }
 
 export function calendarHistoryDetailsHTML(

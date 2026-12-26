@@ -1,3 +1,4 @@
+import { applySchema } from "./database-setup.mjs";
 // Idempotent additive migration. Keep synchronized with 0002_report_bonuses.sql.
 // Authenticated app requests may install these empty tables, so a deployment
 // never requires the owner to repeat terminal setup. Wrangler may apply the
@@ -59,16 +60,12 @@ const initialized = new WeakMap();
 export async function ensureReportSchema(db) {
   let pending = initialized.get(db);
   if (!pending) {
-    pending = db
-      .batch(
-        [...REPORT_SCHEMA, ...BONUS_PERIOD_SCHEMA].map((sql) =>
-          db.prepare(sql),
-        ),
-      )
-      .catch((error) => {
+    pending = applySchema(db, [...REPORT_SCHEMA, ...BONUS_PERIOD_SCHEMA]).catch(
+      (error) => {
         initialized.delete(db);
         throw error;
-      });
+      },
+    );
     initialized.set(db, pending);
   }
   await pending;

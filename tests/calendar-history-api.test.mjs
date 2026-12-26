@@ -522,7 +522,7 @@ test("Imported calendar projection uses real D1 source evidence, explicit mappin
   );
 
   await t.test(
-    "range and roles are validated; stale concurrent catalogue snapshots reject instead of mixing versions",
+    "range and roles are validated; names, links and records come from one moment",
     async () => {
       for (const range of [
         { from: "2026-02-30" },
@@ -547,8 +547,8 @@ test("Imported calendar projection uses real D1 source evidence, explicit mappin
         ).appointments.length,
         10,
       );
-      let changed = false;
-      const raced = {
+      const reads = [];
+      const watched = {
         prepare(query) {
           const statement = db.prepare(query);
           return {
@@ -560,22 +560,22 @@ test("Imported calendar projection uses real D1 source evidence, explicit mappin
           };
         },
         async batch(items) {
-          if (!changed && items[0].query.startsWith("SELECT h.id")) {
-            changed = true;
-            await db
-              .prepare(
-                "UPDATE therapists SET name='Changed concurrently' WHERE id='mapped-therapist'",
-              )
-              .run();
-          }
+          reads.push(items.map((item) => item.query).join(";"));
           return db.batch(items.map((item) => item.statement));
         },
       };
-      await assert.rejects(
-        loadCalendarHistory(raced, period, "owner"),
-        (e) => e.status === 409,
+      // One batch is one transaction, so a change by someone else is seen by
+      // all of it or by none of it.
+      await loadCalendarHistory(watched, period, "owner");
+      assert.deepEqual(
+        [
+          /FROM history_catalogue_links ORDER BY/,
+          /history_appointments_effective h/,
+          /SELECT id,name FROM therapists/,
+          /SELECT id,color FROM services/,
+        ].map((part) => reads.findIndex((read) => part.test(read))),
+        Array(4).fill(reads.length - 1),
       );
-      assert.equal(changed, true);
     },
   );
 

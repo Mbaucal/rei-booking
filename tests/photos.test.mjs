@@ -37,6 +37,7 @@ test("Private profile photos: processing, transactional storage and role boundar
       "massage-package-schema.mjs",
       "account-access.mjs",
       "account-access-schema.mjs",
+      "database-setup.mjs",
       "report-access.mjs",
       "report-access-schema.mjs",
       "tags.mjs",

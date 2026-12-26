@@ -1,3 +1,8 @@
+import {
+  applySchema,
+  changeSchema,
+  databaseObjects,
+} from "./database-setup.mjs";
 // Source history stays immutable. A later, reviewed client link is an overlay.
 const ARCHIVE_COLUMNS =
   "id,import_id,source,ref_hash,line_key,client_id,evidence_hash,source_status,completion_state,date,start_minute,duration,record_json,imported_at";
@@ -91,17 +96,17 @@ export function historyIdentityMigration() {
 
 const initialized = new WeakMap();
 async function shape(db) {
-  const results = await db.batch(
-    ["history_archive", "history_import_job_keys"].map((table) =>
-      db.prepare(`PRAGMA table_info(${table})`),
-    ),
+  const objects = await databaseObjects(db);
+  const tables = ["history_archive", "history_import_job_keys"].map((name) =>
+    objects.get(name),
   );
-  const archive = results[0].results.find(
-      (column) => column.name === "client_id",
+  if (!tables.every((sql) => /\bclient_id\s+TEXT\b/i.test(sql)))
+    throw new Error("History base schema is missing.");
+  return {
+    ready: !tables.some((sql) =>
+      /\bclient_id\s+TEXT\s+NOT\s+NULL\b/i.test(sql),
     ),
-    keys = results[1].results.find((column) => column.name === "client_id");
-  if (!archive || !keys) throw new Error("History base schema is missing.");
-  return { ready: !archive.notnull && !keys.notnull };
+  };
 }
 export async function ensureHistoryIdentitySchema(db) {
   let promise = initialized.get(db);
@@ -109,12 +114,12 @@ export async function ensureHistoryIdentitySchema(db) {
     promise = (async () => {
       const before = await shape(db);
       if (before.ready) {
-        await db.batch(HISTORY_IDENTITY_ADDITIONS.map((q) => db.prepare(q)));
+        await applySchema(db, HISTORY_IDENTITY_ADDITIONS);
         return;
       }
       // Every statement is repeat-safe as a complete atomic batch. Another
       // isolate may have read the old shape too; its rebuild preserves our rows.
-      await db.batch(historyIdentityMigration().map((q) => db.prepare(q)));
+      await changeSchema(db, historyIdentityMigration());
     })().catch((error) => {
       initialized.delete(db);
       throw error;

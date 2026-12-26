@@ -1,5 +1,6 @@
 import { ensureSalesSchema } from "./sales-schema.mjs";
 import { ensureRedemptionSchema } from "./redemption-schema.mjs";
+import { changeSchema, databaseObjects } from "./database-setup.mjs";
 
 // Additive only. Keep synchronized with migrations/0025_massage_packages.sql.
 const validateAllocation = `NEW.method='package' AND NOT EXISTS (
@@ -305,19 +306,19 @@ export async function ensureMassagePackageSchema(db) {
     pending = (async () => {
       await ensureSalesSchema(db);
       await ensureRedemptionSchema(db);
-      const [ledger, names, changes] = await db.batch([
-        db.prepare("PRAGMA table_info(massage_package_active_uses)"),
-        db.prepare("PRAGMA table_info(massage_package_names)"),
-        db.prepare("PRAGMA table_info(massage_package_changes)"),
-      ]);
+      const objects = await databaseObjects(db);
       const missing = [
-        ...(ledger.results.length
+        ...(objects.has("massage_package_active_uses")
           ? []
           : [...MASSAGE_PACKAGE_SCHEMA, ...MASSAGE_PACKAGE_LEDGER_SCHEMA]),
-        ...(names.results.length ? [] : MASSAGE_PACKAGE_NAME_SCHEMA),
-        ...(changes.results.length ? [] : MASSAGE_PACKAGE_CHANGE_SCHEMA),
+        ...(objects.has("massage_package_names")
+          ? []
+          : MASSAGE_PACKAGE_NAME_SCHEMA),
+        ...(objects.has("massage_package_changes")
+          ? []
+          : MASSAGE_PACKAGE_CHANGE_SCHEMA),
       ];
-      if (missing.length) await db.batch(missing.map((sql) => db.prepare(sql)));
+      if (missing.length) await changeSchema(db, missing);
     })().catch((error) => {
       initialized.delete(db);
       throw error;

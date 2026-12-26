@@ -1,3 +1,4 @@
+import { applySchema } from "./database-setup.mjs";
 // Temporary owner-scoped analysis only. These tables never contain accepted history.
 export const HISTORY_PREVIEW_SCHEMA = [
   `CREATE TABLE IF NOT EXISTS history_previews (
@@ -59,12 +60,10 @@ const initialized = new WeakMap();
 export async function ensureHistoryPreviewSchema(db) {
   let promise = initialized.get(db);
   if (!promise) {
-    promise = db
-      .batch(HISTORY_PREVIEW_SCHEMA.map((q) => db.prepare(q)))
-      .catch((e) => {
-        initialized.delete(db);
-        throw e;
-      });
+    promise = applySchema(db, HISTORY_PREVIEW_SCHEMA).catch((e) => {
+      initialized.delete(db);
+      throw e;
+    });
     initialized.set(db, promise);
   }
   await promise;

@@ -1,6 +1,6 @@
 # Calendar blocks
 
-The calendar displays a full local day, from 00:00 through 24:00. It opens near the salon's working day and can be scrolled to either midnight boundary. Empty-slot selection uses quarter-hour starts; appointment, block and note movement snaps to five minutes.
+The calendar displays a full local day, from 00:00 through 24:00. It opens at the first working hour or entry of the day, and today near the current time, and can be scrolled to either midnight boundary. Empty-slot selection uses quarter-hour starts; appointment, block and note movement snaps to five minutes.
 
 ## Use
 

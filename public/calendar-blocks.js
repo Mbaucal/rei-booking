@@ -104,11 +104,11 @@ export function calendarBlockLabel(block, role) {
 export function calendarBlockHTML(item, role) {
   const b = item.record,
     title = calendarBlockLabel(b, role);
-  const short = b.duration <= 15;
-  const preview = short && operator(role) && b.note ? b.note : title;
+  const short = calendarHeight(b.duration) < 32;
+  const preview = b.duration <= 15 && operator(role) && b.note ? b.note : title;
   const time = `${calendarTime(b.start)}–${calendarTime(b.start + b.duration)}`;
   const kind = b.blocksAvailability ? "Blocked time" : "Note only";
-  return `<button type="button" class="calendar-block ${b.blocksAvailability ? "is-blocking" : "is-note-only"}${short ? " is-short" : ""}${item.width < 100 ? " is-overlapping" : ""}" data-calendar-block="${escape(b.id)}" data-block-bed="${item.bed}" style="top:${calendarTop(b.start)}px;height:${calendarHeight(b.duration, 2)}px;left:calc(${item.left}% + 3px);width:calc(${item.width}% - 6px)" aria-label="${escape(`${kind}: ${title}. ${time}. ${b.duration} minutes.`)}"><span class="block-time"><span class="block-start">${calendarTime(b.start)}</span><span class="block-time-separator">–</span><span class="block-end">${calendarTime(b.start + b.duration)}</span></span><strong>${short ? `<span aria-hidden="true">${b.blocksAvailability ? "▧" : "✎"}</span> ` : ""}${escape(preview)}</strong><span class="block-kind"><span aria-hidden="true">${b.blocksAvailability ? "▧" : "✎"}</span> ${kind}</span>${operator(role) && b.note ? `<span class="block-note">${escape(b.note)}</span>` : ""}</button>`;
+  return `<button type="button" class="calendar-block ${b.blocksAvailability ? "is-blocking" : "is-note-only"}${short ? " is-short" : ""}${item.width < 100 ? " is-overlapping" : ""}" data-calendar-block="${escape(b.id)}" data-block-bed="${item.bed}" style="top:${calendarTop(b.start)}px;height:${calendarHeight(b.duration, 2)}px;left:calc(${item.left}% + 3px);width:calc(${item.width}% - 6px)" aria-label="${escape(`${kind}: ${title}. ${time}. ${b.duration} minutes.`)}"><span class="block-time"><span class="block-start">${calendarTime(b.start)}</span><span class="block-time-separator">–</span><span class="block-end">${calendarTime(b.start + b.duration)}</span></span><strong>${b.blocksAvailability ? "" : '<span aria-hidden="true">✎</span> '}${escape(preview)}</strong>${operator(role) && b.note ? `<span class="block-note">${escape(b.note)}</span>` : ""}</button>`;
 }
 
 export function calendarBlockDetailsHTML(block, { role, catalogue }) {

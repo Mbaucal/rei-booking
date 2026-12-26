@@ -60,6 +60,7 @@ test("calendar block migration is additive, repeatable, matches automatic schema
   const fake = {
     prepare: (sql) => sql,
     batch: async (list) => {
+      if (/FROM sqlite_schema/.test(list[0])) return [{ results: [] }];
       assert.deepEqual(list, CALENDAR_BLOCK_SCHEMA);
       if (++attempts === 1) throw new Error("transient schema failure");
     },

@@ -77,20 +77,30 @@ export function photoStatement(db, user, kind, id, p, afterEntity = false) {
       new Date().toISOString(),
     );
 }
+/** Which photos of one kind exist; without IDs, of everyone. */
+export async function readPhotoMetadata(db, kind, ids) {
+  const { results } = await db
+    .prepare(
+      `SELECT entity_id,version,jpeg IS NOT NULL AS present FROM profile_photos WHERE kind=?${ids ? ` AND entity_id IN (${ids.map(() => "?").join(",")})` : ""}`,
+    )
+    .bind(kind, ...(ids || []))
+    .all();
+  return results;
+}
 export async function addPhotoMetadata(db, kind, records) {
-  if (!records.length) return records;
   const meta = [];
   // Keep each statement below D1's bound-parameter limit, including kind.
-  for (let start = 0; start < records.length; start += 80) {
-    const chunk = records.slice(start, start + 80);
-    const page = await db
-      .prepare(
-        `SELECT entity_id,version,jpeg IS NOT NULL AS present FROM profile_photos WHERE kind=? AND entity_id IN (${chunk.map(() => "?").join(",")})`,
-      )
-      .bind(kind, ...chunk.map((r) => r.id))
-      .all();
-    meta.push(...page.results);
-  }
+  for (let start = 0; start < records.length; start += 80)
+    meta.push(
+      ...(await readPhotoMetadata(
+        db,
+        kind,
+        records.slice(start, start + 80).map((r) => r.id),
+      )),
+    );
+  return withPhotoMetadata(records, meta);
+}
+export function withPhotoMetadata(records, meta) {
   const byId = new Map(meta.map((r) => [r.entity_id, r]));
   return records.map((r) => ({
     ...r,
