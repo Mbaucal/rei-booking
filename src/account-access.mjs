@@ -103,7 +103,7 @@ export async function accountAccess(db, { userId = null, tokenHash = null }) {
     userId,
     tokenHash,
   );
-  return row ? accessOf(row) : {};
+  return row ? accessOf(row) : null;
 }
 export async function savedAccountPreview(db, tokenHash) {
   if (!(await databaseObjects(db)).has("account_previews")) return null;

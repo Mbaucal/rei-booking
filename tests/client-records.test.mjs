@@ -264,6 +264,21 @@ test("Client records Worker + D1: Instagram, named duplicates and a single large
         [ana, bea].sort(),
       );
       assert.equal((await accepted("/clients?q=@ana.TEST")).clients[0].id, ana);
+      const found = async (q) =>
+        (await accepted("/clients?q=" + encodeURIComponent(q))).clients.map(
+          ({ id }) => id,
+        );
+      // As the Instagram app shares a profile: longer than a LIKE pattern may be.
+      for (const link of [
+        "https://www.instagram.com/Ana.Test?igsh=MXFpY3Rpb25hbGxpbms5OA==&utm_source=qr",
+        "https://instagram.com/ana.test/",
+        "instagram.com/ana.test",
+      ])
+        assert.deepEqual(await found(link), [ana], link);
+      assert.deepEqual(await found("no such person ".repeat(6)), []);
+      // A sign that a database reads as "anything" is only a letter here.
+      for (const sign of ["%", "_", "ana_test"])
+        assert.deepEqual(await found(sign), [], sign);
       assert.equal(
         (
           await request(

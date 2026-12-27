@@ -465,6 +465,11 @@ test("Sales Worker + D1: atomic checkout, immutable gifts and independently addr
       const list = await request("/sales/vouchers?q=Formula");
       assert.equal(list.data.count, 2);
       assert.equal(list.data.totalCents, 740050);
+      const long = await request(
+        "/sales/vouchers?q=" + "Formula buyer ".repeat(5),
+      );
+      assert.equal(long.status, 200, "A long search is only a search");
+      assert.equal(long.data.count, 0);
       const csv = await rawRequest("/sales/vouchers.csv?q=Formula");
       assert.equal(csv.status, 200);
       assert.match(await csv.text(), /"'=Formula buyer"/);

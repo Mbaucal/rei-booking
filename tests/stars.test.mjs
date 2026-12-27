@@ -714,6 +714,8 @@ test("Stars and the account that sees only them on the real Worker + D1", async 
     assert.deepEqual(await found("vouchers", "100%"), [named.id]);
     assert.deepEqual(await found("vouchers", "l_f"), [named.id]);
     assert.deepEqual(await found("vouchers", "%_%"), []);
+    for (const section of ["bookings", "packages", "vouchers"])
+      assert.deepEqual(await found(section, "no such person ".repeat(6)), []);
     for (const query of [{ q: "x".repeat(101) }, { page: -1 }, { page: "a" }])
       await send(
         "info",

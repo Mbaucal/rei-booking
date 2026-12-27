@@ -1,5 +1,5 @@
 import { ensureClientContacts } from "./client-contacts.mjs";
-import { clientPhoneKey, integer, text } from "./domain.mjs";
+import { clientPhoneKey, contains, integer, text } from "./domain.mjs";
 import {
   ensureImportedAppointments,
   importedAppointment,
@@ -94,17 +94,16 @@ async function readList(db, section, params) {
   const { select, columns, phoneKey, order, view } = lists[section],
     q = text(params.get("q") || "", 100, "search", true),
     page = integer(Number(params.get("page") || 0), 0, 1000000, "page"),
-    phone = phoneKey && q && clientPhoneKey(q, { partial: true }),
     // A phone number is found however it is written.
     search = [
-      ...(q ? columns.map((column) => `${column} LIKE ?2 ESCAPE '\\'`) : []),
-      ...(phone ? [`${phoneKey} LIKE ?3`] : []),
+      ...columns.map((column) => contains(column, "?2")),
+      ...(phoneKey ? [contains(phoneKey, "?3")] : []),
     ],
-    rows = select + (search.length ? ` AND (${search.join(" OR ")})` : ""),
+    rows = select + (q ? ` AND (${search.join(" OR ")})` : ""),
     values = [
       belgradeToday(),
-      "%" + q.replace(/[\\%_]/g, "\\$&") + "%",
-      `%${phone}%`,
+      q,
+      clientPhoneKey(q, { partial: true }) || null,
       PAGE_SIZE,
       page * PAGE_SIZE,
     ],

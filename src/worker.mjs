@@ -67,6 +67,7 @@ import {
   clientPhone,
   clientPhoneKey,
   clientInput,
+  contains,
   therapistInput,
   workingHoursInput,
   serviceInput,
@@ -729,6 +730,9 @@ async function routes(request, env) {
     savedAccountPreview(db, tokenHash),
     accountAccess(db, { tokenHash }),
   ]);
+  // Signed out between the two answers. The account alone does not say what it
+  // may see.
+  if (!access) fail(401, "Please sign in.");
   Object.assign(principal, access);
   const effective = await resolveAccountPreview(db, principal, savedPreview);
   const user = effective.user;
@@ -942,21 +946,16 @@ async function routes(request, env) {
     requirePermission(user, "clients", "bookings", "vouchers", "packages");
     const q = (url.searchParams.get("q") || "").trim();
     if (q.length > 100) fail(400, "Search is too long.");
-    const normalized = clientPhoneKey(q, { partial: true });
+    const columns = ["c.name", "c.phone", "c.email"],
+      profile = q.match(
+        /^(?:https?:\/\/)?(?:www\.)?instagram\.com\/([^/?#]+)/i,
+      );
     const rows = await all(
       db,
-      "SELECT c.id,c.name,c.phone,c.email,c.note,c.version,c.created_at,COALESCE(i.instagram,'') AS instagram FROM clients c LEFT JOIN client_instagram i ON i.client_id=c.id WHERE c.name LIKE ? OR c.phone LIKE ? OR c.email LIKE ? OR (? IS NOT NULL AND c.phone_key LIKE ?) OR i.instagram LIKE ? ORDER BY c.name LIMIT 100",
-      "%" + q + "%",
-      "%" + q + "%",
-      "%" + q + "%",
-      normalized,
-      normalized ? "%" + normalized + "%" : null,
-      "%" +
-        q
-          .replace(/^@/, "")
-          .replace(/^https?:\/\/(www\.)?instagram\.com\//i, "")
-          .replace(/\/$/, "") +
-        "%",
+      `SELECT c.id,c.name,c.phone,c.email,c.note,c.version,c.created_at,COALESCE(i.instagram,'') AS instagram FROM clients c LEFT JOIN client_instagram i ON i.client_id=c.id WHERE ${[...columns, "c.phone_key", "i.instagram"].map((column) => contains(column)).join(" OR ")} ORDER BY c.name LIMIT 100`,
+      ...columns.map(() => q),
+      clientPhoneKey(q, { partial: true }) || null,
+      profile ? profile[1] : q.replace(/^@/, ""),
     );
     return json({
       clients: await addPhotoMetadata(

@@ -66,6 +66,13 @@ export function clientPhoneKey(value, { partial = false } = {}) {
 }
 export const defaultWeek = () =>
   Array.from({ length: 7 }, () => ({ enabled: true, start: 600, end: 1320 }));
+/**
+ * True where a column holds the searched text, in small or capital letters. LIKE
+ * would do the same, but the database refuses its patterns over 50 bytes, and a
+ * pasted link to a profile is often longer.
+ */
+export const contains = (column, value = "?") =>
+  `instr(lower(${column}),lower(${value}))>0`;
 export function clientInput(input) {
   const name = text(input.name, 100, "client name"),
     phone = clientPhone(input.phone),

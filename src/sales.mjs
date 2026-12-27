@@ -6,7 +6,7 @@ import {
 import { randomUUID, randomBytes } from "node:crypto";
 import { fail, digest, readJSON } from "./security.mjs";
 import { can, refusePermission, requirePermission } from "./permissions.mjs";
-import { text, integer, isoDate, clientInput } from "./domain.mjs";
+import { text, integer, isoDate, clientInput, contains } from "./domain.mjs";
 import { requireOpenDays } from "./reception-days.mjs";
 import { belgradeToday, csvCell } from "./reports.mjs";
 import { ensureSalesSchema } from "./sales-schema.mjs";
@@ -467,12 +467,11 @@ async function register(db, user, params, exporting = false, today = null) {
     `SELECT v.*,s.reference,s.buyer_name,s.buyer_email,s.payment_method,s.payment_reference,s.created_at AS sale_created_at,
 ${USED_ON}${starColumn(user, "voucher", "v.id")}
 FROM voucher_register v JOIN sales s ON s.id=v.sale_id
-WHERE (?='' OR v.code LIKE ? ESCAPE '\\' OR s.buyer_name LIKE ? ESCAPE '\\' OR v.recipient_name LIKE ? ESCAPE '\\')
+WHERE (?='' OR ${["v.code", "s.buyer_name", "v.recipient_name"].map((column) => contains(column)).join(" OR ")})
 AND (? IS NULL OR s.created_at>=datetime(?,'-1 day')) AND (? IS NULL OR s.created_at<=datetime(?,'+2 days'))
 ORDER BY s.created_at DESC,v.id DESC LIMIT 10001`,
     today,
-    q,
-    ...Array(3).fill("%" + q.replace(/[\\%_]/g, "\\$&") + "%"),
+    ...Array(4).fill(q),
     from,
     from,
     to,

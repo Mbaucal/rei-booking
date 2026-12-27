@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { digest, fail, readJSON, requireRole } from "./security.mjs";
-import { clientPhoneKey, email, phoneKey } from "./domain.mjs";
+import { clientPhoneKey, contains, email, phoneKey } from "./domain.mjs";
 import { ensureClientContacts, instagramHandle } from "./client-contacts.mjs";
 import { ensureClientTransferSchema } from "./client-transfer-schema.mjs";
 import { ensureHistoryPreviewSchema } from "./history-preview-schema.mjs";
@@ -724,18 +724,18 @@ async function searchClients(db, r, url) {
   const q = (url.searchParams.get("q") ?? "").trim(),
     index = pageIndex(url.searchParams.get("page") ?? "0");
   if (q.length > 100 || index > 2000) fail(400, "Use a shorter client search.");
-  const escaped = fold(q).replace(/[\\%_]/g, "\\$&"),
-    like = `%${escaped}%`;
+  const name = fold(q),
+    columns = ["phone_key", "name_key", "email_key", "instagram_key"];
   const [revision, results] = await db.batch([
     stmt(db, "SELECT revision FROM client_transfer_state WHERE id=1"),
     stmt(
       db,
-      `${clientSelect} WHERE c.id IN(SELECT client_id FROM history_preview_clients WHERE preview_id=? AND (name_key LIKE ? ESCAPE '\\' OR phone_key LIKE ? ESCAPE '\\' OR email_key LIKE ? ESCAPE '\\' OR instagram_key LIKE ? ESCAPE '\\')) ORDER BY c.name,c.id LIMIT 51 OFFSET ?`,
+      `${clientSelect} WHERE c.id IN(SELECT client_id FROM history_preview_clients WHERE preview_id=? AND (${columns.map((column) => contains(column)).join(" OR ")})) ORDER BY c.name,c.id LIMIT 51 OFFSET ?`,
       r.id,
-      like,
-      `%${clientPhoneKey(q, { partial: true }) ?? escaped}%`,
-      like,
-      like,
+      clientPhoneKey(q, { partial: true }) ?? name,
+      name,
+      name,
+      name,
       index * 50,
     ),
   ]);
