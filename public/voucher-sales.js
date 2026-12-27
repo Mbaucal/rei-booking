@@ -1,3 +1,4 @@
+import { fitAmounts } from "./display-text.js";
 import {
   HISTORY_PREVIEW_LIMITS,
   parseHistoryCSV,
@@ -68,7 +69,7 @@ const select = (name, label, choices, value) =>
     .join("")}</select></label>`;
 
 function table(title, columns, rows) {
-  return `<div class="table-wrap voucher-sales-table" tabindex="0" role="region" aria-label="${title}"><table><thead><tr>${columns.map((column) => `<th scope="col">${column}</th>`).join("")}</tr></thead><tbody>${rows}</tbody></table></div>`;
+  return `<div class="table-wrap voucher-sales-table" tabindex="0" role="region" aria-label="${title}"><table class="is-figures"><thead><tr>${columns.map((column) => `<th scope="col">${column}</th>`).join("")}</tr></thead><tbody>${rows}</tbody></table></div>`;
 }
 
 function voucherView(root, esc, money) {
@@ -176,8 +177,7 @@ export async function renderVoucherSales({
   isCurrent,
   download,
   initialFilters = {},
-  openReports,
-  openImports,
+  keepView,
 }) {
   const { $, safe, amount, count, dateText, show } = voucherView(
     root,
@@ -195,7 +195,6 @@ export async function renderVoucherSales({
     ? requestedSource
     : "all";
   root.innerHTML = `<div class="voucher-sales-view">
-    <div class="toolbar"><button class="btn" id="voucher-report-back" type="button">Back to Reports</button>${openImports ? '<button class="btn" id="voucher-report-imports" type="button">Imports</button>' : ""}</div>
     <form id="voucher-report-filter" class="report-controls">
       ${select("preset", "Period", periods, preset)}
       ${select("source", "Voucher sales source", sources, source)}
@@ -330,12 +329,14 @@ export async function renderVoucherSales({
       : "";
     $("voucher-report-results").innerHTML =
       `${unknown}<section aria-label="Voucher sales by source">${sourceTable}</section><section aria-labelledby="voucher-report-days-title"><h3 id="voucher-report-days-title">Daily voucher sales</h3>${dailyTable}</section>${packageSection}`;
+    root.querySelectorAll(".report-metrics").forEach(fitAmounts);
   }
   async function loadReport() {
     if (!isCurrent() || !filter.reportValidity()) return;
     const sequence = ++reportSequence;
     resetReport("Loading sales…", true);
     const values = new FormData(filter);
+    keepView(Object.fromEntries(values));
     const query = new URLSearchParams(values).toString();
     try {
       const report = await api(`/reports/vouchers?${query}`);
@@ -354,8 +355,6 @@ export async function renderVoucherSales({
     $("voucher-report-results").setAttribute("aria-busy", false);
   }
 
-  $("voucher-report-back").onclick = () => openReports();
-  if (openImports) $("voucher-report-imports").onclick = () => openImports();
   filter.onchange = () => {
     reportSequence++;
     dateControls();
@@ -400,7 +399,7 @@ export function renderVoucherImport({
     esc,
     money,
   );
-  root.innerHTML = `<div class="toolbar"><button class="btn" id="voucher-import-back" type="button">Back to Imports</button></div>
+  root.innerHTML = `<div class="toolbar"><button class="btn" id="voucher-import-back" type="button">← Back to Imports</button></div>
     <section class="report-access-panel voucher-import" id="voucher-import" aria-label="Import historical voucher sales">
       <p class="hint">Use a UTF-8 CSV in RSD with one row per sold voucher. Map a stable sale reference, sale date, and the amount actually paid. For refunds and voids, use 0 when none was recorded and leave unknown amounts blank. Imported rows appear in reports only.</p>
       <form id="voucher-import-file-form" class="report-controls">

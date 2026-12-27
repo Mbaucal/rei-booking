@@ -80,7 +80,6 @@ export function renderMassagePackages({
   showStar,
   closeDrawer,
   toast,
-  openVouchers,
   packageRequests = { issue: null, visits: new Map() },
 }) {
   const $ = (id) => document.getElementById(id);
@@ -94,10 +93,8 @@ export function renderMassagePackages({
     loadVersion = 0;
   const pendingVisits = packageRequests.visits;
 
-  root.innerHTML = `<div class="sales-heading"><div><p class="eyebrow">Sales</p><h2>Massage packages</h2></div><div class="sales-actions">${openVouchers ? '<button class="btn" type="button" id="package-back-vouchers">Gift vouchers</button>' : ""}<button class="btn primary" type="button" id="package-issue" disabled>Issue package</button></div></div>
-<div class="toolbar package-register-toolbar"><label>Find package<input type="search" id="package-filter" placeholder="Client, package name or ID" maxlength="100"></label><button type="button" class="btn" id="package-refresh">Refresh</button></div>
+  root.innerHTML = `<div class="toolbar package-register-toolbar"><input type="search" id="package-filter" aria-label="Find package" placeholder="Search client, package name or ID" maxlength="100"><button type="button" class="btn" id="package-refresh">Refresh</button><button class="btn primary" type="button" id="package-issue" disabled>Issue package</button></div>
 <p class="hint" role="status" id="package-count"></p><p class="hint" id="package-sales-total" hidden></p><p class="error" role="alert" id="package-list-error" hidden></p><div id="package-register"></div>`;
-  if (openVouchers) $("package-back-vouchers").onclick = openVouchers;
   $("package-issue").onclick = () => openForm();
   $("package-filter").oninput = drawRegister;
   $("package-refresh").onclick = () => void load();
@@ -155,7 +152,14 @@ export function renderMassagePackages({
                 : "";
             return `<li><button class="package-register-row${item.voided ? " is-voided" : ""}" type="button" data-package-id="${esc(item.id)}" aria-label="Manage package ${esc(item.code)} for ${esc(item.buyerName)} · ${esc(packageName(item))} · ${esc(item.remaining)} of ${esc(item.total)} massages remaining${esc(closed)}${item.starred ? " · starred" : ""}">
                 <span class="package-row-identity"><strong>${esc(item.buyerName)}${starMark(item)}</strong><span data-package-title>${esc(packageName(item))}</span><span class="package-row-id">ID <span>${esc(item.code)}</span></span></span>
-                <span class="package-row-details"><span>${servicesFor(item).map(esc).join(" · ")}</span>${item.shared.length ? `<span>Shared with ${item.shared.map((person) => `${esc(person.name)} · up to ${esc(person.limit)}`).join(", ")}</span>` : ""}<span class="package-row-payment">${item.sale ? `<span class="package-row-amount">${esc(saleAmount(item.sale.amountCents))}</span> · ${esc(paymentMethods[item.sale.paymentMethod])}` : "Sale —"}${esc(closed)}</span></span>
+                <span class="package-row-details"><span>${servicesFor(item)
+                  .map(
+                    (name) =>
+                      `<span class="package-row-treatment">${esc(name)}</span>`,
+                  )
+                  .join(
+                    " · ",
+                  )}</span>${item.shared.length ? `<span>Shared with ${item.shared.map((person) => `${esc(person.name)} · up to ${esc(person.limit)}`).join(", ")}</span>` : ""}<span class="package-row-payment">${item.sale ? `<span class="package-row-amount">${esc(saleAmount(item.sale.amountCents))}</span> · ${esc(paymentMethods[item.sale.paymentMethod])}` : "Sale —"}${esc(closed)}</span></span>
                 <span class="package-row-balance${item.remaining === 0 ? " is-depleted" : ""}"><strong>${esc(balance)}</strong><span>${esc(note)}</span></span><span class="package-row-chevron" aria-hidden="true"></span>
               </button></li>`;
           })

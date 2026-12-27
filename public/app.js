@@ -1,4 +1,6 @@
 import { mountAccountAccess } from "./team-access.js";
+import { mountTimeOff, nextTimeOff } from "./time-off.js";
+import { keepPlace, openPlace } from "./keep-place.js";
 import {
   bonusFieldsHTML,
   bonusRateText,
@@ -108,6 +110,7 @@ import {
   readPageLocation,
   writePageLocation,
 } from "./navigation.js";
+import { pageTabs, voucherReportAddress } from "./page-tabs.js";
 import {
   calendarDayPath,
   dropFirstAnswers,
@@ -221,6 +224,8 @@ let state = {
     page: "calendar",
     date: today(),
     mode: calendarModes[calendarLayoutKey],
+    // The open tab, the period and what is chosen from the lists of the page.
+    view: {},
     ...emptyCalendar(),
     clients: [],
     version: 0,
@@ -402,6 +407,7 @@ function showSignIn() {
   $("signed-role").textContent = "";
   $("app").hidden = true;
   $("mobile-navigation").hidden = true;
+  document.title = "Rei Booking";
   delete $("app").dataset.page;
   $("login-screen").hidden = false;
 }
@@ -757,6 +763,7 @@ async function enterApp(session, { page = null } = {}) {
   $("toast").hidden = true;
   $("toast").textContent = "";
   $("page-content").textContent = "";
+  $("page-tabs").hidden = true;
   $("app-error").hidden = true;
   $("app-error").textContent = "";
   state = {
@@ -779,6 +786,11 @@ async function enterApp(session, { page = null } = {}) {
   $("mobile-add").hidden = !can("bookings");
   $("login-screen").hidden = true;
   $("app").hidden = false;
+  if (!state.mustChangePassword && !state.preview?.unavailable) {
+    // The title and the tabs belong to the page that opens, also while it loads.
+    const first = page ? { page } : openRoute();
+    showPageFrame(first.page, first.view);
+  }
   showSignedAccount();
   $("change-password").hidden = !!state.preview;
   $("account-preview-banner").hidden = !state.preview;
@@ -859,6 +871,16 @@ const changedPermissions = (session) =>
     $("drawer").open ||
     calendarReschedule?.isActive() ||
     Boolean($("complete-sale"));
+// Gifts in the cart are lost with the page, so leaving them takes a second word.
+// So does a sale on its way to the server: its confirmation would be missed.
+const filledCart = () => document.querySelector(".cart-items article"),
+  leaveCart = () =>
+    !filledCart() ||
+    window.confirm(
+      $("complete-sale").disabled
+        ? "This sale is still being saved. Leave anyway?"
+        : "Leave this unsaved cart?",
+    );
 async function refreshSessionContext() {
   if (!state.user || signingOut) return;
   if (sessionRefreshPromise) return sessionRefreshPromise;
@@ -936,16 +958,18 @@ function showAppError(error) {
 async function loadCatalogue() {
   state.catalogue = await api("/catalogue");
 }
-async function restorePageLocation({ opening = false } = {}) {
-  if (!state.user || state.mustChangePassword || state.preview?.unavailable)
-    return;
-  const layout = calendarLayout();
-  const route = readPageLocation(location.hash, {
+const openRoute = () =>
+  readPageLocation(location.hash, {
     user: state.user,
     compact: mobileCalendarMedia.matches,
     date: today(),
-    mode: calendarModes[layout],
+    mode: calendarModes[calendarLayout()],
   });
+async function restorePageLocation({ opening = false } = {}) {
+  if (!state.user || state.mustChangePassword || state.preview?.unavailable)
+    return;
+  const layout = calendarLayout(),
+    route = openRoute();
   if (route.page === "calendar") {
     state.date = route.date;
     state.mode = route.mode;
@@ -955,8 +979,70 @@ async function restorePageLocation({ opening = false } = {}) {
   await setPage(route.page, null, {
     replace: true,
     reportId: route.reportId,
+    view: route.view,
     opening,
   });
+}
+const pageTitles = {
+  calendar: "Calendar",
+  starred: "Starred",
+  dashboard: "Dashboard",
+  reports: "Reports",
+  "report-imports": "Reports",
+  "voucher-reports": "Reports",
+  "voucher-import": "Import gift voucher sales",
+  monthly: "Reports",
+  "report-access": "Reports",
+  sales: "Sales",
+  clients: "Clients",
+  "client-transfer": "Import clients",
+  "history-preview": "Import appointment history",
+  "history-salon": "Set up from history",
+  "history-links": "Link imported clients",
+  team: "Team",
+  services: "Treatments",
+  users: "Accounts",
+};
+// What stands around a page: its title, its place in the menu and its tabs.
+function showPageFrame(page, view) {
+  const title = pageTitles[page];
+  $("app").dataset.page = page;
+  $("page-title")
+    .closest(".page-top")
+    .classList.toggle("calendar-page-top", page === "calendar");
+  $("page-title").textContent = title;
+  document
+    .querySelectorAll("nav [data-page]")
+    .forEach((b) =>
+      b.classList.toggle("active", b.dataset.page === mainNavigationPage(page)),
+    );
+  updateMobileNavigation(page);
+  const tab = showPageTabs(pageTabs({ page, view, user: state.user }), title);
+  // Several open tabs of the browser, and its history, tell the pages apart.
+  document.title = [tab, title, "Rei Booking"].filter(Boolean).join(" · ");
+}
+// The tabs stay in place while the page below them changes.
+function showPageTabs(list, title) {
+  const strip = $("page-tabs");
+  strip.hidden = !list.length;
+  strip.setAttribute("aria-label", title);
+  strip.replaceChildren(
+    ...list.map(({ id, name, href, current }) => {
+      const link = document.createElement("a");
+      Object.assign(link, { id, href, textContent: name });
+      if (current) {
+        link.className = "active";
+        link.setAttribute("aria-current", "page");
+      }
+      return link;
+    }),
+  );
+  // On a phone the open one can be further along the row.
+  const open = strip.querySelector(".active");
+  if (open)
+    strip.scrollLeft =
+      open.offsetLeft - (strip.clientWidth - open.offsetWidth) / 2;
+  return open?.textContent;
 }
 async function setPage(page, initialFilters = null, navigation = {}) {
   if (
@@ -971,19 +1057,13 @@ async function setPage(page, initialFilters = null, navigation = {}) {
   historyPreviewCleanup = null;
   disposeCalendarUI();
   state.page = page;
+  state.view = navigation.view || {};
   writePageLocation(
     { ...state, reportId: navigation.reportId },
     navigation.replace,
   );
-  updateMobileNavigation();
-  $("app").dataset.page = page;
-  $("page-title")
-    .closest(".page-top")
-    .classList.toggle("calendar-page-top", page === "calendar");
-  $("page-title").parentElement.classList.toggle(
-    "calendar-page-heading",
-    page === "calendar",
-  );
+  showPageFrame(page, state.view);
+  openPlace();
   // A menu opened while the app was loading stays open over its first page.
   const menu = $("drawer-content").querySelector(
     ".mobile-menu-list, .mobile-add-menu, #password-form",
@@ -991,31 +1071,19 @@ async function setPage(page, initialFilters = null, navigation = {}) {
   if (!(navigation.opening && menu)) closeDrawer();
   state.version++;
   $("app-error").hidden = true;
-  $("page-title").textContent = {
-    calendar: "Calendar",
-    starred: "Starred",
-    dashboard: "Dashboard",
-    reports: "Reports",
-    "report-imports": "Imports",
-    "voucher-reports": "Voucher and package sales",
-    "voucher-import": "Import gift voucher sales",
-    monthly: "Reports",
-    "report-access": "Google Sheets / API",
-    sales: "Sales",
-    clients: "Clients",
-    "client-transfer": "Client import",
-    "history-preview": "Appointment history",
-    "history-salon": "Set up from history",
-    "history-links": "Link imported clients",
-    team: "Team",
-    services: "Treatments",
-    users: "Accounts",
-  }[page];
-  document
-    .querySelectorAll("nav [data-page]")
-    .forEach((b) =>
-      b.classList.toggle("active", b.dataset.page === mainNavigationPage(page)),
-    );
+  // What the page shows now is what a refresh opens again. Back returns to the
+  // tab before, not through every filter.
+  const shown = state.version,
+    keepView = (view) => {
+      if (state.version !== shown || !state.user) return;
+      const sameTab = view.tab === state.view.tab;
+      state.view = view;
+      writePageLocation(state, sameTab);
+      if (!sameTab) openPlace();
+      const vouchers = $("report-vouchers");
+      if (page === "reports" && vouchers)
+        vouchers.href = voucherReportAddress(view);
+    };
   try {
     if (page === "calendar") {
       state.calendarDataDate = null;
@@ -1029,6 +1097,8 @@ async function setPage(page, initialFilters = null, navigation = {}) {
         api,
         esc,
         today,
+        section: state.view.tab,
+        keepView,
         isCurrent: () => state.version === version && !!state.user,
         onOpen: openStarred,
       });
@@ -1041,7 +1111,6 @@ async function setPage(page, initialFilters = null, navigation = {}) {
         esc,
         stamp,
         isCurrent: () => state.version === version && owner(),
-        back: () => setPage("reports"),
       });
     } else if (page === "monthly") {
       const version = state.version;
@@ -1057,7 +1126,7 @@ async function setPage(page, initialFilters = null, navigation = {}) {
           catalogue: state.catalogue,
           isCurrent: () => state.version === version && owner(),
           download: downloadReport,
-          openReports: () => setPage("reports"),
+          tapRows,
         },
         initialFilters,
         navigation.reportId || null,
@@ -1077,12 +1146,12 @@ async function setPage(page, initialFilters = null, navigation = {}) {
           isCurrent: () => state.version === version && can("reports"),
           download: downloadReport,
           initialFilters,
+          view: state.view,
+          keepView,
           openReports: (filters) => setPage("reports", filters),
           openVoucherReports: (filters) => setPage("voucher-reports", filters),
           ...(owner() && {
-            openImports: () => setPage("report-imports"),
             openMonthly: (filters) => setPage("monthly", filters),
-            openReportAccess: () => setPage("report-access"),
           }),
         },
         page === "dashboard",
@@ -1098,9 +1167,8 @@ async function setPage(page, initialFilters = null, navigation = {}) {
         isCurrent: () => state.version === version && can("reports"),
         download: (query) =>
           downloadReport(query, "/api/reports/vouchers.csv?"),
-        initialFilters,
-        openReports: () => setPage("reports"),
-        ...(owner() && { openImports: () => setPage("report-imports") }),
+        initialFilters: initialFilters || state.view,
+        keepView,
       });
     } else if (page === "report-imports") {
       renderReportImports();
@@ -1127,6 +1195,8 @@ async function setPage(page, initialFilters = null, navigation = {}) {
         stamp,
         today,
         packageRequests,
+        view: state.view,
+        keepView,
         isCurrent: () => state.version === version && operator(),
         showDrawer,
         showStar,
@@ -1190,9 +1260,7 @@ async function setPage(page, initialFilters = null, navigation = {}) {
   }
 }
 function renderReportImports() {
-  $("page-content").innerHTML =
-    `<div class="toolbar"><a class="btn" id="imports-back" href="#page=reports">← Back to Reports</a></div>
-    <div class="cards report-import-cards">
+  $("page-content").innerHTML = `<div class="cards report-import-cards">
       <section class="report-access-panel"><h2>Clients</h2><p class="hint">Bring in client profiles from a CSV.</p><a class="btn" id="client-import" href="#page=client-transfer">Import clients</a></section>
       <section class="report-access-panel"><h2>Appointment history</h2><p class="hint">Review a CSV of past appointments and match it to clients.</p><a class="btn" id="history-preview-open" href="#page=history-preview">Import appointment history</a></section>
       <section class="report-access-panel"><h2>Gift voucher sales</h2><p class="hint">Add historical voucher sales to your reports.</p><a class="btn" id="voucher-import-open" href="#page=voucher-import">Import gift voucher sales</a></section>
@@ -1244,8 +1312,8 @@ function resources(mode = state.mode) {
       : state.catalogue.rooms.map((r) => ({ ...r, kind: "room" }))),
   ];
 }
-function updateMobileNavigation() {
-  const activePage = mainNavigationPage(state.page);
+function updateMobileNavigation(page) {
+  const activePage = mainNavigationPage(page);
   $("mobile-navigation")
     .querySelectorAll("[data-mobile-page]")
     .forEach((button) => {
@@ -1307,6 +1375,7 @@ function mobileAddMenu() {
     await firstPage;
     if (!current()) return;
     closeDrawer();
+    if (!leaveCart()) return;
     const ready =
         state.page !== "calendar" ? setPage("calendar") : Promise.resolve(),
       version = state.version,
@@ -2172,8 +2241,6 @@ function eventHTML(a, r, layout, colours) {
   return `<div class="calendar-event is-native${width < 100 ? " is-overlapping" : ""}" role="button" tabindex="0" data-appointment="${esc(a.id)}" style="top:${calendarTop(a.start)}px;height:${calendarHeight(a.duration, 3)}px;left:calc(${left}% + 3px);width:calc(${width}% - 6px);--service:${esc(calendarTreatmentColour(a.color))}" ${label}>${calendarEventContent(a, { client, markers, meta: `${dot}<span class="event-room">${esc(resource)}</span>` })}</div>`;
 }
 function updateClock() {
-  const p = dateParts();
-  $("clock").textContent = `${p.hour}:${p.minute} · Belgrade`;
   if ($("calendar-today-floating"))
     $("calendar-today-floating").hidden =
       state.date === today() || !!calendarReschedule?.isActive();
@@ -3705,7 +3772,7 @@ async function renderClients() {
         return;
       state.clients = data.clients;
       $("client-results").innerHTML = data.clients.length
-        ? `<div class="table-wrap"><table class="list-table"><thead><tr><th>Client</th><th>Phone</th><th>Email / Instagram</th><th></th></tr></thead><tbody>${data.clients.map((c) => `<tr><td><div class="name-cell">${avatar("clients", c, esc)}<strong>${esc(c.name)}</strong></div></td><td>${esc(c.phone)}</td><td>${[c.email, c.instagram && `@${c.instagram}`].filter(Boolean).map(esc).join("<br>")}</td><td><button class="btn" data-profile="${esc(c.id)}">Profile</button></td></tr>`).join("")}</tbody></table></div><p class="hint">Up to 100 matching clients. Use search to narrow the list.</p>`
+        ? `<div class="table-wrap"><table class="list-table"><thead><tr><th>Client</th><th>Phone</th><th>Email / Instagram</th><th></th></tr></thead><tbody>${data.clients.map((c) => `<tr><td><div class="name-cell">${avatar("clients", c, esc)}<strong>${esc(c.name)}</strong></div></td><td>${esc(c.phone)}</td><td class="contact">${[c.email, c.instagram && `@${c.instagram}`].filter(Boolean).map(esc).join("<br>")}</td><td><button class="btn" data-profile="${esc(c.id)}">Profile</button></td></tr>`).join("")}</tbody></table></div><p class="hint">Up to 100 matching clients. Use search to narrow the list.</p>`
         : '<div class="empty"><h2>No clients found</h2><p>Add a client or leave a booking as Walk-in.</p></div>';
       document
         .querySelectorAll("[data-profile]")
@@ -3917,7 +3984,7 @@ async function renderTeam() {
                 .map((d, i) => (d.enabled ? "" : weekdays[i]))
                 .filter(Boolean)
                 .join(", ") || "None set"
-            }${t.timeOff.length ? `<br>${t.timeOff.length} dated ${t.timeOff.length === 1 ? "day" : "days"} off` : ""}${t.bonus ? `<br>Bonus: <span data-team-bonus="${esc(t.id)}">${esc(bonusRateText(t.bonus, money))}</span>` : ""}</p><button class="btn" data-team="${esc(t.id)}">${edit ? "Edit team member" : "Change working hours"}</button></article>`,
+            }${timeOffLine(nextTimeOff(t.timeOff, today()))}${t.bonus ? `<br>Bonus: <span data-team-bonus="${esc(t.id)}">${esc(bonusRateText(t.bonus, money))}</span>` : ""}</p><button class="btn" data-team="${esc(t.id)}">${edit ? "Edit team member" : "Change working hours"}</button></article>`,
         )
         .join("") ||
       `<div class="empty"><h2>Your team starts here</h2><p>${edit ? "Add therapist profiles before booking." : "Ask the owner to add therapist profiles."}</p></div>`
@@ -3932,8 +3999,8 @@ async function renderTeam() {
 }
 const weeklyHoursFields = (week) =>
   `<h3 class="form-section">Weekly working hours</h3>${[1, 2, 3, 4, 5, 6, 0].map((d) => `<div class="weekly-row"><label><input type="checkbox" name="day-${d}" ${week[d].enabled ? "checked" : ""}>${weekdays[d]}</label><input name="start-${d}" type="time" value="${clock(week[d].start)}" step="300" required aria-label="Start on day ${d}"><span>–</span><input name="end-${d}" type="time" value="${clock(week[d].end)}" step="300" required aria-label="End on day ${d}"></div>`).join("")}`;
-const timeOffFields = (dates = []) =>
-  `<h3 class="form-section">Time off</h3><label><span>Dates · one YYYY-MM-DD date per line</span><textarea name="timeOff" rows="3">${esc(dates.join("\n"))}</textarea></label><p class="hint">Existing bookings must be moved before changing availability that would conflict with them.</p>`;
+const timeOffFields = `<h3 class="form-section">Time off</h3><div id="time-off"></div><p class="hint">Bookings on a day off, or outside the working hours, have to be moved first.</p>`,
+  timeOffLine = (text) => (text ? `<br>${esc(text)}` : "");
 const readWorkingHours = (fd) => ({
   weekly: weekdays.map((_, d) => ({
     enabled: fd.has("day-" + d),
@@ -3946,8 +4013,9 @@ function workingHoursDialog(t) {
   showDrawer(
     t.name,
     "Working hours",
-    `<form id="hours-form">${weeklyHoursFields(t.weekly)}${timeOffFields(t.timeOff)}${errorBox()}</form>`,
+    `<form id="hours-form">${weeklyHoursFields(t.weekly)}${timeOffFields}${errorBox()}</form>`,
   );
+  mountTimeOff($("time-off"), t.timeOff, { today: today() });
   bindForm(
     "hours-form",
     async (fd, current) => {
@@ -3967,8 +4035,9 @@ function teamDialog(t = null) {
   showDrawer(
     t ? "Edit team member" : "New team member",
     "Team",
-    `<form id="team-form"><div id="team-photo-editor"></div><div class="fields">${input("name", "Display name", t?.name, "text", 'required maxlength="70"')}${input("fullName", "Full name", t?.fullName)}${input("phone", "Phone", t?.phone, "tel")}${input("email", "Contact email (optional)", t?.email, "email")}<label class="wide"><span>Owner note</span><textarea name="note" maxlength="2000">${esc(t?.note || "")}</textarea></label></div><label class="check"><input name="active" type="checkbox" ${t?.active !== false ? "checked" : ""}>Active therapist</label>${weeklyHoursFields(week)}${t ? "" : `<h3 class="form-section">Bonus</h3>${bonusFieldsHTML()}<p class="hint">Earned bonuses appear in Reports. You can change the bonus later, from any date.</p>`}${timeOffFields(t?.timeOff)}${errorBox()}</form><div id="team-bonus"></div><div id="team-access"></div>`,
+    `<form id="team-form"><div id="team-photo-editor"></div><div class="fields">${input("name", "Display name", t?.name, "text", 'required maxlength="70"')}${input("fullName", "Full name", t?.fullName)}${input("phone", "Phone", t?.phone, "tel")}${input("email", "Contact email (optional)", t?.email, "email")}<label class="wide"><span>Owner note</span><textarea name="note" maxlength="2000">${esc(t?.note || "")}</textarea></label></div><label class="check"><input name="active" type="checkbox" ${t?.active !== false ? "checked" : ""}>Active therapist</label>${weeklyHoursFields(week)}${t ? "" : `<h3 class="form-section">Bonus</h3>${bonusFieldsHTML()}<p class="hint">Earned bonuses appear in Reports. You can change the bonus later, from any date.</p>`}${timeOffFields}${errorBox()}</form><div id="team-bonus"></div><div id="team-access"></div>`,
   );
+  mountTimeOff($("time-off"), t?.timeOff, { today: today() });
   const epoch = sessionEpoch,
     opening = drawerEpoch,
     isCurrent = () =>
@@ -4137,7 +4206,7 @@ async function renderUsers() {
   ]);
   if (state.page !== "users") return;
   $("page-content").innerHTML =
-    `<div class="toolbar"><p class="hint">Use a username or email to sign in. Team access can also be edited in Team.</p><button class="btn primary" id="user-add">+ Account</button></div><div class="table-wrap"><table class="list-table"><thead><tr><th>Name</th><th>Email or username</th><th>Role</th><th>Access</th><th></th></tr></thead><tbody>${users.map((u) => `<tr><td>${esc(u.name)}${u.id === state.user.id ? ' <small class="hint">Your account</small>' : ""}</td><td>${esc(u.login || u.email)}</td><td>${esc(accountRole(u))}</td><td>${u.active ? "Enabled" : "No access"}</td><td><button class="btn" data-user-edit="${esc(u.id)}">Edit access</button></td></tr>`).join("")}</tbody></table></div>${permissionSetsHTML(permissions, esc)}`;
+    `<div class="toolbar"><p class="hint">Use a username or email to sign in. Team access can also be edited in Team.</p><button class="btn primary" id="user-add">+ Account</button></div><div class="table-wrap"><table class="list-table"><thead><tr><th>Name</th><th>Email or username</th><th>Role</th><th>Access</th><th></th></tr></thead><tbody>${users.map((u) => `<tr><td>${esc(u.name)}${u.id === state.user.id ? ' <small class="hint">Your account</small>' : ""}</td><td class="contact">${esc(u.login || u.email)}</td><td>${esc(accountRole(u))}</td><td>${u.active ? "Enabled" : "No access"}</td><td><button class="btn" data-user-edit="${esc(u.id)}">Edit access</button></td></tr>`).join("")}</tbody></table></div>${permissionSetsHTML(permissions, esc)}`;
   $("user-add").onclick = () => userDialog();
   document.querySelectorAll("[data-user-edit]").forEach((button) => {
     button.onclick = () => userDialog(button.dataset.userEdit);
@@ -4279,7 +4348,8 @@ $("mobile-more").onclick = mobileMenu;
 $("mobile-add").onclick = mobileAddMenu;
 document.addEventListener("click", (event) => {
   const button = event.target.closest?.("[data-mobile-page]");
-  if (button && state.user) void setPage(button.dataset.mobilePage);
+  if (button && state.user && leaveCart())
+    void setPage(button.dataset.mobilePage);
 });
 window.addEventListener("resize", scheduleCalendarLayoutSync);
 for (const eventName of ["pointerup", "pointercancel"])
@@ -4289,7 +4359,15 @@ for (const eventName of ["pointerup", "pointercancel"])
 mobileCalendarMedia.addEventListener("change", scheduleCalendarLayoutSync);
 document
   .querySelectorAll("nav [data-page]")
-  .forEach((b) => (b.onclick = () => setPage(b.dataset.page)));
+  .forEach((b) => (b.onclick = () => leaveCart() && setPage(b.dataset.page)));
+$("page-tabs").onclick = (event) => {
+  const tab = event.target.closest("a");
+  if (!tab || event.metaKey || event.ctrlKey || event.shiftKey) return;
+  // The address of the open tab is no news for the browser: start it afresh.
+  if (tab.hash !== location.hash) return;
+  event.preventDefault();
+  if (leaveCart()) restorePageLocation().catch(showAppError);
+};
 window.addEventListener("focus", () => {
   if (state.user) refreshSessionContext().catch(showAppError);
 });
@@ -4300,8 +4378,13 @@ document.addEventListener("visibilitychange", () => {
 setInterval(updateClock, 15000);
 // Links and the Back button work while the first page is still loading.
 window.addEventListener("hashchange", () => {
+  if (!leaveCart()) return writePageLocation(state);
   void restorePageLocation().catch(showAppError);
 });
+window.addEventListener("beforeunload", (event) => {
+  if (filledCart()) event.preventDefault();
+});
+keepPlace();
 try {
   await enterApp(await api("/session"));
 } catch (error) {

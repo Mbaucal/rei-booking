@@ -1,6 +1,6 @@
 # Rei Booking
 
-Current implementation release, **0.25.0** — 27 December 2026.
+Current implementation release, **0.26.0** — 27 December 2026.
 
 An English-language internal booking application for Rei Thailand Massage. This is a working development slice with a real server and persistent database. The test Worker is deployed, the database tables exist, and the owner confirmed successful hosted sign-in. This is **not the complete approved product**. The approved v11 prototype remains the reference for the remaining screens and workflows.
 
@@ -23,7 +23,7 @@ An English-language internal booking application for Rei Thailand Massage. This 
 
 - Dashboard → Open detailed reports keeps the displayed period, source and comparison, with previous detail-only filters cleared. Client profiles show lifetime Rei booking counts and all appointments in pages of 50, including records older than the former 500-row cutoff. These display fixes do not change stored bookings or reporting rules.
 
-- Refresh restores the current page. Calendar refresh also keeps its selected date and resource view; browser Back/Forward and existing monthly-report links remain supported. Navigation URLs contain no client details or unsaved forms.
+- **A refresh stays where you were.** The open page and its tab come back, with the chosen period, filters and place on the page: vouchers or packages in Sales, each part of Reports, the date and view of the calendar. The browser tab names the open page. Back and Forward move between the tabs and return to the same place in a list, and a filled sales cart asks before it is left. Navigation URLs contain no client details, searches or unsaved forms.
 
 - **Sales → Gift vouchers**: sold register, search/date filters, the owner's CSV, treatment/custom-amount cart and atomic checkout with an optional buyer.
 - Voucher code lookup from Sales/Calendar, completed-appointment use, partial amount balances, exact treatment entitlements and auditable corrections. See [voucher use](docs/voucher-redemption.md).
@@ -39,7 +39,7 @@ An English-language internal booking application for Rei Thailand Massage. This 
 - Private client/team photo upload, preview, replace/remove/undo and persistent avatars in profiles, lists, booking details and calendar headers. See [profile photos](docs/profile-photos.md).
 - Client records with notes, Instagram profile links, name/phone/email/Instagram search and visit history. Named duplicate warnings and profile/use-existing actions protect entry from Clients, Calendar and Sales; therapist views still omit client identities.
 - Owner client CSV import of one file up to 50,000 rows / 25 MiB, automatic resumable upload parts, explicit column mapping, preview/selection, duplicate and conflict checks, atomic repeat-safe confirmation; all-client CSV export with optional notes. See [client transfer](docs/client-transfer.md).
-- Therapist profiles, weekly hours and dated time off, independent of login accounts.
+- Therapist profiles, weekly hours and dated time off, independent of login accounts. Days off are picked from a calendar, one day or several in a row, and the team card shows the next ones.
 - Treatment variants with duration, price and calendar colour.
 - Distinct treatment-family colours across durations, stronger calendar-card contrast and editable palette swatches with a preview in Treatments. Untouched history-created default colours are initialized once without overwriting manual choices. See [treatment colours and review notes](docs/treatment-colours.md).
 - An empty treatment catalogue explains the setup requirement and gives the owner a direct Add treatment route from Calendar. Reception is directed to the owner. Services and prices are entered explicitly, with no automatic sample records.

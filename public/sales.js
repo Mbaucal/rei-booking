@@ -21,7 +21,7 @@ const issueDate = new Intl.DateTimeFormat("en-CA", {
 });
 // Per-visit state stays inside this view and is discarded on navigation/sign-out.
 export async function renderSales(ctx) {
-  if (!ctx.can("vouchers")) {
+  if (!ctx.can("vouchers") || ctx.view.tab === "packages") {
     renderMassagePackages(ctx);
     return;
   }
@@ -33,6 +33,7 @@ export async function renderSales(ctx) {
     stamp,
     today,
     isCurrent,
+    keepView,
     showDrawer,
     showStar,
     closeDrawer,
@@ -46,7 +47,12 @@ export async function renderSales(ctx) {
     catalogue = [],
     cart = [],
     page = 0,
-    filters = { q: "", from: "", to: "", view: "net" },
+    filters = {
+      q: "",
+      from: ctx.view.from || "",
+      to: ctx.view.to || "",
+      view: ctx.view.view || "net",
+    },
     buyerMode = "walkin",
     buyer = null,
     newBuyer = { name: "", phone: "", email: "", instagram: "", note: "" },
@@ -193,22 +199,12 @@ export async function renderSales(ctx) {
   async function list() {
     const n = ++view;
     closeDrawer();
-    root.innerHTML = `<div class="sales-heading"><div><p class="eyebrow">Sales</p><h2>Gift vouchers</h2><p class="hint">Find an issued gift, view its sale or send it to the recipient.</p></div><div class="sales-actions">${ctx.can("packages") ? button("sales-massage-packages", "Massage packages") : ""}${ctx.can("bookings") ? button("redeem-voucher", "Use voucher") : ""}${button("voucher-design", "Voucher design")}${button("new-sale", "New sale", true)}</div></div>
+    keepView(history ? filters : {});
+    root.innerHTML = `<div class="toolbar"><p class="hint">Find an issued gift, view its sale or send it to the recipient.</p>${ctx.can("bookings") ? button("redeem-voucher", "Use voucher") : ""}${button("voucher-design", "Voucher design")}${button("new-sale", "New sale", true)}</div>
 <form id="voucher-filters" class="sales-filters${history ? "" : " is-search"}">${field("q", "Search code, buyer or recipient", filters.q, "search", 'maxlength="100"')}${history ? `<div class="more-filters" id="voucher-more">${field("from", "Sold from", filters.from, "date")}${field("to", "Sold through", filters.to, "date")}<label>Show<select name="view"><option value="net"${choice(filters.view, "net")}>Net sales</option><option value="all"${choice(filters.view, "all")}>All records</option></select></label></div>` : ""}<button class="btn primary" type="submit">Search</button>${history ? `${moreFiltersButton("voucher-more-toggle", "voucher-more")}${button("voucher-export", "Export CSV")}` : filters.q ? button("voucher-search-clear", "Today’s sales") : ""}</form>
 ${history ? '<p class="hint">Dates select the original sale period. Totals include all later adjustments to those sales. Net sales hides vouchers with zero net value.</p>' : `<h3 class="sales-today-heading">${filters.q ? "Vouchers found" : "Today’s voucher sales"}</h3>`}${errorHTML}<p class="hint" id="voucher-count" role="status">Loading vouchers…</p><div class="table-wrap" id="voucher-register"></div><div class="sales-actions" id="voucher-pages"></div>`;
     if ($("redeem-voucher")) $("redeem-voucher").onclick = () => useVoucher();
     $("new-sale").onclick = () => startSale().catch(err);
-    if ($("sales-massage-packages"))
-      $("sales-massage-packages").onclick = () => {
-        const packageView = ++view;
-        drawerVersion++;
-        closeDrawer();
-        renderMassagePackages({
-          ...ctx,
-          isCurrent: () => isCurrent() && packageView === view,
-          openVouchers: () => list().catch(err),
-        });
-      };
     $("voucher-design").onclick = () => editDesign().catch(err);
     const search = (values) => {
       filters = { ...filters, ...values, q: values.q.trim() };
@@ -289,13 +285,14 @@ ${history ? '<p class="hint">Dates select the original sale period. Totals inclu
     checkoutPayload = null;
     paymentMethod = "cash";
     paymentReference = "";
+    keepView({ tab: "new-sale" });
     renderCart();
   }
   function renderCart() {
     buyerMatches = null;
-    root.innerHTML = `<div class="sales-heading"><div><p class="eyebrow">Sales / New sale</p><h2>A thoughtful gift</h2></div>${button("back-to-sales", "Back to vouchers")}</div>
+    root.innerHTML = `<div class="sales-heading"><h2>New sale</h2>${button("back-to-sales", "Back to vouchers")}</div>
 <div class="sale-layout"><section class="sale-panel"><h3>Choose a gift</h3><p class="hint">Treatment prices come from your current menu.</p>${field("catalogueSearch", "Find a massage", "", "search", 'id="catalogue-search"')}
-<div class="voucher-catalogue" id="voucher-catalogue">${catalogue.map((s) => `<button class="voucher-option" type="button" data-service="${e(s.id)}"><span class="eyebrow">Massage voucher</span><strong>${e(s.name)}</strong><span>${s.duration} min · ${money(s.priceCents)}</span></button>`).join("")}<button type="button" class="voucher-option custom" id="custom-voucher"><span class="eyebrow">Any amount</span><strong>Custom gift value</strong><span>Choose an amount in RSD</span></button></div>${catalogue.length ? "" : '<p class="hint">Add priced treatments in Treatments to sell massage vouchers.</p>'}</section>
+<div class="voucher-catalogue" id="voucher-catalogue">${catalogue.map((s) => `<button class="voucher-option" type="button" data-service="${e(s.id)}"><strong>${e(s.name)}</strong><span>${s.duration} min · ${money(s.priceCents)}</span></button>`).join("")}<button type="button" class="voucher-option custom" id="custom-voucher"><strong>Custom gift value</strong><span>Choose an amount in RSD</span></button></div>${catalogue.length ? "" : '<p class="hint">Add priced treatments in Treatments to sell massage vouchers.</p>'}</section>
 <section class="sale-panel cart-panel"><h3>Your cart <span class="badge">${cart.length}</span></h3>
 <div class="cart-items">${cart.length ? cart.map((v, i) => `<article><div><strong>${e(v.serviceName)}${starMark(v)}</strong><small>${v.duration ? `${v.duration} min · ` : ""}${money(v.priceCents)}</small><small>For ${e(v.recipientName || "Gift recipient")}</small>${v.code ? `<small>Code ${e(v.code)}</small>` : ""}</div><div>${button("edit-cart-" + i, "Edit")}${button("remove-cart-" + i, "Remove")}</div></article>`).join("") : '<p class="hint">Select a massage or a custom amount to begin.</p>'}</div>
 <label>Buyer<select id="buyer-mode"><option value="walkin"${choice(buyerMode, "walkin")}>Walk-in / no client linked</option><option value="existing"${choice(buyerMode, "existing")}>Existing client</option><option value="new"${choice(buyerMode, "new")}>Add new client</option></select></label>
@@ -559,7 +556,8 @@ ${codeField(v.code)}
   async function showSale(sale) {
     ++view;
     closeDrawer();
-    root.innerHTML = `<div class="sales-heading"><div><p class="eyebrow">Sale details</p><h2>${e(sale.reference)}</h2><p class="hint">${e(stamp(sale.createdAt))} · ${e(sale.buyerName || "Walk-in buyer")}</p></div>${button("back-to-sales", "Gift vouchers")}</div>
+    keepView({});
+    root.innerHTML = `<div class="sales-heading"><div><h2>Sale ${e(sale.reference)}</h2><p class="hint">${e(stamp(sale.createdAt))} · ${e(sale.buyerName || "Walk-in buyer")}</p></div>${button("back-to-sales", "Back to vouchers")}</div>
 <section class="sale-panel"><div class="sale-total"><span>${e(paymentLabel(sale.paymentMethod))}${sale.paymentReference ? ` · ${e(sale.paymentReference)}` : ""}</span><strong>${money(sale.totalCents)}</strong></div>
 ${sale.voidedCents || sale.refundedCents ? `<p class="hint">Original payment ${money(sale.totalCents)} · Voided ${money(sale.voidedCents)} · Refunded ${money(sale.refundedCents)} · Net sale ${money(sale.netCents)}.</p>` : ""}${sale.vouchers.some((v) => v.status === "issued") ? '<p class="hint">Open a voucher to print it or copy its gift link.</p>' : ""}<div class="voucher-catalogue">${sale.vouchers.map((v) => `<button class="voucher-option" data-voucher="${e(v.id)}"><span class="eyebrow">${e(v.code)}</span><strong>${e(v.serviceName)}${starPlace(v, e)}</strong><span>${v.duration ? `${v.duration} min · ` : ""}${money(v.priceCents)}</span><span>For ${e(v.recipientName || "Gift recipient")}</span><span>${e(labelStatus(v.status))}</span></button>`).join("")}</div></section>${errorHTML}`;
     $("back-to-sales").onclick = () => list().catch(err);
@@ -953,5 +951,5 @@ ${settings.emailReady ? "" : '<p class="hint">Sending will be available once ema
       }
     };
   }
-  await list();
+  await (ctx.view.tab === "new-sale" ? startSale() : list());
 }

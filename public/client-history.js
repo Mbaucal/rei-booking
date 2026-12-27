@@ -75,7 +75,7 @@ export function renderClientHistoryPage(
       ? `<div id="client-history-source-net-sales"><p class="client-history-total">Imported source net sales · <strong>${safe(sourceAmounts.join(" · ") || "Unavailable")}</strong></p>${unavailableMoneyRows ? `<p class="hint">${count(unavailableMoneyRows)} eligible ${unavailableMoneyRows === 1 ? "record" : "records"} without an available amount.</p>` : ""}</div>`
       : "";
   return `<section class="client-history-section" aria-label="Imported appointment history">
-    <header><p class="eyebrow">PREVIOUS BOOKING SYSTEMS</p><h3>Imported appointment history</h3></header>
+    <h3>Imported appointment history</h3>
     <div id="client-history-summary"><p class="client-history-total"><strong>${count(data.visitCount)}</strong> imported ${data.visitCount === 1 ? "visit" : "visits"}</p><p class="hint">${count(data.total)} imported ${data.total === 1 ? "record" : "records"}</p><div class="client-history-statuses" aria-label="Status counts across this client's imported history">${statuses.map((item) => `<span class="client-history-status-count"><strong>${count(item.count)}</strong> ${safe(item.status ?? "Unknown status")}</span>`).join("")}</div>${sourceNetSales}</div>
     ${limited ? '<p class="hint">The list starts today. Earlier visits are not open to your account.</p>' : ""}
     <p id="client-history-loading" class="hint" role="status" hidden>Loading history…</p><div id="client-history-error" class="client-history-error" role="alert" hidden></div>

@@ -24,7 +24,7 @@ export function renderHistorySalon({
     `${item.name}${item.duration ? ` · ${item.duration} min` : ""}${item.active === false || item.active === 0 ? " · Inactive" : ""}`;
   root.innerHTML = `<section class="history-preview history-salon">
     <div class="history-topline"><button class="btn" id="salon-back">← Back to history</button><span class="history-badge">Use saved history</span></div>
-    <h2>Set up your salon from history</h2><p class="history-lead">Review therapist names and treatment prices, then save once. Your imported visits already appear in Reports. No need to upload the CSV again.</p>
+    <p class="history-lead">Review therapist names and treatment prices, then save once. Your imported visits already appear in Reports. No need to upload the CSV again.</p>
     <p id="salon-error" class="error" role="alert" hidden></p>
     <div id="salon-content"><p role="status">Reading saved history…</p></div>
   </section>`;
