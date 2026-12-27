@@ -203,6 +203,17 @@ function operationalVoucherView(row) {
   return voucher;
 }
 const saleDate = (time) => belgradeToday(new Date(time));
+// Reception finds every voucher that still has value, and those sold, issued,
+// used or closed today. The rest is history: it opens by the complete code only.
+const USED_ON =
+  "EXISTS(SELECT 1 FROM voucher_redemptions r WHERE r.voucher_id=v.id AND r.redeemed_on=?) AS used_today";
+const receptionFinds = (row, today, code) =>
+  row.available_cents > 0 ||
+  row.used_today === 1 ||
+  [row.sale_created_at, row.issued_at, row.closed_at].some(
+    (time) => time && saleDate(time) === today,
+  ) ||
+  (typeof code === "string" && row.code === code.trim().toUpperCase());
 
 async function saleDetail(db, id, today = null, optional = false) {
   const sale = await one(db, "SELECT * FROM sales WHERE id=?", id);
@@ -223,11 +234,9 @@ ORDER BY CASE WHEN code GLOB 'R-[0-9]*' AND code=printf('R-%05d',CAST(substr(cod
       reference: sale.reference,
       buyerId: sale.buyer_id,
       buyerName: sale.buyer_name,
+      buyerEmail: sale.buyer_email,
       paymentMethod: sale.payment_method,
-      ...(!today && {
-        buyerEmail: sale.buyer_email,
-        paymentReference: sale.payment_reference,
-      }),
+      ...(!today && { paymentReference: sale.payment_reference }),
       totalCents: sale.total_cents,
       netCents: vouchers.reduce((sum, v) => sum + v.net_sale_cents, 0),
       voidedCents: vouchers.reduce(
@@ -422,8 +431,10 @@ function filters(params) {
 }
 async function register(db, params, exporting = false, today = null) {
   const { q, from: requestedFrom, to: requestedTo, view } = filters(params),
-    from = today || requestedFrom,
-    to = today || requestedTo,
+    // Reception lists only today's sales; a search looks through every day.
+    onlyToday = today && !q ? today : null,
+    from = onlyToday || requestedFrom,
+    to = onlyToday || requestedTo,
     page = exporting
       ? 0
       : integer(Number(params.get("page") || 0), 0, 1000000, "page");
@@ -431,16 +442,18 @@ async function register(db, params, exporting = false, today = null) {
     today &&
     [requestedFrom, requestedTo].some((date) => date && date !== today)
   )
-    fail(403, "The voucher register is available for today only.");
+    fail(403, "Only the owner can list the sales of other days.");
   // UTC timestamps are converted to Belgrade dates in JS so DST and sale dates agree with the UI.
   // Date conversion is applied after a bounded indexed fetch; too-large exports fail explicitly.
   const candidate = await all(
     db,
-    `SELECT v.*,s.reference,s.buyer_name,s.buyer_email,s.payment_method,s.payment_reference,s.created_at AS sale_created_at
+    `SELECT v.*,s.reference,s.buyer_name,s.buyer_email,s.payment_method,s.payment_reference,s.created_at AS sale_created_at,
+${USED_ON}
 FROM voucher_register v JOIN sales s ON s.id=v.sale_id
 WHERE (?='' OR v.code LIKE ? ESCAPE '\\' OR s.buyer_name LIKE ? ESCAPE '\\' OR v.recipient_name LIKE ? ESCAPE '\\')
 AND (? IS NULL OR s.created_at>=datetime(?,'-1 day')) AND (? IS NULL OR s.created_at<=datetime(?,'+2 days'))
 ORDER BY s.created_at DESC,v.id DESC LIMIT 10001`,
+    today,
     q,
     ...Array(3).fill("%" + q.replace(/[\\%_]/g, "\\$&") + "%"),
     from,
@@ -456,10 +469,14 @@ ORDER BY s.created_at DESC,v.id DESC LIMIT 10001`,
   const rows = candidate
     .filter((r) => {
       const date = saleDate(r.sale_created_at);
-      return (!from || date >= from) && (!to || date <= to);
+      return (
+        (!from || date >= from) &&
+        (!to || date <= to) &&
+        (!today || receptionFinds(r, today, q))
+      );
     })
     .map((r) => ({
-      ...voucherView(r, Boolean(today)),
+      ...(today ? operationalVoucherView(r) : voucherView(r)),
       reference: r.reference,
       soldAt: r.sale_created_at,
       buyerName: r.buyer_name,
@@ -470,13 +487,21 @@ ORDER BY s.created_at DESC,v.id DESC LIMIT 10001`,
       }),
     }));
   const visible =
-    view === "all" ? rows : rows.filter((v) => v.netSaleCents > 0);
-  return {
+    today || view === "all" ? rows : rows.filter((v) => v.netSaleCents > 0);
+  // A complete code leads the list, however many other vouchers contain it.
+  const exact = visible.findIndex((v) => v.code === q.toUpperCase());
+  if (exact > 0) visible.unshift(...visible.splice(exact, 1));
+  const result = {
     vouchers: exporting ? visible : visible.slice(page * 50, page * 50 + 50),
     count: visible.length,
-    recordCount: rows.length,
     page,
     view,
+  };
+  // What the salon earned in total stays with the owner.
+  if (today) return result;
+  return {
+    ...result,
+    recordCount: rows.length,
     totalCents: rows.reduce((sum, r) => sum + r.netSaleCents, 0),
     originalCents: rows.reduce(
       (sum, r) => sum + (r.status === "replaced" ? 0 : r.priceCents),
@@ -562,13 +587,13 @@ function vouchersCSV(rows) {
   );
 }
 async function findVoucher(db, id, today, code) {
-  const row = await one(db, "SELECT * FROM voucher_register WHERE id=?", id);
-  if (
-    !row ||
-    (today &&
-      saleDate(row.issued_at) !== today &&
-      (typeof code !== "string" || row.code !== code.trim().toUpperCase()))
-  )
+  const row = await one(
+    db,
+    `SELECT v.*,${USED_ON} FROM voucher_register v WHERE v.id=?`,
+    today,
+    id,
+  );
+  if (!row || (today && !receptionFinds(row, today, code)))
     fail(404, "Voucher not found. Check the complete code.");
   return row;
 }
@@ -679,18 +704,16 @@ export async function salesRoutes(request, env, user) {
         today,
       ),
     );
+  // A page opened before 0.24.0 still asks for the checkout options.
   if (
     ["/api/sales/settings", "/api/sales/checkout-options"].includes(path) &&
     method === "GET"
   ) {
-    const options = path === "/api/sales/checkout-options";
-    if (!options) requireRole(user, "owner");
     const settings = await one(
       db,
       "SELECT * FROM voucher_settings WHERE id='default'",
     );
     const design = settings ? JSON.parse(settings.design_json) : DEFAULT_DESIGN;
-    if (options) return json({ design });
     return json({
       design,
       version: settings?.version || 0,
@@ -699,7 +722,6 @@ export async function salesRoutes(request, env, user) {
     });
   }
   if (path === "/api/sales/settings" && method === "PUT") {
-    requireRole(user, "owner");
     const body = await readJSON(request, 8192),
       design = designInput(body.design),
       version = integer(body.version, 0, 100000000, "design version"),
@@ -768,7 +790,6 @@ ON CONFLICT(id) DO UPDATE SET design_json=excluded.design_json,version=voucher_s
     /^\/api\/sales\/vouchers\/([^/]+)(\/print|\/email-preview)?$/,
   );
   if (voucher) {
-    if (voucher[2] === "/email-preview") requireRole(user, "owner");
     const row = await findVoucher(db, voucher[1], today, voucherCode);
     const value = today ? operationalVoucherView(row) : voucherView(row);
     if (voucher[2] === "/print" && method === "GET")
@@ -791,21 +812,19 @@ ON CONFLICT(id) DO UPDATE SET design_json=excluded.design_json,version=voucher_s
         voucher: value,
         ...(await saleDetail(db, row.sale_id, today, Boolean(today))),
         preview: voucherContent(value, env.APP_ORIGIN),
-        deliveries: today
-          ? []
-          : (
-              await all(
-                db,
-                "SELECT * FROM voucher_deliveries WHERE voucher_id=? ORDER BY created_at DESC",
-                row.id,
-              )
-            ).map((d) => ({
-              ...deliveryView(d),
-              canSend:
-                !value.closure &&
-                value.status === "issued" &&
-                deliveryView(d).canSend,
-            })),
+        deliveries: (
+          await all(
+            db,
+            "SELECT * FROM voucher_deliveries WHERE voucher_id=? ORDER BY created_at DESC",
+            row.id,
+          )
+        ).map((d) => ({
+          ...deliveryView(d),
+          canSend:
+            !value.closure &&
+            value.status === "issued" &&
+            deliveryView(d).canSend,
+        })),
         redemptions: await redemptionHistory(
           db,
           "voucher_id",
@@ -814,15 +833,17 @@ ON CONFLICT(id) DO UPDATE SET design_json=excluded.design_json,version=voucher_s
         ),
       });
   }
-  const delivery = path.match(/^\/api\/sales\/deliveries\/([^/]+)$/);
-  if (delivery && method === "GET") {
-    requireRole(user, "owner");
+  const delivery = path.match(/^\/api\/sales\/deliveries\/([^/]+)(\/send)?$/);
+  if (delivery && method === (delivery[2] ? "POST" : "GET")) {
     const row = await one(
       db,
       "SELECT d.*,c.kind AS closure_kind FROM voucher_deliveries d LEFT JOIN voucher_changes c ON c.voucher_id=d.voucher_id WHERE d.id=?",
       delivery[1],
     );
     if (!row) fail(404, "Email preview not found.");
+    await findVoucher(db, row.voucher_id, today, voucherCode);
+    if (delivery[2])
+      return json({ delivery: await sendDelivery(db, env, user, row.id) });
     const saved = JSON.parse(row.payload_json);
     return json({
       delivery: {
@@ -832,11 +853,6 @@ ON CONFLICT(id) DO UPDATE SET design_json=excluded.design_json,version=voucher_s
       preview: { html: saved.html, text: saved.text },
       from: saved.from,
     });
-  }
-  const send = path.match(/^\/api\/sales\/deliveries\/([^/]+)\/send$/);
-  if (send && method === "POST") {
-    requireRole(user, "owner");
-    return json({ delivery: await sendDelivery(db, env, user, send[1]) });
   }
   fail(404, "Sales action not found.");
 }

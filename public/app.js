@@ -84,7 +84,6 @@ import { renderMonthly } from "./monthly.js";
 import { avatar, mountPhotoEditor } from "./photos.js";
 import { openVoucherRedemption } from "./voucher-redemption.js";
 import { renderReports } from "./reports.js";
-import { renderReceptionToday } from "./reception-today.js";
 import { renderVoucherImport, renderVoucherSales } from "./voucher-sales.js";
 import { renderReportAccess } from "./report-access.js";
 import { renderSales } from "./sales.js";
@@ -287,7 +286,12 @@ async function api(path, { method = "GET", body, signal } = {}) {
     !(path === "/account-preview" && method === "DELETE") &&
     !(path === "/logout" && method === "POST")
   ) {
-    throw new Error("Preview is read-only. Return to Owner to make changes.");
+    // A refusal like the server's own, so no form offers to send it again.
+    const error = new Error(
+      "Preview is read-only. Return to Owner to make changes.",
+    );
+    error.status = 403;
+    throw error;
   }
   const epoch = sessionEpoch,
     requestVersion = authRequestEpoch;
@@ -950,14 +954,6 @@ async function setPage(page, initialFilters = null, navigation = {}) {
         initialFilters,
         navigation.reportId || null,
       );
-    } else if (page === "reports" && state.user.role === "reception") {
-      const version = state.version;
-      await renderReceptionToday({
-        root: $("page-content"),
-        api,
-        isCurrent: () =>
-          state.version === version && state.user?.role === "reception",
-      });
     } else if (page === "reports" || page === "dashboard") {
       const version = state.version;
       await renderReports(
@@ -3759,8 +3755,16 @@ function teamDialog(t = null) {
 async function renderServices() {
   await loadCatalogue();
   if (state.page !== "services") return;
+  // Reception reads the price list; the owner also edits it.
+  const edit = owner(),
+    services = state.catalogue.services.filter((s) => edit || s.active);
   $("page-content").innerHTML =
-    `<div class="toolbar"><p class="hint">Each duration and price is a treatment variant.</p><button class="btn" id="service-history">Set up from history</button><button class="btn primary" id="service-add">+ Treatment</button></div><div class="table-wrap"><table class="list-table"><thead><tr><th>Treatment</th><th>Duration</th><th>Price</th><th>Status</th><th></th></tr></thead><tbody>${state.catalogue.services.map((s) => `<tr><td><span style="color:${esc(s.color)}">●</span> ${esc(s.name)}</td><td>${s.duration} min</td><td>${money(s.priceCents)}</td><td>${s.active ? "Active" : "Archived"}</td><td><button class="btn" data-service="${esc(s.id)}">Edit</button></td></tr>`).join("")}</tbody></table></div>`;
+    `<div class="toolbar"><p class="hint">${edit ? "Each duration and price is a treatment variant." : "Current treatments with their duration and price. The owner changes this list."}</p>${edit ? '<button class="btn" id="service-history">Set up from history</button><button class="btn primary" id="service-add">+ Treatment</button>' : ""}</div>${
+      services.length || edit
+        ? `<div class="table-wrap"><table class="list-table${edit ? "" : " is-read-only"}"><thead><tr><th>Treatment</th><th>Duration</th><th>Price</th>${edit ? "<th>Status</th><th></th>" : ""}</tr></thead><tbody>${services.map((s) => `<tr><td><span style="color:${esc(s.color)}">●</span> ${esc(s.name)}</td><td>${s.duration} min</td><td>${money(s.priceCents)}</td>${edit ? `<td>${s.active ? "Active" : "Archived"}</td><td><button class="btn" data-service="${esc(s.id)}">Edit</button></td>` : ""}</tr>`).join("")}</tbody></table></div>`
+        : '<div class="empty"><h3>No treatments yet</h3><p>Ask the owner to add treatments with their prices.</p></div>'
+    }`;
+  if (!edit) return;
   $("service-history").onclick = () => setPage("history-salon");
   $("service-add").onclick = () => serviceDialog();
   document

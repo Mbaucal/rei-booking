@@ -871,23 +871,24 @@ try {
         f.role = role;
         await openApp(page);
         await page.locator("#calendar-grid").waitFor();
+        const owned =
+          "#history-preview-open,#history-salon-open,#team-history,#service-history";
         if (role === "reception") {
+          await navigate(page, "services");
+          await page.locator("#page-content .list-table").waitFor();
+          assert.equal(await page.locator(owned).count(), 0);
           await navigate(page, "clients");
           await page.locator("#client-search").waitFor();
         }
-        assert.equal(
-          await page
-            .locator(
-              "#history-preview-open,#history-salon-open,#team-history,#service-history",
-            )
-            .count(),
-          0,
-        );
+        assert.equal(await page.locator(owned).count(), 0);
         await page.locator("#mobile-more").click();
         assert.equal(
           await page
             .locator(
-              "#drawer [data-mobile-page=services],#drawer [data-mobile-page=team]",
+              "#drawer [data-mobile-page=team]" +
+                (role === "reception"
+                  ? ""
+                  : ",#drawer [data-mobile-page=services]"),
             )
             .count(),
           0,

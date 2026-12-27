@@ -69,6 +69,7 @@ function balanceLabel({ remaining, total, voided, refundedCents }) {
 
 export function renderMassagePackages({
   root,
+  role,
   api,
   esc,
   stamp,
@@ -81,6 +82,10 @@ export function renderMassagePackages({
   packageRequests = { issue: null, visits: new Map() },
 }) {
   const $ = (id) => document.getElementById(id);
+  // Reception gets the packages in use, records only today's visits and does
+  // not see what all the sales add up to.
+  const reception = role === "reception",
+    visitLabel = reception ? "Record today’s visit" : "Record manual visit";
   let packages = [],
     services = [],
     loadVersion = 0;
@@ -132,7 +137,7 @@ export function renderMassagePackages({
     const sales = found.filter((item) => item.sale && !item.voided),
       corrected = found.some((item) => item.voided || item.refundedCents),
       salesTotal = $("package-sales-total");
-    salesTotal.hidden = !found.length;
+    salesTotal.hidden = reception || !found.length;
     salesTotal.textContent = sales.length
       ? `Recorded package sales: ${saleAmount(sales.reduce((sum, item) => sum + netSale(item), 0))} across ${sales.length} of ${found.length} shown${corrected ? ", after refunds and voids" : ""}.`
       : "No sale amounts recorded for the packages shown.";
@@ -152,7 +157,7 @@ export function renderMassagePackages({
               </button></li>`;
           })
           .join("")}</ul>`
-      : `<div class="empty"><h3>${search ? "No matching packages" : "No packages issued"}</h3></div>`;
+      : `<div class="empty"><h3>${search ? "No matching packages" : reception ? "No packages in use" : "No packages issued"}</h3>${reception ? "<p>Finished packages are open only to the owner.</p>" : ""}</div>`;
     $("package-register")
       .querySelectorAll("[data-package-id]")
       .forEach((button) => {
@@ -163,7 +168,7 @@ export function renderMassagePackages({
       });
   }
 
-  function rememberPackage({ uses, changes, ...item }) {
+  function rememberPackage({ uses, earlierUses, changes, ...item }) {
     const previous = packages.find(({ id }) => id === item.id);
     if (previous && JSON.stringify(previous) === JSON.stringify(item)) return;
     loadVersion++;
@@ -204,13 +209,13 @@ export function renderMassagePackages({
   function checklistHTML() {
     return `<section class="package-checklist" id="package-checklist" aria-labelledby="package-use-heading">
       <div class="package-checklist-heading"><div><h3 id="package-use-heading" tabindex="-1">Massage checklist</h3><p class="hint" id="package-balance" role="status"></p></div><button class="btn" type="button" id="package-usage-refresh">Refresh</button></div>
-      <p class="hint">Linked bookings appear automatically. Use a manual entry for a visit outside those bookings.</p>
+      <p class="hint">Linked bookings appear automatically. Use a manual entry for a visit${reception ? " today" : ""} outside those bookings.${reception ? " Dates of earlier visits are open only to the owner." : ""}</p>
       <p class="error" id="package-usage-error" role="alert" hidden></p>
       <p class="hint" id="package-usage-status" role="status"></p>
       <form class="sales-form package-manual-form" id="package-use-form" hidden>
-        <fieldset id="package-use-fields"><legend>Record manual visit</legend><div class="form-grid">
+        <fieldset id="package-use-fields"><legend>${visitLabel}</legend><div class="form-grid">
         <label>Client who used the massage<select name="clientId" required></select></label>
-        <label>Visit date<input type="date" name="date" max="${esc(today())}" required></label></div></fieldset>
+        ${reception ? "" : `<label>Visit date<input type="date" name="date" max="${esc(today())}" required></label>`}</div></fieldset>
         <div class="sales-actions"><button class="btn primary" type="submit" id="package-use-submit">Check off visit</button><button class="btn" type="button" id="package-use-cancel">Cancel entry</button></div>
       </form>
       <ol class="package-use-list" id="package-checklist-rows"></ol>
@@ -235,7 +240,7 @@ export function renderMassagePackages({
     list.innerHTML = changes
       .map(
         (change) =>
-          `<li><strong>${change.kind === "void" ? "Voided" : `Refunded ${esc(saleAmount(change.amountCents))} · ${esc(paymentMethods[change.paymentMethod])}`}</strong><span>${esc(change.reason)}</span><small>${esc(change.actorName)} · ${esc(stamp(change.createdAt))} · ${esc(massages(change.units))} closed</small></li>`,
+          `<li><strong>${change.kind === "void" ? "Voided" : `Refunded ${esc(saleAmount(change.amountCents))} · ${esc(paymentMethods[change.paymentMethod])}`}</strong><span>${esc(change.reason)}</span><small>${change.actorName ? `${esc(change.actorName)} · ` : ""}${esc(stamp(change.createdAt))} · ${esc(massages(change.units))} closed</small></li>`,
       )
       .join("");
     const canVoid = remaining === total || (!sale && remaining > 0);
@@ -503,20 +508,27 @@ ${
         nameInput.parentElement.hidden =
         save.hidden =
           detail.voided === true;
-      $("package-checklist").hidden =
-        detail.voided && !detail.uses.some((use) => use.consumesUse);
 
       const uses = item.uses || [];
       const reserved = (use) =>
         use.status === "booked" || use.status === "confirmed";
-      const activeUses = uses.filter((use) => use.consumesUse);
+      // Reception gets only the number of earlier visits, so they come first.
+      const activeUses = [
+        ...Array.from({ length: item.earlierUses || 0 }, () => ({
+          earlier: true,
+        })),
+        ...uses.filter((use) => use.consumesUse),
+      ];
+      $("package-checklist").hidden = detail.voided && !activeUses.length;
       const releasedUses = uses.filter((use) => !use.consumesUse);
       const remaining = item.remaining > 0;
       const open = activeUses.length + item.remaining;
       const closedLabel = item.voided ? "Voided" : "Refunded";
       const list = $("package-checklist-rows");
       const useDetails = (use) =>
-        `<span class="package-use-person"><strong>${esc(use.clientName)}</strong><time datetime="${esc(use.date)}">${esc(dateLabel(use.date))}</time></span><span class="package-use-state">${esc(useStates[use.status] || use.status)}</span>`;
+        use.earlier
+          ? '<span class="package-use-person">Used on an earlier day</span>'
+          : `<span class="package-use-person"><strong>${esc(use.clientName)}</strong><time datetime="${esc(use.date)}">${esc(dateLabel(use.date))}</time></span><span class="package-use-state">${esc(useStates[use.status] || use.status)}</span>`;
       list.innerHTML = Array.from({ length: item.total }, (_, index) => {
         const use = activeUses[index];
         const number = index + 1;
@@ -527,12 +539,14 @@ ${
           !pending &&
           !visitOpen;
         const manual = use?.source === "manual";
-        const label = use
-          ? `${manual ? "Uncheck manual visit" : useStates[use.status] || "Linked appointment"} for ${use.clientName} on ${dateLabel(use.date)}`
-          : actionable
-            ? "Record manual visit"
-            : `Massage ${number} ${index < open ? "available" : closedLabel.toLowerCase()}`;
-        return `<li class="package-use-slot" data-package-use-slot="${number}" data-state="${use ? (reserved(use) ? "reserved" : "used") : index < open ? "available" : "closed"}"><span class="package-use-number" aria-hidden="true">${number}</span><label class="package-usage-check"><input type="checkbox" aria-label="${esc(label)}"${actionable ? ' id="package-record-use"' : ""}${manual ? ` data-package-reverse-use="${esc(use.id)}"` : ""}${use && !reserved(use) ? " checked" : ""}${busy || (!actionable && (!manual || pending)) ? " disabled" : ""}></label>${use ? useDetails(use) : `<span class="package-use-person">${actionable ? '<label for="package-record-use">Record manual visit</label>' : index < open ? "Available" : closedLabel}</span>`}</li>`;
+        const label = use?.earlier
+          ? `Massage ${number} used on an earlier day`
+          : use
+            ? `${manual ? "Uncheck manual visit" : useStates[use.status] || "Linked appointment"} for ${use.clientName} on ${dateLabel(use.date)}`
+            : actionable
+              ? visitLabel
+              : `Massage ${number} ${index < open ? "available" : closedLabel.toLowerCase()}`;
+        return `<li class="package-use-slot" data-package-use-slot="${number}" data-state="${use ? (reserved(use) ? "reserved" : "used") : index < open ? "available" : "closed"}"><span class="package-use-number" aria-hidden="true">${number}</span><label class="package-usage-check"><input type="checkbox" aria-label="${esc(label)}"${actionable ? ' id="package-record-use"' : ""}${manual ? ` data-package-reverse-use="${esc(use.id)}"` : ""}${use && !reserved(use) ? " checked" : ""}${busy || (!actionable && (!manual || pending)) ? " disabled" : ""}></label>${use ? useDetails(use) : `<span class="package-use-person">${actionable ? `<label for="package-record-use">${visitLabel}</label>` : index < open ? "Available" : closedLabel}</span>`}</li>`;
       }).join("");
       $("package-released").hidden = !releasedUses.length;
       $("package-released-rows").innerHTML = releasedUses
@@ -576,8 +590,10 @@ ${
         visit.elements.clientId.value ||
         (eligible.length === 1 ? item.buyerClientId : "");
       visit.elements.clientId.innerHTML = `<option value="">Choose client</option>${eligible.map((person) => `<option value="${esc(person.clientId)}"${person.clientId === selected ? " selected" : ""}>${esc(person.name)}</option>`).join("")}`;
-      visit.elements.date.max = today();
-      if (pending) visit.elements.date.value = pending.body.date;
+      if (!reception) {
+        visit.elements.date.max = today();
+        if (pending) visit.elements.date.value = pending.body.date;
+      }
       $("package-use-fields").disabled = busy || Boolean(pending);
       $("package-use-submit").disabled = busy || (!pending && !remaining);
       $("package-use-submit").textContent = pending
@@ -819,8 +835,9 @@ ${
           void writeVisit(pending);
           return;
         }
-        const { clientId, date } = visit.elements;
-        if (!clientId.value || !date.value || date.value > today()) {
+        const { clientId } = visit.elements,
+          date = reception ? today() : visit.elements.date.value;
+        if (!clientId.value || !date || date > today()) {
           showUsageError(
             "Choose the client and a visit date today or earlier.",
           );
@@ -830,7 +847,7 @@ ${
           body: {
             requestId: crypto.randomUUID(),
             clientId: clientId.value,
-            date: date.value,
+            date,
           },
           clientName: clientId.selectedOptions[0].textContent,
         });

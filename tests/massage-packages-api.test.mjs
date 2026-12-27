@@ -443,10 +443,8 @@ test("Massage packages Worker + D1", async (t) => {
         shared: [{ clientId: shared, limit: 1 }],
       });
       expect(await request("/packages", { role: "signed-out" }), 401);
-      for (const role of ["reception", "therapist"]) {
-        expect(await request("/packages", { role }), 403);
-        expect(await post("/packages", input, role), 403);
-      }
+      expect(await request("/packages", { role: "therapist" }), 403);
+      expect(await post("/packages", input, "therapist"), 403);
       expect(
         await request("/packages", {
           method: "POST",
@@ -520,8 +518,7 @@ test("Massage packages Worker + D1", async (t) => {
         shared: [{ clientId: shared, limit: 2 }],
         version: pkg.version,
       };
-      for (const role of ["reception", "therapist"])
-        expect(await put("/packages/" + pkg.id, sharing, role), 403);
+      expect(await put("/packages/" + pkg.id, sharing, "therapist"), 403);
       const edited = expect(
         await put("/packages/" + pkg.id, sharing),
         200,
@@ -652,7 +649,6 @@ test("Massage packages Worker + D1", async (t) => {
       assert.equal(before.shared[0].used, 1);
       const name = "Fictional revised package";
       const change = { version: before.version, name: `  ${name}  ` };
-      expect(await put(path, change, "reception"), 403);
       expect(await put(path, change, "therapist"), 403);
       expect(await put(path, { version: before.version }), 400);
       for (const invalid of ["", "  ", null, "x".repeat(101)])
@@ -1069,7 +1065,7 @@ test("Massage packages Worker + D1", async (t) => {
   );
 
   await t.test(
-    "owner-only dated use and optional paid sale records reject invalid inputs",
+    "dated use and optional paid sale records reject invalid inputs",
     async () => {
       const issuePaid = issueInput({
         amountCents: 2_800_000,
@@ -1120,11 +1116,9 @@ test("Massage packages Worker + D1", async (t) => {
         date: belgradeToday(),
       };
       const used = (await create(path, usage)).package;
-      for (const role of ["reception", "therapist"]) {
-        expect(await request(detailPath(pkg.id), { role }), 403);
-        expect(await post(path, usage, role), 403);
-        expect(await removeUse(pkg.id, used.uses[0].id, role), 403);
-      }
+      expect(await request(detailPath(pkg.id), { role: "therapist" }), 403);
+      expect(await post(path, usage, "therapist"), 403);
+      expect(await removeUse(pkg.id, used.uses[0].id, "therapist"), 403);
       expect(
         await request(path, { method: "POST", body: usage, sendCsrf: false }),
         403,
@@ -1416,8 +1410,16 @@ test("Massage packages Worker + D1", async (t) => {
     ...extra,
   });
   const closedMessage = /voided or refunded/;
-  const register = async () =>
-    expect(await request("/reports/today", { role: "reception" }), 200);
+  const soldToday = async () => {
+    const today = belgradeToday();
+    return expect(
+      await request(
+        "/reports/appointments?" +
+          new URLSearchParams({ preset: "custom", from: today, to: today }),
+      ),
+      200,
+    ).totals.packageSalesCents;
+  };
   const audited = async (id, action) =>
     (
       await sql(
@@ -1430,18 +1432,14 @@ test("Massage packages Worker + D1", async (t) => {
   await t.test(
     "a package entered by mistake can be voided once, only while it is unused",
     async () => {
-      const before = await register();
+      const before = await soldToday();
       const pkg = await paid();
       assert.equal(pkg.voided, false);
       assert.equal(pkg.refundedCents, 0);
       assert.deepEqual(pkg.changes, []);
-      assert.equal(
-        (await register()).salesCents,
-        before.salesCents + 4_000_000,
-      );
+      assert.equal(await soldToday(), before + 4_000_000);
       const input = voidInput();
-      for (const role of ["reception", "therapist"])
-        expect(await post(changesPath(pkg.id), input, role), 403);
+      expect(await post(changesPath(pkg.id), input, "therapist"), 403);
       expect(
         await request(changesPath(pkg.id), {
           method: "POST",
@@ -1520,7 +1518,7 @@ test("Massage packages Worker + D1", async (t) => {
           reason: "Entered twice by mistake",
         },
       ]);
-      assert.deepEqual(await register(), before);
+      assert.equal(await soldToday(), before);
 
       assert.ok(!(await eligible(buyer)).includes(pkg.id));
       for (const attempt of [
@@ -1596,7 +1594,7 @@ test("Massage packages Worker + D1", async (t) => {
         201,
       );
       let booked = await booking({ payment: packagePayment(pkg.id) });
-      const before = await register();
+      const before = await soldToday();
       const refund = (extra) =>
         refundInput({ expectedRemaining: 8, amountCents: 3_200_000, ...extra });
       for (const invalid of [
@@ -1624,9 +1622,7 @@ test("Massage packages Worker + D1", async (t) => {
       assert.equal(refunded.changes[0].paymentMethod, "cash");
       assert.equal(refunded.uses.filter((use) => use.consumesUse).length, 2);
       // Sold and refunded today, so only the kept part stays in today's sales.
-      const after = await register();
-      assert.equal(after.salesCents, before.salesCents - 3_200_000);
-      assert.equal(after.refundsCents, before.refundsCents);
+      assert.equal(await soldToday(), before - 3_200_000);
       assert.match(
         expect(
           await post(
@@ -1674,6 +1670,167 @@ test("Massage packages Worker + D1", async (t) => {
       assert.equal(second.refundedCents, 3_600_000);
       assert.equal(second.closedUnits, 9);
       assert.equal((await audited(pkg.id, "refund_package")).length, 2);
+    },
+  );
+
+  await t.test(
+    "reception sells, shares, uses and closes packages, and sees only what is still in use",
+    async () => {
+      const today = belgradeToday(),
+        yesterday = shiftDate(today, -1),
+        earlier = "2026-01-15T10:00:00.000Z";
+      const as = "reception";
+      const seen = async (id) => {
+        const { packages } = expect(
+          await request("/packages", { role: as }),
+          200,
+        );
+        const listed = packages.find((item) => item.id === id);
+        const opened = await request(detailPath(id), { role: as });
+        assert.equal(opened.status, listed ? 200 : 404);
+        if (listed) {
+          const { uses, earlierUses, changes, ...item } = opened.data.package;
+          assert.deepEqual(item, listed);
+        }
+        return listed ? opened.data.package : null;
+      };
+      // As if the package had been sold on an earlier day.
+      const backdate = (id) =>
+        sql(
+          "UPDATE massage_packages SET created_at=? WHERE id=?",
+          earlier,
+          id,
+        ).run();
+      const visit = (id, date, role) =>
+        post(
+          usesPath(id),
+          { clientId: buyer, requestId: randomUUID(), date },
+          role,
+        );
+      const fill = async (id, count, date) => {
+        for (let index = 0; index < count; index++)
+          expect(await visit(id, date), 201);
+      };
+
+      const sold = (
+        await create(
+          "/packages",
+          issueInput({
+            name: "Fictional desk package",
+            amountCents: 4_000_000,
+            paymentMethod: "card",
+          }),
+          as,
+        )
+      ).package;
+      assert.equal(sold.sale.amountCents, 4_000_000);
+      assert.equal(sold.earlierUses, 0);
+      const shares = expect(
+        await put(
+          detailPath(sold.id),
+          {
+            version: sold.version,
+            name: "Fictional renamed desk package",
+            shared: [{ clientId: shared, limit: 2 }],
+          },
+          as,
+        ),
+        200,
+      ).package;
+      assert.equal(shares.name, "Fictional renamed desk package");
+      assert.equal(shares.shared[0].limit, 2);
+
+      // A visit is recorded, and taken back, only on its own day.
+      await backdate(sold.id);
+      await fill(sold.id, 2, yesterday);
+      expect(await visit(sold.id, yesterday, as), 403);
+      expect(await visit(sold.id, today, as), 201);
+      const ahead = await booking({ payment: packagePayment(sold.id) }, as);
+      const working = await seen(sold.id);
+      assert.equal(working.remaining, 6);
+      assert.equal(working.earlierUses, 2);
+      assert.deepEqual(
+        working.uses.map(({ date, clientName }) => [date, clientName]).sort(),
+        [
+          [today, buyerName],
+          [ahead.date, buyerName],
+        ].sort(),
+      );
+      assert.doesNotMatch(JSON.stringify(working.uses), new RegExp(yesterday));
+      const full = await details(sold.id);
+      assert.equal(full.earlierUses, undefined);
+      assert.equal(full.uses.length, 4);
+      const use = (date) => full.uses.find((entry) => entry.date === date).id;
+      expect(await removeUse(sold.id, use(yesterday), as), 403);
+      expect(await removeUse(sold.id, "missing-use", as), 404);
+      const unchecked = expect(
+        await removeUse(sold.id, use(today), as),
+        200,
+      ).package;
+      assert.equal(unchecked.remaining, 7);
+      assert.equal(unchecked.earlierUses, 2);
+
+      // Whoever closes a package is named to the owner only.
+      const refunded = expect(
+        await post(
+          changesPath(sold.id),
+          refundInput({ expectedRemaining: 7, amountCents: 2_800_000 }),
+          as,
+        ),
+        201,
+      ).package;
+      assert.equal(refunded.refundedCents, 2_800_000);
+      assert.equal(refunded.changes[0].reason, "Client is moving away");
+      assert.equal(refunded.changes[0].actorName, undefined);
+      assert.equal((await details(sold.id)).changes[0].actorName, as);
+      const mistake = await issue({ amountCents: 100, paymentMethod: "cash" });
+      const voided = expect(
+        await post(changesPath(mistake.id), voidInput(), as),
+        201,
+      ).package;
+      assert.equal(voided.voided, true);
+      assert.equal((await details(mistake.id)).changes[0].actorName, as);
+      assert.deepEqual(
+        (await audited(mistake.id, "void_package")).map(({ actor }) => actor),
+        [as],
+      );
+      await backdate(mistake.id);
+      assert.ok(await seen(mistake.id), "Closed today");
+
+      // Finished packages leave reception's list; the owner keeps them all.
+      const finished = await issue();
+      await fill(finished.id, 9, yesterday);
+      await backdate(finished.id);
+      assert.equal((await seen(finished.id)).earlierUses, 9);
+      const last = expect(await visit(finished.id, today, as), 201).package;
+      assert.equal(last.remaining, 0);
+      assert.ok(await seen(finished.id), "Used up today");
+      const reserved = await issue();
+      await fill(reserved.id, 9, yesterday);
+      await backdate(reserved.id);
+      const booked = await booking({ payment: packagePayment(reserved.id) });
+      assert.equal((await seen(reserved.id)).remaining, 0);
+      await saved(booked, { status: "cancelled" });
+      await fill(reserved.id, 1, yesterday);
+      assert.equal(await seen(reserved.id), null, "Used up earlier");
+      assert.match(
+        expect(await request(detailPath(reserved.id), { role: as }), 404).error,
+        /no longer in use\. Only the owner/,
+      );
+      assert.equal((await packageState(reserved.id)).remaining, 0);
+      const fresh = await issue();
+      await fill(fresh.id, 10, yesterday);
+      assert.ok(await seen(fresh.id), "Sold today");
+      const closed = await issue();
+      await sql(
+        `INSERT INTO massage_package_changes(id,package_id,request_id,request_hash,kind,units,amount_cents,reason,created_by,created_at)
+         VALUES('earlier-change',?,'earlier-change','hash','void',10,0,'Entered twice','owner',?)`,
+        closed.id,
+        earlier,
+      ).run();
+      assert.ok(await seen(closed.id));
+      await backdate(closed.id);
+      assert.equal(await seen(closed.id), null, "Closed earlier");
     },
   );
 

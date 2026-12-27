@@ -16,6 +16,8 @@ Release `0.22.0` changes the look and the speed of the calendar. `0037_history_d
 
 Release `0.23.0` stops asking for a reason when an earlier day is changed. It has no migration: a change without a reason is stored with a fixed text in the existing `calendar_correction_context`, and reasons written earlier stay with their bookings. A page that was already open still sends its reason, which is accepted. Reception opens only today and later days; earlier ones answer 403 for that role, also on a page that was already open. No stored record changes.
 
+Release `0.24.0` opens the treatment list and all of Sales to reception and closes its **Reports** page. It has no migration and changes no stored record. `/api/reports/today` is removed and reception's voucher list no longer carries totals, so a page that reception left open from an earlier release shows `RSD NaN` above the vouchers and an error on **Reports** until it is reloaded. Reload the pages at the desk once after the deployment.
+
 The files of the page (`/`, scripts, styles, images) are now sent with `Cache-Control: no-cache` and an `ETag`: the browser keeps them and asks each time whether they changed, so a release is visible on the next load. Everything under `/api/`, team and client photos and public gift pages stay `no-store`.
 
 After a deployment of `0.21.0` or later, check in order:
@@ -23,7 +25,7 @@ After a deployment of `0.21.0` or later, check in order:
 1. Sign in as owner. **Reports** for the last closed month shows the same revenue and bonuses as before, plus package and voucher money received.
 2. Each profile in **Team** shows the bonus that is in use now.
 3. A cancelled booking can be restored from **Cancelled and no-show** in the calendar.
-4. Reception can open **Sales** and **Reports**, and a therapist's calendar opens on their own column.
+4. Reception can open **Treatments** and **Sales**, including **Massage packages**, sees no totals and has no **Reports** page. A therapist's calendar opens on their own column.
 5. Open a gift link on a physical iPhone and an Android phone before sending one to a client (MBA-482).
 
 ## Recover a deployment blocked by Cron quota
@@ -136,7 +138,7 @@ No salon production environment or automatic deployment to a production database
 - Two different therapists can share a couple room on separate tables. A third booking or an overlapping booking for either therapist is rejected.
 - Two separate browser sessions try to reserve the same table; one succeeds and the other receives a clear conflict.
 - Therapist sees the whole schedule and requested hearts, without client names, initials, photos, contacts, notes or financial fields. Confirm API responses as well as the visible screen.
-- Reception can operate bookings, prices, clients and gift vouchers from today on, and sees today's totals. Earlier days, earnings reports, packages, team and account settings remain inaccessible.
+- Reception can operate bookings, prices, clients, gift vouchers and massage packages from today on, and reads the treatment list. Earlier days, finished packages, sales totals, reports, team and account settings remain inaccessible.
 - Refresh, sign out/in and restart the deployment: records persist. Disabled accounts immediately lose access.
 
 ## Backups and recovery before production

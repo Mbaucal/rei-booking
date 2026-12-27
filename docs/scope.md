@@ -28,7 +28,7 @@ MBA-81 is implemented in v0.7: owner-selected monthly schedules, immutable repor
 
 ## Sales and gift vouchers: MBA-76
 
-Implemented in v0.3: owner-only persistent sold register/CSV, current-menu and custom-amount vouchers, cart, optional atomic new/existing buyer, separate recipient, immutable codes and snapshots, personalised/default designs, preview and browser print/PDF. Email previews, provider sending and signed delivery events are implemented; live sending remains disabled pending DNS verification and server secrets. Voucher use and partial balances were added in v0.4, followed by voids, recorded refunds and corrected reissues in v0.5. Package rules and reception financial permissions remain pending. See [Sales implementation](sales.md) and [email setup](email-setup.md).
+Implemented in v0.3: owner-only persistent sold register/CSV, current-menu and custom-amount vouchers, cart, optional atomic new/existing buyer, separate recipient, immutable codes and snapshots, personalised/default designs, preview and browser print/PDF. Email previews, provider sending and signed delivery events are implemented; live sending remains disabled pending DNS verification and server secrets. Voucher use and partial balances were added in v0.4, followed by voids, recorded refunds and corrected reissues in v0.5. Reception's part of Sales, including packages, was settled in v0.24. See [Sales implementation](sales.md) and [email setup](email-setup.md).
 
 - Visible Sales navigation, sold voucher list, search, dates/statuses and details.
 - Sell a predefined treatment type + duration + fixed price, or a custom monetary amount. Prepare for the new menu; do not hardcode illustrative prices as the final menu.

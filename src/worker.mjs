@@ -1,7 +1,6 @@
 import { reportAccessRoutes, performanceApi } from "./report-access.mjs";
 import { loadPerformanceReport } from "./report-data.mjs";
 import { firstOpenDay, requireOpenDays } from "./reception-days.mjs";
-import { receptionToday } from "./reception-today.mjs";
 import { ensureAccountAccessSchema } from "./account-access-schema.mjs";
 import {
   loginIdentifier,
@@ -683,7 +682,7 @@ async function routes(request, env) {
   if (path === "/api/v1/reports/performance")
     return performanceApi(request, env);
   if (path === "/api/health" && method === "GET")
-    return json({ ok: true, version: "0.23.0", environment: env.APP_ENV });
+    return json({ ok: true, version: "0.24.0", environment: env.APP_ENV });
   if (path === "/api/login" && method === "POST") return login(request, env);
   const tokenHash = sessionTokenHash(request);
   const [principal, savedPreview] = await Promise.all([
@@ -789,8 +788,6 @@ async function routes(request, env) {
   if (packageResponse) return packageResponse;
   if (path.startsWith("/api/reports/voucher-import/"))
     return voucherSalesImportRoutes(request, db, user);
-  if (path === "/api/reports/today" && method === "GET")
-    return receptionToday(request, db, user);
   if (
     ["/api/reports/vouchers", "/api/reports/vouchers.csv"].includes(path) &&
     method === "GET"

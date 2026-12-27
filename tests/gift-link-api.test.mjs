@@ -253,7 +253,7 @@ test("Gift links Worker + D1 serve only the voucher snapshot to recipients", asy
   );
 
   await t.test(
-    "reception copies the same link for today's voucher, and needs the full code for an older one",
+    "reception copies the same link for every open voucher, and needs the full code for a closed one",
     async () => {
       const copy = (id, code = "") =>
         fetch(ownerLink(id) + (code && "?code=" + code), {
@@ -280,9 +280,16 @@ test("Gift links Worker + D1 serve only the voucher snapshot to recipients", asy
           older,
         ),
       ]);
+      assert.equal((await copy("older-voucher")).status, 200);
+      await sql(
+        `INSERT INTO voucher_changes(id,voucher_id,request_id,request_hash,kind,expected_remaining_cents,amount_cents,reason,created_by,created_at)
+         VALUES('older-change','older-voucher','older-change','hash','void',470000,470000,'Entered twice','owner',?)`,
+        older,
+      ).run();
       assert.equal((await copy("older-voucher")).status, 404);
       assert.equal((await copy("older-voucher", "R-9000")).status, 404);
-      assert.equal((await copy("older-voucher", "r-90001")).status, 200);
+      // The code opens the voucher, but a closed gift has no link to send.
+      assert.equal((await copy("older-voucher", "r-90001")).status, 409);
     },
   );
 

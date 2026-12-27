@@ -50,7 +50,6 @@ test("real Worker + D1: authenticated booking workflow, privacy and persistence"
       "client-calendar-context.mjs",
       "client-staff-alert-schema.mjs",
       "reception-days.mjs",
-      "reception-today.mjs",
       "report-data.mjs",
       "treatment-colours.mjs",
       "history-preview.mjs",
