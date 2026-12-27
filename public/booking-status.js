@@ -54,8 +54,8 @@ export function bookingStatusMessage(status, booking = null) {
 }
 
 /** The saved record with another status. An unchanged payment stays out, as in calendar moves. */
-export function bookingStatusChange(booking, status, extra = {}) {
-  const body = { ...booking, ...extra, status };
+export function bookingStatusChange(booking, status) {
+  const body = { ...booking, status };
   delete body.payment;
   return body;
 }
@@ -72,32 +72,21 @@ export function releasedBookingsHTML(
     .join("")}</ul>`;
 }
 
-export function bookingStatusFormHTML(
+export function restoreBookingFormHTML(
   booking,
-  {
-    esc,
-    clock,
-    statusName,
-    therapistName,
-    roomName,
-    label,
-    statuses,
-    selected,
-    reasonField,
-    errorField,
-  },
+  { esc, clock, statusName, therapistName, roomName, selected, errorField },
 ) {
   const packageName = esc(booking.payment?.name || "a massage package"),
     packageUse =
       booking.payment?.method !== "package"
         ? ""
         : booking.payment.applied
-          ? `<p class="hint">Paid with ${packageName}. A cancelled booking returns its massage to the package; a no-show keeps it used.</p>`
+          ? `<p class="hint">Paid with ${packageName}. Its massage is already used, so restoring does not take another.</p>`
           : `<p class="hint">Paid with ${packageName}. Restoring uses one massage from it again.</p>`;
   return `<form id="booking-status-form" class="booking-status-form">
     <div class="booking-status-summary"><strong>${esc(booking.clientName || "Walk-in")}</strong><span>${esc(booking.serviceName)} · ${esc(booking.duration)} min</span><span>${esc(clock(booking.start))}–${esc(clock(booking.start + booking.duration))} · ${esc(therapistName(booking.therapistId))} · ${esc(roomName(booking.roomId))} · Table ${booking.bed + 1}</span></div>
-    <label><span>${esc(label)}</span><select name="status">${statuses.map((status) => `<option value="${esc(status)}"${status === selected ? " selected" : ""}>${esc(statusName(status))}</option>`).join("")}</select></label>
-    ${packageUse}${reasonField}${errorField}
+    <label><span>Restore as</span><select name="status">${["booked", "confirmed", "done"].map((status) => `<option value="${status}"${status === selected ? " selected" : ""}>${esc(statusName(status))}</option>`).join("")}</select></label>
+    ${packageUse}${errorField}
     <button class="btn" type="button" id="booking-status-edit" hidden>Change time or details</button>
   </form>`;
 }

@@ -4038,15 +4038,24 @@ try {
       await toast.filter({ hasText: "Change undone." }).waitFor();
       assert.equal(f.appointments[0].status, "done");
 
-      // An earlier day comes back with a written reason, not with one tap.
+      // An earlier day works the same way: one tap, and Undo takes it back.
+      const yesterday = page.locator('[data-appointment="yesterday"]').first(),
+        saved = () => f.appointments.find(({ id }) => id === "yesterday");
       await page.locator("#calendar-prev").click();
-      await page.locator('[data-appointment="yesterday"]').first().click();
+      await yesterday.click();
+      await mark("no_show");
+      await toast.filter({ hasText: "marked as no-show" }).waitFor();
+      await undo.click();
+      await toast.filter({ hasText: "Booking restored." }).waitFor();
+      await yesterday.click();
       await edit.click();
       await control(page, "status").selectOption("cancelled");
-      await control(page, "correctionReason").fill("Fictional late call");
       await page.locator("#form-save").click();
       await toast.filter({ hasText: "Appointment cancelled." }).waitFor();
-      assert.equal(await undo.count(), 0);
+      assert.equal(saved().status, "cancelled");
+      await undo.click();
+      await toast.filter({ hasText: "Booking restored." }).waitFor();
+      assert.equal(saved().status, "booked");
     },
   );
   await scenario(
@@ -7486,32 +7495,80 @@ try {
       );
     },
   );
-  await scenario(
-    "a move on an earlier day waits with its reason while another window is open",
-    desktop,
-    async ({ page, f, open }) => {
-      f.appointments = [
-        booking("yesterday", "tA", "r1", 0, 600, 60, "2026-09-30"),
-      ];
-      await page.clock.setFixedTime(new Date(date + "T10:30:00Z"));
-      await open();
-      await page.locator("#calendar-prev").click();
-      await page.locator('[data-appointment="yesterday"]').first().click();
-      await page.locator("#appointment-summary-reschedule").click();
-      await shiftKeyboardDraft(page, "ArrowDown");
-      const reason = page.locator("#calendar-reschedule-reason");
-      await reason.fill("Fictional late start");
-      await page.evaluate(() => window.dispatchEvent(new Event("blur")));
-      assert.equal(await reason.inputValue(), "Fictional late start");
-      await page.locator("#calendar-reschedule-save").click();
-      await page
-        .locator("#calendar-reschedule-bar")
-        .waitFor({ state: "detached" });
-      assert.equal(f.writes.length, 1);
-      assert.equal(f.writes[0].body.start, 605);
-      assert.equal(f.writes[0].body.correctionReason, "Fictional late start");
-    },
-  );
+  for (const role of ["owner", "reception"])
+    await scenario(
+      `${role} adds, moves and clears an earlier day without being asked why`,
+      desktop,
+      async ({ page, f, open }) => {
+        f.role = role;
+        const earlier = "2026-09-30";
+        f.appointments = [
+          booking("yesterday", "tA", "r1", 0, 600, 60, earlier),
+        ];
+        f.blocks = [
+          calendarBlock("earlier-note", { date: earlier, start: 900, bed: 0 }),
+        ];
+        await page.clock.setFixedTime(new Date(date + "T10:30:00Z"));
+        await open();
+        await page.locator("#calendar-prev").click();
+        await selectMode(page, "rooms");
+        const card = page.locator('[data-appointment="yesterday"]'),
+          bar = page.locator("#calendar-reschedule-bar"),
+          fields = "textarea,input,select";
+
+        // The move bar still waits for Save while another window is open.
+        await card.click();
+        await page.locator("#appointment-summary-reschedule").click();
+        await shiftKeyboardDraft(page, "ArrowDown");
+        assert.equal(await bar.locator(fields).count(), 0);
+        await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+        await page.locator("#calendar-reschedule-save").click();
+        await bar.waitFor({ state: "detached" });
+        assert.equal(f.writes[0].body.start, 605);
+
+        // A drag is saved where it is dropped.
+        await page.mouse.move(0, 0);
+        const grip = await bodyPoint(card);
+        await page.mouse.move(grip.x, grip.y);
+        await page.mouse.down();
+        await page.mouse.move(grip.x, grip.y + (await pixels(page, 30)), {
+          steps: 5,
+        });
+        const moved = page.waitForResponse(
+          (response) => response.request().method() === "PUT",
+        );
+        await page.mouse.up();
+        await moved;
+        await bar.waitFor({ state: "detached" });
+        assert.equal(f.writes[1].body.start, 635);
+
+        // A visit nobody entered on time.
+        await openAdd(page, "appointment");
+        await control(page, "start").fill("13:00");
+        await control(page, "status").selectOption("done");
+        await page.locator("#form-save").click();
+        await page
+          .locator("#toast")
+          .filter({ hasText: "Appointment saved." })
+          .waitFor();
+        assert.equal(f.writes[2].method, "POST");
+        assert.equal(f.writes[2].body.date, earlier);
+        assert.equal(f.writes[2].body.status, "done");
+
+        // Blocked time goes after the same question as on any other day.
+        await page.locator('[data-calendar-block="earlier-note"]').click();
+        page.once("dialog", (dialog) => dialog.accept());
+        await page.locator("#calendar-block-remove").click();
+        await page
+          .locator("#toast")
+          .filter({ hasText: "Calendar entry removed." })
+          .waitFor();
+        assert.deepEqual(f.blockWrites[0].body, { version: 1 });
+        assert.equal(f.blocks.length, 0);
+        for (const { body } of f.writes)
+          assert.equal("correctionReason" in body, false);
+      },
+    );
   await scenario(
     "blur during a pending move blocks a second save and refreshes its eventual result",
     desktop,
@@ -9142,10 +9199,9 @@ try {
         );
         assert.equal(await control(page, "serviceId").inputValue(), "s60");
         // An earlier day is corrected with what the salon offered then, by
-        // reception as well as the owner, and always with a written reason.
+        // reception as well as the owner.
         await control(page, "serviceId").selectOption("s90");
         await control(page, "therapistId").selectOption("tB");
-        await control(page, "correctionReason").fill("Fictional wrong entry");
         await control(page, "status").selectOption("confirmed");
         await control(page, "note").fill("Fictional corrected note");
         await control(page, "grossCents").fill("5000");
@@ -9162,7 +9218,6 @@ try {
         assert.equal(path, "/api/appointments/archived-treatment-booking");
         assert.equal(body.serviceId, "s90");
         assert.equal(body.therapistId, "tB");
-        assert.equal(body.correctionReason, "Fictional wrong entry");
         assert.equal(body.status, "confirmed");
         assert.equal(body.note, "Fictional corrected note");
         assert.equal(body.version, 1);

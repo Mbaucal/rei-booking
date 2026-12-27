@@ -760,7 +760,7 @@ test("real Worker + D1: authenticated booking workflow, privacy and persistence"
     },
   );
   await t.test(
-    "owner and reception correct a closed day with a reason after staff and availability change",
+    "owner and reception correct a closed day after staff and availability change",
     async () => {
       const date = "2024-12-14";
       const therapist = await create("/therapists", {
@@ -772,19 +772,17 @@ test("real Worker + D1: authenticated booking workflow, privacy and persistence"
         priceCents: 450000,
         color: "#4f8a78",
       });
-      const correctionReason = "Correct a fictional closed day";
       const { appointment: historical } = await create(
         "/appointments",
         makeBooking({
           date,
           therapistId: therapist.id,
           roomId: "r2",
-          correctionReason,
         }),
       );
       await create(
         "/appointments",
-        makeBooking({ date, start: 720, roomId: "r2", correctionReason }),
+        makeBooking({ date, start: 720, roomId: "r2" }),
       );
       const deactivate = await request(
         "/therapists/" + therapist.id,
@@ -809,17 +807,8 @@ test("real Worker + D1: authenticated booking workflow, privacy and persistence"
       assert.equal(archive.status, 200, JSON.stringify(archive.data));
 
       const path = "/appointments/" + historical.id;
-      for (const session of [owner, reception]) {
-        const unexplained = await request(path, session, "PUT", {
-          ...historical,
-          status: "done",
-        });
-        assert.equal(unexplained.status, 400, JSON.stringify(unexplained.data));
-        assert.match(unexplained.data.error, /reason for correcting/);
-      }
       const correction = await request(path, reception, "PUT", {
         ...historical,
-        correctionReason,
         start: 780,
         serviceId: archived.id,
         status: "done",
@@ -838,21 +827,16 @@ test("real Worker + D1: authenticated booking workflow, privacy and persistence"
       const overlap = await request(path, owner, "PUT", {
         ...saved,
         start: 720,
-        correctionReason,
       });
       assert.equal(overlap.status, 409, JSON.stringify(overlap.data));
       assert.match(overlap.data.error, /already booked/);
-      const stale = await request(path, owner, "PUT", {
-        ...historical,
-        correctionReason,
-      });
+      const stale = await request(path, owner, "PUT", historical);
       assert.equal(stale.status, 409, JSON.stringify(stale.data));
       const future = await request(path, owner, "PUT", {
         ...saved,
         date: DATE,
         status: "booked",
         serviceId,
-        correctionReason,
       });
       assert.equal(future.status, 409, JSON.stringify(future.data));
       assert.match(future.data.error, /not available/);
@@ -864,7 +848,6 @@ test("real Worker + D1: authenticated booking workflow, privacy and persistence"
           serviceId: archived.id,
           roomId: "r3",
           status: "done",
-          correctionReason,
         }),
         reception,
       );

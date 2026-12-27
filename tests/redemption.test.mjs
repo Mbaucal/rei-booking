@@ -144,15 +144,6 @@ test("Voucher Worker + D1: balances, linked treatments, concurrent use and corre
   }
   async function raw(path, method = "GET", body, role = "owner", headers = {}) {
     const session = sessions[role];
-    if (
-      body &&
-      /^\/appointments(?:\/[^/]+)?$/.test(path) &&
-      ["POST", "PUT"].includes(method)
-    )
-      body = {
-        correctionReason: "Set up the prior voucher appointment fixture",
-        ...body,
-      };
     return mf.dispatchFetch(ORIGIN + "/api" + path, {
       method,
       headers: {

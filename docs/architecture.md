@@ -19,7 +19,7 @@ The authoritative approved visual reference is `docs/reference/Rei-Booking-v11-P
 | Voucher register, design, email and CSV            | Yes   | No        | No        |
 | Massage package register, sales and adjustments    | Yes   | No        | No        |
 | Earnings and bonus reports                         | Yes   | No        | No        |
-| Correction reasons and appointment price history   | Yes   | No        | No        |
+| Who changed an earlier day or a price, and when    | Yes   | No        | No        |
 | Team/private HR and treatment configuration        | Yes   | No        | No        |
 | Account management and audit API                   | Yes   | No        | No        |
 

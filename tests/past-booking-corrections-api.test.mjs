@@ -40,7 +40,7 @@ function statements(sql) {
   return result;
 }
 
-test("Calendar reason becomes mandatory at Belgrade midnight in both DST seasons", () => {
+test("a change is marked as one to an earlier day from Belgrade midnight in both DST seasons", () => {
   const boundaries = [
     ["2027-01-15", "2027-01-15T22:59:59.999Z", "2027-01-15T23:00:00.000Z"],
     ["2027-07-15", "2027-07-15T21:59:59.999Z", "2027-07-15T22:00:00.000Z"],
@@ -51,10 +51,12 @@ test("Calendar reason becomes mandatory at Belgrade midnight in both DST seasons
         calendarCorrection(undefined, { [side]: date, time: before }),
         null,
       );
-      assert.throws(
-        () => calendarCorrection(undefined, { [side]: date, time: after }),
-        (error) => error.status === 400 && /reason/i.test(error.message),
-      );
+      for (const nothing of [undefined, null, "", "   "])
+        assert.deepEqual(
+          calendarCorrection(nothing, { [side]: date, time: after }),
+          { today: shiftDay(date, 1), reason: "No reason given" },
+        );
+      // A page opened before release 0.23 still sends one.
       assert.deepEqual(
         calendarCorrection("  Test reason  ", { [side]: date, time: after }),
         { today: shiftDay(date, 1), reason: "Test reason" },
@@ -254,7 +256,7 @@ test("Calendar corrections Worker + D1", async (t) => {
     );
 
   await t.test(
-    "Owner and Reception can correct locked appointments, with owner-only attribution",
+    "Owner and Reception change earlier appointments without a reason, with owner-only attribution",
     async () => {
       const current = await addAppointment({ start: 610 });
       assert.equal(await correction("appointment", current.id), null);
@@ -265,11 +267,7 @@ test("Calendar corrections Worker + D1", async (t) => {
 
       const date = pastDay();
       const late = appointmentInput({ date });
-      for (const reason of [
-        undefined,
-        "  \u{1f9ea}\u{1f9ea} ",
-        "\u{1f9ea}".repeat(501),
-      ])
+      for (const reason of ["  \u{1f9ea}\u{1f9ea} ", "\u{1f9ea}".repeat(501)])
         expect(
           await write("POST", "/appointments", {
             ...late,
@@ -287,22 +285,21 @@ test("Calendar corrections Worker + D1", async (t) => {
       assert.equal(ownerRecord.actorName, "Fixture owner");
       assert.equal(ownerRecord.reason, "Entered from fixture log");
       assert.ok(!Number.isNaN(Date.parse(ownerRecord.createdAt)));
+      const edited = expect(
+        await editAppointment(first, { note: "No reason" }, "reception"),
+        200,
+      ).appointment;
+      const silent = await correction("appointment", first.id);
+      assert.equal(silent.actorName, "Fixture reception");
+      assert.equal(silent.reason, null);
       expect(
-        await editAppointment(first, { note: "Missing reason" }, "reception"),
-        400,
-      );
-      expect(
-        await editAppointment(
-          first,
-          { correctionReason: "Unauthorized change." },
-          "therapist",
-        ),
+        await editAppointment(edited, { note: "Not allowed" }, "therapist"),
         403,
       );
       const reason = "\u{1f9ea}".repeat(500);
       const saved = expect(
         await editAppointment(
-          first,
+          edited,
           {
             note: "Fixture status reviewed",
             status: "confirmed",
@@ -313,7 +310,7 @@ test("Calendar corrections Worker + D1", async (t) => {
         200,
       ).appointment;
       assert.equal(saved.status, "confirmed");
-      assert.equal(saved.version, first.version + 1);
+      assert.equal(saved.version, first.version + 2);
       const latest = await correction("appointment", first.id);
       assert.equal(latest.actorName, "Fixture reception");
       assert.equal(latest.reason, reason);
@@ -329,7 +326,7 @@ test("Calendar corrections Worker + D1", async (t) => {
       const corrected = (await audit(first.id)).filter(
         ({ action }) => action === "correct",
       );
-      assert.equal(corrected.length, 2);
+      assert.equal(corrected.length, 3);
       assert.equal(corrected[0].actor_id, "reception");
       const before = JSON.parse(corrected[0].before_json);
       const after = JSON.parse(corrected[0].after_json);
@@ -337,7 +334,8 @@ test("Calendar corrections Worker + D1", async (t) => {
       assert.equal(after.status, "confirmed");
       assert.equal(after.note, "Fixture status reviewed");
       assert.equal(after.reason, reason);
-      assert.equal(corrected[1].actor_id, "owner");
+      assert.equal(corrected[1].actor_id, "reception");
+      assert.equal(corrected[2].actor_id, "owner");
     },
   );
 
@@ -445,7 +443,7 @@ test("Calendar corrections Worker + D1", async (t) => {
       await changeTherapist(retired, { active: false });
 
       const skipped = "Attempt that must leave no audit.";
-      expect(await editAppointment(source, { date: today, start: 800 }), 400);
+      expect(await editAppointment(source, { date: today, start: 800 }), 409);
       expect(
         await editAppointment(source, {
           date: today,
@@ -514,7 +512,6 @@ test("Calendar corrections Worker + D1", async (t) => {
       );
 
       const open = await addAppointment({ date: shiftDay(today, 7) });
-      expect(await editAppointment(open, { date: pastDay() }), 400);
       const next = shiftDay(today, 10);
       await addBlock({ date: next, start: 700 });
       expect(await editAppointment(open, { date: next, start: 700 }), 409);
@@ -540,7 +537,7 @@ test("Calendar corrections Worker + D1", async (t) => {
         therapistId: alternate,
         correctionReason: INITIAL_REASON,
       });
-      expect(await editAppointment(cancelled, { status: "booked" }), 400);
+      expect(await editAppointment(cancelled, { status: "booked" }), 409);
       expect(
         await editAppointment(cancelled, {
           status: "booked",
@@ -594,27 +591,15 @@ test("Calendar corrections Worker + D1", async (t) => {
   );
 
   await t.test(
-    "locked calendar block create, edit and delete require reasons and preserve attribution",
+    "earlier calendar blocks are created, edited and deleted without a reason and preserve attribution",
     async () => {
       const date = pastDay();
       const input = blockInput({ date, blocksAvailability: false });
-      expect(await write("POST", "/calendar-blocks", input), 400);
-      const block = await addBlock(
-        { ...input, correctionReason: "Record the earlier fixture block." },
-        "reception",
-      );
+      const block = await addBlock(input, "reception");
       const prior = await correction("block", block.id);
       assert.equal(prior.actorName, "Fixture reception");
-      expect(await editBlock(block, { date: today, start: 760 }), 400);
-      expect(await deleteBlock(block), 400);
-      expect(
-        await editBlock(
-          block,
-          { correctionReason: "Unauthorized block mutation." },
-          "therapist",
-        ),
-        403,
-      );
+      assert.equal(prior.reason, null);
+      expect(await editBlock(block, { note: "Not allowed" }, "therapist"), 403);
       const saved = expect(
         await editBlock(block, {
           note: "Edited block note",
@@ -622,40 +607,20 @@ test("Calendar corrections Worker + D1", async (t) => {
         }),
         200,
       ).block;
-      expect(
-        await deleteBlock(block, {
-          correctionReason: "Stale deletion attempt.",
-        }),
-        409,
-      );
+      expect(await deleteBlock(block), 409);
       assert.equal(
         (await correction("block", block.id)).reason,
         "Clarify the earlier calendar note.",
       );
-      expect(
-        await deleteBlock(
-          saved,
-          {
-            correctionReason: "Remove the incorrectly entered note.",
-          },
-          "reception",
-        ),
-        200,
-      );
+      expect(await deleteBlock(saved, {}, "reception"), 200);
       assert.deepEqual((await calendar(date)).blocks, []);
       const corrections = (await audit(block.id)).filter(
         ({ action }) => action === "correct",
       );
       assert.equal(corrections.length, 3);
       assert.equal(corrections[0].actor_id, "reception");
-      assert.equal(
-        JSON.parse(corrections[0].after_json).reason,
-        "Remove the incorrectly entered note.",
-      );
-      assert.equal(
-        (await correction("block", block.id)).reason,
-        "Remove the incorrectly entered note.",
-      );
+      assert.equal(JSON.parse(corrections[0].after_json).operation, "delete");
+      assert.equal((await correction("block", block.id)).reason, null);
     },
   );
 
