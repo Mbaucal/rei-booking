@@ -144,7 +144,7 @@ No salon production environment or automatic deployment to a production database
 - Therapist sees the whole schedule and requested hearts, without client names, initials, photos, contacts, notes or financial fields. Confirm API responses as well as the visible screen.
 - With the usual permissions, reception can operate bookings, prices, clients, gift vouchers and massage packages from today on, and reads the treatment list. Earlier days, finished packages, sales totals, reports, team and account settings remain inaccessible.
 - Moving a switch in **Accounts → Edit access** changes what the reception account can open on its own device within half a minute, without a new sign-in.
-- An account with **Starred only** opens **Starred** on its own device and finds there exactly the bookings, packages and vouchers with a star. After a star is removed, the record is gone from it within half a minute.
+- An account with **Starred only** opens the calendar on its own device. The calendar and **Starred** hold exactly the bookings, packages and vouchers with a star. After a star is removed, the record is gone from it within half a minute.
 - Refresh, sign out/in and restart the deployment: records persist. Disabled accounts immediately lose access.
 
 ## Backups and recovery before production

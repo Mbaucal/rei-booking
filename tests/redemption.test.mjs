@@ -50,6 +50,7 @@ test("Voucher Worker + D1: balances, linked treatments, concurrent use and corre
         "star-schema.mjs",
         "stars.mjs",
         "starred.mjs",
+        "catalogue.mjs",
         "permission-sets.mjs",
         "tag-schema.mjs",
         "client-calendar-context.mjs",

@@ -892,6 +892,242 @@ test("Stars and the account that sees only them on the real Worker + D1", async 
     },
   );
 
+  await t.test("its calendar holds only the bookings with a star", async () => {
+    const day = coming(),
+      marked = await book({
+        date: day,
+        starred: true,
+        requestedTherapistId: therapistId,
+        note: "Fictional marked note",
+      }),
+      cancelled = await book({
+        date: day,
+        start: 840,
+        status: "cancelled",
+        starred: true,
+      });
+    await book({
+      date: day,
+      start: 720,
+      clientId: joviId,
+      note: "Fictional plain note",
+    });
+    await send(
+      "owner",
+      "POST",
+      "/calendar-blocks",
+      {
+        date: day,
+        start: 960,
+        duration: 60,
+        resourceType: "therapist",
+        resourceId: therapistId,
+        bed: null,
+        title: "Fictional plain pause",
+        blocksAvailability: true,
+      },
+      201,
+    );
+    await imported("import-marked", day);
+    await imported("import-plain", day, {
+      sourceClientLabel: "Fictional plain client",
+      sourceTherapistLabel: "Fictional plain therapist",
+      sourceServiceLabel: "Fictional plain treatment",
+    });
+    await star("/history/appointments/import-marked");
+    const [all, own] = [await calendar(day), await calendar(day, "info")];
+    // What it gets is what the owner gets, without the marks that say nothing
+    // where everything has a star or that lead to closed addresses.
+    const same = (list) =>
+      list
+        .filter(({ starred }) => starred)
+        .map(({ starred, hasTags, payment, ...record }) => record);
+    assert.deepEqual(own.appointments, same(all.appointments));
+    assert.deepEqual(
+      own.appointments.map(({ id }) => id),
+      [marked.id, cancelled.id],
+    );
+    assert.equal(own.appointments[0].clientName, mila.name);
+    assert.equal(own.appointments[0].netCents, 470000);
+    assert.deepEqual(own.history, {
+      appointments: same(all.history.appointments),
+      therapists: all.history.therapists.filter(
+        ({ name }) => name === "Original Therapist",
+      ),
+    });
+    assert.equal(own.history.appointments.length, 1);
+    assert.equal(all.appointments.length, 3);
+    assert.equal(all.history.appointments.length, 2);
+    assert.equal(all.blocks.length, 1);
+    assert.deepEqual(own.blocks, []);
+    assert.deepEqual([own.packages, own.vouchers], [[], []]);
+    assert.doesNotMatch(JSON.stringify(own), /plain|jovi/i);
+    // The owner's calendar says nothing of sales.
+    assert.equal("packages" in all || "vouchers" in all, false);
+
+    // Every day is open to it, and as many at once as for anyone.
+    const month = await send(
+      "info",
+      "GET",
+      `/appointments?from=${shiftDate(day, -30)}&to=${day}`,
+    );
+    for (const { id } of [visit, marked])
+      assert.ok(month.appointments.some((a) => a.id === id));
+    assert.ok(
+      month.history.appointments.some(({ id }) => id === `history:${old}`),
+    );
+    for (const query of [
+      "",
+      "from=2026-02-30",
+      `from=${day}&to=${shiftDate(day, -1)}`,
+      `from=${shiftDate(day, -31)}&to=${day}`,
+    ])
+      await send("info", "GET", `/appointments?${query}`, null, 400);
+
+    await star(`/appointments/${marked.id}`, false);
+    await star("/history/appointments/import-marked", false);
+    const later = await calendar(day, "info");
+    assert.deepEqual(
+      later.appointments.map(({ id }) => id),
+      [cancelled.id],
+    );
+    assert.deepEqual(later.history, { appointments: [], therapists: [] });
+  });
+
+  await t.test(
+    "a package and a voucher stand on the day of their sale",
+    async () => {
+      const soldOn = async (date) => {
+        const { packages, vouchers } = await calendar(date, "info");
+        return [packages, vouchers].map((sold) => sold.map(({ id }) => id));
+      };
+      const [marked, plain] = (
+          await sell([
+            gift({ starred: true }),
+            gift({ recipientName: "Fictional plain" }),
+          ])
+        ).vouchers,
+        kept = await pack({ starred: true }),
+        other = await pack();
+      const [packages, vouchers] = await soldOn(today);
+      // What was sold together stands in the order of its codes.
+      const { vouchers: five } = await sell(
+          [1, 2, 3, 4, 5].map(() => gift({ starred: true })),
+        ),
+        inOrder = five
+          .toSorted((a, b) => (a.code < b.code ? -1 : 1))
+          .map(({ id }) => id);
+      for (const list of [
+        (await calendar(today, "info")).vouchers,
+        (await starred("vouchers")).items,
+      ])
+        assert.deepEqual(
+          list.slice(0, 5).map(({ id }) => id),
+          inOrder,
+        );
+      assert.ok(packages.includes(kept.id) && !packages.includes(other.id));
+      assert.ok(vouchers.includes(marked.id) && !vouchers.includes(plain.id));
+      // The same as in the lists.
+      const own = await calendar(today, "info");
+      for (const [section, id] of [
+        ["packages", kept.id],
+        ["vouchers", marked.id],
+      ]) {
+        const { items } = await starred(section),
+          found = (list) => list.find((item) => item.id === id);
+        assert.deepEqual(found(own[section]), found(items));
+      }
+
+      // A day starts at midnight in Belgrade, also when the clocks change.
+      const earlier = async (instant) => {
+        const id = randomUUID();
+        await sql(
+          "INSERT INTO sales(id,reference,request_id,request_hash,buyer_name,buyer_email,payment_method,payment_reference,total_cents,created_by,created_at) VALUES(?1,?1,?1,'hash','Fictional buyer','buyer@example.test','card','',5000,'owner',?2)",
+          id,
+          instant,
+        ).run();
+        await sql(
+          "INSERT INTO gift_vouchers(id,sale_id,code,kind,service_name,price_cents,recipient_name,sender_name,message,design_json,issued_at) VALUES(?1,?1,?1,'amount','Custom amount',5000,'','','',?2,?3)",
+          id,
+          JSON.stringify(DEFAULT_DESIGN),
+          instant,
+        ).run();
+        await star(`/sales/vouchers/${id}`);
+        return id;
+      };
+      for (const [last, first, day] of [
+        ["2026-01-14T22:59:59.999Z", "2026-01-14T23:00:00.000Z", "2026-01-15"],
+        ["2026-03-28T22:59:59.999Z", "2026-03-28T23:00:00.000Z", "2026-03-29"],
+        ["2026-03-29T21:59:59.999Z", "2026-03-29T22:00:00.000Z", "2026-03-30"],
+        ["2026-10-24T21:59:59.999Z", "2026-10-24T22:00:00.000Z", "2026-10-25"],
+        ["2026-10-25T22:59:59.999Z", "2026-10-25T23:00:00.000Z", "2026-10-26"],
+      ]) {
+        const [before, after] = [await earlier(last), await earlier(first)],
+          [, on] = await soldOn(day),
+          [, dayBefore] = await soldOn(shiftDate(day, -1));
+        assert.ok(on.includes(after) && !on.includes(before), day);
+        assert.ok(
+          dayBefore.includes(before) && !dayBefore.includes(after),
+          day,
+        );
+      }
+
+      // A package from before the sales were recorded, on the day it was made.
+      await sql(
+        "INSERT INTO massage_packages(id,code,buyer_client_id,request_id,request_hash,mutation_id,created_by,created_at,updated_by,updated_at) VALUES('unrecorded','PKG-UNRECORDED',?,'unrecorded','hash','unrecorded','owner','2026-06-30T22:30:00.000Z','owner','2026-06-30T22:30:00.000Z')",
+        milaId,
+      ).run();
+      await star("/packages/unrecorded");
+      assert.deepEqual((await soldOn("2026-07-01"))[0], ["unrecorded"]);
+      assert.deepEqual((await soldOn("2026-06-30"))[0], []);
+      const [{ sale }] = (await calendar("2026-07-01", "info")).packages;
+      assert.equal(sale, null);
+    },
+  );
+
+  await t.test(
+    "the team, the rooms and the treatments come without contacts and prices",
+    async () => {
+      await sql(
+        "UPDATE therapists SET full_name='Fictional Ana Full',email='ana@example.test',phone='+381600000303',note='Fictional private note' WHERE id=?",
+        therapistId,
+      ).run();
+      const own = await send("info", "GET", "/catalogue");
+      assert.deepEqual(own, await send("therapist", "GET", "/catalogue"));
+      const [ana] = own.therapists;
+      assert.equal(ana.name, "Fictional Ana");
+      assert.ok(ana.weekly.length === 7 && Array.isArray(ana.timeOff));
+      assert.equal(own.rooms.length > 0 && own.services.length > 0, true);
+      assert.doesNotMatch(
+        JSON.stringify(own),
+        /priceCents|bonus|Full|303|example\.test|private/i,
+      );
+      // The portraits of the team are open, those of the clients are not.
+      const { error } = await send(
+        "info",
+        "GET",
+        `/photos/therapists/${therapistId}`,
+        null,
+        404,
+      );
+      assert.equal(error, "No profile photo.");
+      for (const [kind, id, status] of [
+        ["therapists", therapistId, 200],
+        ["clients", milaId, 403],
+      ]) {
+        await sql(
+          "INSERT INTO profile_photos(kind,entity_id,version,expected_version,jpeg,width,height,updated_by,updated_at) VALUES(?,?,1,0,x'ffd8ffd9',1,1,'owner','2026-10-25')",
+          kind,
+          id,
+        ).run();
+        await send("info", "GET", `/photos/${kind}/${id}`, null, status);
+      }
+      const [{ hasPhoto }] = (await send("info", "GET", "/catalogue"))
+        .therapists;
+      assert.equal(hasPhoto, true);
+    },
+  );
+
   await t.test("no other address answers this account", async () => {
     // Every address that stands complete in the server's own code, so that a new
     // one cannot be forgotten here, and the ones that contain a record.
@@ -923,7 +1159,6 @@ test("Stars and the account that sees only them on the real Worker + D1", async 
       ).all()
     ).results;
     for (const path of [
-      `/appointments?from=${today}&to=${today}`,
       `/appointments/${visit.id}`,
       `/appointments/${visit.id}/star`,
       `/calendar-blocks/some-block`,
@@ -946,7 +1181,8 @@ test("Stars and the account that sees only them on the real Worker + D1", async 
       "/permissions",
       "/permissions/some-permission",
       `/photos/clients/${milaId}`,
-      `/photos/therapists/${therapistId}`,
+      "/photos/therapists",
+      `/photos/therapists/${therapistId}/original`,
       "/report-access/tokens/some-token",
       "/reports/appointments?preset=today",
       "/reports/appointments.csv?preset=today",
@@ -985,7 +1221,20 @@ test("Stars and the account that sees only them on the real Worker + D1", async 
       "/",
     ])
       addresses.add(path);
+    // What the calendar needs is open, and only to look at.
+    const open = [
+      `/appointments?from=${today}&to=${today}`,
+      "/catalogue",
+      `/photos/therapists/${therapistId}`,
+    ];
+    for (const path of ["/appointments", "/catalogue"])
+      assert.ok(addresses.delete(path), path);
     const before = await sql("SELECT count(*) AS n FROM audit_log").first();
+    for (const path of open)
+      for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
+        const { error } = await send("info", method, path, {}, 403);
+        assert.match(error, CLOSED, `${method} ${path}`);
+      }
     for (const path of addresses)
       for (const method of ["GET", "POST", "PUT", "PATCH", "DELETE"]) {
         const body = method === "GET" ? null : { starred: true },
@@ -1023,7 +1272,15 @@ test("Stars and the account that sees only them on the real Worker + D1", async 
       await starred("bookings", {}, "owner"),
       await starred("bookings"),
     );
-    for (const path of ["/packages", "/users", `/appointments?from=${today}`])
+    assert.deepEqual(
+      await calendar(visit.date, "owner"),
+      await calendar(visit.date, "info"),
+    );
+    assert.deepEqual(
+      await send("owner", "GET", "/catalogue"),
+      await send("info", "GET", "/catalogue"),
+    );
+    for (const path of ["/packages", "/users", `/clients/${milaId}`])
       await send("owner", "GET", path, null, 403);
     await star(`/appointments/${visit.id}`, false, "owner", 403);
     await send("owner", "DELETE", "/account-preview");

@@ -32,6 +32,10 @@ export const can = (user, key) =>
     (!permissionNeeds[key] ||
       permissionNeeds[key].some((needed) => can(user, needed))));
 
+/** Whose booking it is, and its price, is not for the eyes of a therapist. */
+export const seesClients = (role) =>
+  ["owner", "reception", "starred"].includes(role);
+
 const roleNames = {
   owner: "Owner",
   reception: "Reception",

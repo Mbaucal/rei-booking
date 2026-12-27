@@ -11,7 +11,7 @@ Owners can manage a saved team member's login from **Team → Edit team member �
 - Reception does everything in **Sales**: it sells, prints, sends, corrects, voids and refunds gift vouchers, applies them to today's completed appointments, sets the voucher design, and sells, shares, checks off, voids and refunds massage packages. It sees the vouchers sold today and the packages in use. The search finds every voucher that can still be used; one used or closed on an earlier day opens by its complete code.
 - The owner alone sees sales totals, the sales of other days, finished packages, the dates of earlier package visits and who voided or refunded something. Reports, exports, team and account administration, and the audit log also belong to the owner.
 - New accounts use an initial password of 12–128 characters and choose their own password at first sign-in. Owners can replace a staff account's password; it is never displayed, emailed or copied from an existing password. An unchanged password field preserves the existing password.
-- **Starred only** sees every detail of the bookings, packages and vouchers with a star, and nothing else. See [stars](#stars-and-starred-only).
+- **Starred only** has the same calendar with only the bookings, packages and vouchers that have a star, sees every detail of those, and nothing else. See [stars](#stars-and-starred-only).
 - Account access and profile details have separate save actions. Existing multiple linked accounts are shown explicitly. A change of role, name, sign-in identifier, linked profile, status or password revokes the affected account's sessions, and so does a change to or from **Starred only**. Moving the switches of a reception account, or giving it one of your own permissions, does not. Owners cannot disable or demote their own account.
 
 ## Permissions of a reception account
@@ -58,9 +58,13 @@ A star marks what one more account should see. The owner, and a reception accoun
 
 Cards and lists show the star to the accounts that may use it. Therapists never see it. A star changes nothing else: no price, report or bonus, and no version of the booking, so nobody who has it open is interrupted. A corrected voucher takes over the star of the one it replaces. The audit log keeps who added or removed it. Voucher sales imported from Fresha exist only in reports and have no star.
 
-An account with **Starred only** opens one page, **Starred**, with **Bookings**, **Packages** and **Vouchers**. It shows the whole record as the owner sees it: client and contacts, therapist, room, time, price and discount, payment, tags and note; the visits, shared clients and changes of a package; the buyer, recipient, message, payment and use of a voucher. It has a search, and lists bookings from today on before the earlier ones.
+An account with **Starred only** opens the same **Calendar** as everyone else, with every day, therapist and room. It holds only what has a star: the bookings in their places, also those imported from Fresha, and above the hours the packages and vouchers sold on that day. A package whose sale was not recorded stands on the day it was entered. Cancelled bookings are listed under **Cancelled and no-show**, as for everyone.
 
-It changes nothing and reaches nothing else: no calendar, clients, sales, totals, catalogue or team. If a starred voucher was sold together with others, the account sees neither them nor the total of that sale. When a star is removed, the record is closed to the account from its next request, also when its details are open.
+A click opens the whole record as the owner sees it: client and contacts, therapist, room, time, price and discount, payment, tags and note; the visits, shared clients and changes of a package; the buyer, recipient, message, payment and use of a voucher.
+
+The second page, **Starred**, lists the same **Bookings**, **Packages** and **Vouchers** of all days and has a search. Bookings from today on come before the earlier ones, and **Show in calendar** leads from a booking to its day.
+
+The account changes nothing and reaches nothing else. The calendar names the team, rooms and treatments and shows working hours and days off, without contacts, price list or bonuses, and without blocked time. Clients, sales, totals, reports and accounts stay closed. If a starred voucher was sold together with others, the account sees neither them nor the total of that sale. When a star is removed, the record is closed to the account from its next request, also when its details are open.
 
 To open such an account: **Accounts → + Account**, enter a name, an email address or username and an initial password, and choose **Starred only**. **View as member** shows what it sees.
 

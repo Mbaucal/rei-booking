@@ -4,7 +4,7 @@
 
 Everything here about reception describes its usual permissions. The owner can give or take away vouchers, packages, refunds and earlier sales for each reception account; see [team access](team-access.md#permissions-of-a-reception-account).
 
-A voucher and a package can have a star, while they are sold or later. An account with **Starred only** sees everything about those, and nothing else of the sales. See [stars](team-access.md#stars-and-starred-only).
+A voucher and a package can have a star, while they are sold or later. An account with **Starred only** finds those in its calendar on the day of the sale, with everything about them, and nothing else of the sales. See [stars](team-access.md#stars-and-starred-only).
 
 The owner and reception can issue vouchers from **Sales → Gift vouchers → New sale**. A sale can contain 1–20 independently personalised vouchers. Current active treatment variants supply the exact treatment name, duration and price. Staff can also choose a custom RSD amount.
 

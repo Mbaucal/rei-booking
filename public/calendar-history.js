@@ -10,6 +10,7 @@ import {
   requestedTherapistHeart,
 } from "./calendar-event.js";
 import { leadingGraphemes } from "./display-text.js";
+import { seesClients } from "./permissions.js";
 import { starMark } from "./stars.js";
 
 const esc = (value) =>
@@ -64,7 +65,7 @@ export function calendarHistoryEventHTML(
 ) {
   const left = layout.left ?? 0,
     width = layout.width ?? 100,
-    client = operator(role) ? a.clientName || "Client not recorded" : "",
+    client = seesClients(role) ? a.clientName || "Client not recorded" : "",
     status = statusLabel(a),
     time = `${calendarTime(a.start)}–${calendarTime(a.start + a.duration)}`,
     label = calendarEventLabelAttributes(
@@ -129,11 +130,11 @@ export function calendarHistoryDetailsHTML(
       a.requestState === "yes"
         ? `<p class="appointment-request is-fulfilled">${requestedTherapistHeart()}<span>Requested therapist</span></p>`
         : `<p class="appointment-no-request">${a.requestState === "no" ? "No specific therapist request" : "Request not recorded"}</p>`;
-  // Client details and actions require an operator even on an over-broad payload.
+  // The role decides on the client and the actions, whatever the payload holds.
   return `<article class="appointment-summary is-imported-summary${preview ? " is-preview" : ""}" style="--service:${color(a.color)}">
     <header class="appointment-summary-heading"><p class="appointment-summary-date">${esc(dateLabel)}${preview ? starMark(a) : ""}</p><div><h2>${calendarTime(a.start)}<span>–</span>${calendarTime(a.start + a.duration)}</h2><span class="appointment-status status-${statusClass}">${esc(status)}</span></div></header>
     <p class="history-calendar-label">Imported history${!preview && !editable ? " · read-only" : ""}</p>
-    ${operator(role) && showClientName ? `<section class="appointment-summary-client"><span class="appointment-client-symbol" aria-hidden="true">${esc(leadingGraphemes(clientName.trim(), 1).toUpperCase())}</span><div><span class="appointment-detail-label">Client</span><h3>${esc(clientName)}</h3></div></section>` : ""}
+    ${seesClients(role) && showClientName ? `<section class="appointment-summary-client"><span class="appointment-client-symbol" aria-hidden="true">${esc(leadingGraphemes(clientName.trim(), 1).toUpperCase())}</span><div><span class="appointment-detail-label">Client</span><h3>${esc(clientName)}</h3></div></section>` : ""}
     <section class="appointment-summary-treatment"><span class="appointment-detail-label">Treatment</span><h3>${esc(a.serviceName || "Treatment not recorded")}</h3><div class="appointment-treatment-meta"><span>${esc(a.duration)} minutes</span></div></section>
     <dl class="appointment-summary-resources">${field("Therapist", a.therapistName || "Not recorded")}${field(a.roomId ? "Room" : "Room (source)", room)}</dl>
     ${request}

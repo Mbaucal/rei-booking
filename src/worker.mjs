@@ -12,6 +12,7 @@ import {
   logoutAccount,
   accountAccessRoutes,
 } from "./account-access.mjs";
+import { readCatalogue } from "./catalogue.mjs";
 import { CSVError } from "./client-csv.mjs";
 import {
   ensureClientContacts,
@@ -40,8 +41,6 @@ import {
   photoInput,
   photoStatement,
   addPhotoMetadata,
-  readPhotoMetadata,
-  withPhotoMetadata,
   photoRoute,
 } from "./photos.mjs";
 import { randomUUID } from "node:crypto";
@@ -72,7 +71,6 @@ import {
   workingHoursInput,
   serviceInput,
   projectAppointment,
-  projectTherapist,
 } from "./domain.mjs";
 import { ensureReportSchema } from "./report-schema.mjs";
 import {
@@ -89,12 +87,8 @@ import {
   calendarCorrectionResponse,
   calendarCorrectionStatements,
 } from "./calendar-corrections.mjs";
-import { loadCalendarHistory } from "./calendar-history.mjs";
+import { calendarPeriod, loadCalendarHistory } from "./calendar-history.mjs";
 import { historyAppointmentCorrectionRoutes } from "./history-appointment-corrections.mjs";
-import {
-  TREATMENT_COLOURS,
-  ensureImportedTreatmentColours,
-} from "./treatment-colours.mjs";
 import { salesRoutes } from "./sales.mjs";
 import { voucherSalesImportRoutes } from "./voucher-sales-import.mjs";
 import { voucherSalesReport } from "./voucher-sales-report.mjs";
@@ -789,7 +783,7 @@ async function routes(request, env) {
   if (!effective.preview && user.must_change_password)
     fail(403, "Change your temporary password before continuing.");
   // An account with "Starred only" goes no further than this line.
-  if (user.role === "starred") return starredRoutes(request, db);
+  if (user.role === "starred") return starredRoutes(request, db, user);
   const reportAccessResponse = await reportAccessRoutes(request, env, user);
   if (reportAccessResponse) return reportAccessResponse;
   const accountResponse = await accountAccessRoutes(request, db, user);
@@ -842,48 +836,8 @@ async function routes(request, env) {
     method === "GET"
   )
     return voucherSalesReport(request, db, user);
-  if (path === "/api/catalogue" && method === "GET") {
-    const owner = user.role === "owner";
-    const readServices = () =>
-      all(db, "SELECT * FROM services ORDER BY name,duration");
-    const [recoloured, therapists, photos, rooms, saved, bonuses] =
-      await Promise.all([
-        owner && ensureImportedTreatmentColours(db, user.id),
-        // The order of joining gives each person a colour that stays theirs.
-        all(
-          db,
-          "SELECT *,row_number() OVER (ORDER BY created_at,id) AS joined FROM therapists ORDER BY name",
-        ),
-        readPhotoMetadata(db, "therapists"),
-        all(db, "SELECT * FROM rooms ORDER BY id"),
-        readServices(),
-        owner && therapistBonuses(db),
-      ]);
-    const services = recoloured ? await readServices() : saved;
-    return json({
-      treatmentColours: TREATMENT_COLOURS,
-      therapists: withPhotoMetadata(
-        therapists.map((t) => ({
-          ...projectTherapist(t, user.role),
-          joined: t.joined,
-          ...(bonuses && bonuses(t.id)),
-        })),
-        photos,
-      ),
-      rooms,
-      services: services.map((s) => ({
-        id: s.id,
-        name: s.name,
-        duration: s.duration,
-        color: s.color,
-        active: !!s.active,
-        version: s.version,
-        ...(user.role === "owner" || user.role === "reception"
-          ? { priceCents: s.price_cents }
-          : {}),
-      })),
-    });
-  }
+  if (path === "/api/catalogue" && method === "GET")
+    return json(await readCatalogue(db, user));
   if (
     /^\/api\/reports\/(monthly|archive|recipients|notifications)(\/|$)/.test(
       path,
@@ -1033,10 +987,7 @@ async function routes(request, env) {
     });
   }
   if (path === "/api/appointments" && method === "GET") {
-    const from = isoDate(url.searchParams.get("from")),
-      to = isoDate(url.searchParams.get("to") || from);
-    if (from > to || (Date.parse(to) - Date.parse(from)) / 86400000 > 30)
-      fail(400, "Choose a range of up to 31 days.");
+    const { from, to } = calendarPeriod(Object.fromEntries(url.searchParams));
     const operator = user.role !== "therapist";
     if (operator) {
       requirePermission(user, "calendar");

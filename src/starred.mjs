@@ -1,5 +1,13 @@
+import { calendarPeriod, loadCalendarHistory } from "./calendar-history.mjs";
+import { readCatalogue } from "./catalogue.mjs";
 import { ensureClientContacts } from "./client-contacts.mjs";
-import { clientPhoneKey, contains, integer, text } from "./domain.mjs";
+import {
+  clientPhoneKey,
+  contains,
+  integer,
+  projectAppointment,
+  text,
+} from "./domain.mjs";
 import {
   ensureImportedAppointments,
   importedAppointment,
@@ -12,7 +20,9 @@ import {
   packageView,
   readPackage,
 } from "./massage-packages.mjs";
-import { belgradeToday } from "./reports.mjs";
+import { ensurePhotoSchema } from "./photo-schema.mjs";
+import { photoRoute } from "./photos.mjs";
+import { belgradeMidnight, belgradeToday, shiftDate } from "./reports.mjs";
 import { voucherView } from "./sales.mjs";
 import { fail } from "./security.mjs";
 import { ensureStarSchema } from "./star-schema.mjs";
@@ -20,9 +30,9 @@ import { ensureTagSchema } from "./tag-schema.mjs";
 import { ensureVoucherChangeSchema } from "./voucher-change-schema.mjs";
 import { redemptionHistory } from "./voucher-redemption.mjs";
 
-// The whole app of an account with "Starred only": the bookings, packages and
-// vouchers that have a star, with everything that belongs to them. It looks and
-// changes nothing.
+// The whole app of an account with "Starred only": a calendar and lists of the
+// bookings, packages and vouchers that have a star, with everything that belongs
+// to them. It looks and changes nothing.
 const PAGE_SIZE = 50;
 // What has a star is shown complete, as the owner sees it.
 const READER = { role: "owner" };
@@ -73,6 +83,8 @@ const lists = {
     columns: ["c.name", "c.phone", "p.code", "n.name"],
     phoneKey: "c.phone_key",
     order: "p.created_at DESC,p.id",
+    // The days ?1 to ?2 begin at ?3 and end at ?4.
+    sold: "CASE WHEN sale.sold_on IS NULL THEN p.created_at>=?3 AND p.created_at<?4 ELSE sale.sold_on BETWEEN ?1 AND ?2 END",
     view: packageView,
   },
   vouchers: {
@@ -80,7 +92,8 @@ const lists = {
  FROM voucher_register v JOIN sales s ON s.id=v.sale_id
  WHERE EXISTS(SELECT 1 FROM starred_vouchers x WHERE x.item_id=v.id)`,
     columns: ["v.code", "s.buyer_name", "v.recipient_name", "v.service_name"],
-    order: "s.created_at DESC,v.id",
+    order: "s.created_at DESC,v.code",
+    sold: "s.created_at>=?3 AND s.created_at<?4",
     view: (row) => ({
       ...voucherView(row),
       buyerName: row.buyer_name,
@@ -89,6 +102,10 @@ const lists = {
     }),
   },
 };
+
+// The same values serve every query, also one that does not use them all.
+const given = (values) =>
+  `WITH given AS (SELECT ${values.map((_, index) => `?${index + 1}`).join(",")}) `;
 
 async function readList(db, section, params) {
   const { select, columns, phoneKey, order, view } = lists[section],
@@ -107,8 +124,7 @@ async function readList(db, section, params) {
       PAGE_SIZE,
       page * PAGE_SIZE,
     ],
-    // The same values for both queries, also for one that does not use them all.
-    named = `WITH given AS (SELECT ?1,?2,?3,?4,?5) `;
+    named = given(values);
   const [counts, found, items] = await db.batch([
     stmt(
       db,
@@ -124,6 +140,54 @@ async function readList(db, section, params) {
     page,
     pageSize: PAGE_SIZE,
     counts: counts.results[0],
+  };
+}
+
+/**
+ * The calendar that everyone has, with only the bookings that have a star. What
+ * has no time of its own, a package or a voucher, stands on the day of its sale.
+ */
+async function readCalendar(db, days) {
+  const { from, to } = calendarPeriod(days),
+    sold = [
+      from,
+      to,
+      belgradeMidnight(from),
+      belgradeMidnight(shiftDate(to, 1)),
+    ],
+    soldThen = ({ select, sold: when, order }) =>
+      stmt(
+        db,
+        `${given(sold)}${select} AND ${when} ORDER BY ${order}`,
+        ...sold,
+      );
+  const [imported, [bookings, packages, vouchers]] = await Promise.all([
+    loadCalendarHistory(db, { from, to }, READER, { starredOnly: true }),
+    db.batch([
+      stmt(
+        db,
+        `SELECT a.*,s.color,c.name AS client_name FROM appointments a
+ JOIN services s ON s.id=a.service_id LEFT JOIN clients c ON c.id=a.client_id
+ WHERE a.date BETWEEN ? AND ? AND EXISTS(SELECT 1 FROM starred_appointments WHERE item_id=a.id)
+ ORDER BY a.date,a.start_minute`,
+        from,
+        to,
+      ),
+      soldThen(lists.packages),
+      soldThen(lists.vouchers),
+    ]),
+  ]);
+  return {
+    appointments: bookings.results.map((row) =>
+      projectAppointment(row, READER.role),
+    ),
+    blocks: [],
+    history: {
+      appointments: imported.appointments,
+      therapists: imported.therapists,
+    },
+    packages: packages.results.map(lists.packages.view),
+    vouchers: vouchers.results.map(lists.vouchers.view),
   };
 }
 
@@ -290,23 +354,36 @@ async function importedBooking(db, id) {
   };
 }
 
-export async function starredRoutes(request, db) {
+export async function starredRoutes(request, db, user) {
   const { pathname, searchParams } = new URL(request.url),
-    match = pathname.match(
-      /^\/api\/starred\/(bookings|packages|vouchers)(?:\/([^/]+))?$/,
-    );
-  if (!match || request.method !== "GET")
+    calendar = pathname === "/api/appointments",
+    team = pathname === "/api/catalogue",
+    [, portrait] = pathname.match(/^\/api\/photos\/therapists\/([^/]+)$/) || [],
+    [, section, id] =
+      pathname.match(
+        /^\/api\/starred\/(bookings|packages|vouchers)(?:\/([^/]+))?$/,
+      ) || [];
+  if (request.method !== "GET" || !(calendar || team || portrait || section))
     fail(
       403,
       "Your account sees the bookings, packages and vouchers with a star, and changes nothing.",
     );
+  if (team || portrait) {
+    await ensurePhotoSchema(db);
+    return team
+      ? Response.json(await readCatalogue(db, user))
+      : photoRoute(request, db, user, "therapists", portrait);
+  }
   await ensureClientContacts(db);
   await ensureTagSchema(db);
   await ensureMassagePackageSchema(db);
   await ensureVoucherChangeSchema(db);
   await ensureImportedAppointments(db);
   await ensureStarSchema(db);
-  const [, section, id] = match;
+  if (calendar)
+    return Response.json(
+      await readCalendar(db, Object.fromEntries(searchParams)),
+    );
   return Response.json(
     id
       ? { item: await details[section](db, text(id, 100, "record")) }

@@ -13,9 +13,9 @@ import {
 } from "./voucher-redemption.js";
 import { validityDate } from "./voucher-validity.js";
 
-// The whole app of an account with “Starred only”: the bookings, packages and
-// vouchers that have a star, each with everything that belongs to it. It looks
-// and changes nothing.
+// What an account with “Starred only” has beside the calendar: the lists of the
+// bookings, packages and vouchers that have a star, each with everything that
+// belongs to it. It looks and changes nothing.
 const sections = {
   bookings: ["Bookings", "booking", "Client, phone, treatment or therapist"],
   packages: ["Packages", "package", "Client, phone, package name or ID"],
@@ -275,9 +275,39 @@ export function starredView({ esc, clock, prettyDate, stamp, statusName }) {
           : "",
       ),
   };
+  const sale = (section, kind, { id }, name, ...facts) =>
+    `<button type="button" data-section="${section}" data-sold="${esc(id)}"><span>${kind}</span><strong>${esc(name)}</strong>${facts
+      .filter(Boolean)
+      .map((fact) => `<span>${esc(fact)}</span>`)
+      .join("")}</button>`;
   return {
     row: (section, item) => rows[section](item),
     details: (section, item) => details[section](item),
+    /** One button for each package and voucher sold on a day. */
+    sold: ({ packages, vouchers }) =>
+      [
+        ...packages.map((item) =>
+          sale(
+            "packages",
+            "Package",
+            item,
+            item.buyerName,
+            item.sale && saleAmount(item.sale.amountCents),
+            (item.voided || (item.refundedCents && !item.remaining)) &&
+              balanceLabel(item)[0],
+          ),
+        ),
+        ...vouchers.map((v) =>
+          sale(
+            "vouchers",
+            "Voucher",
+            v,
+            v.code,
+            saleAmount(v.priceCents),
+            isClosed(v) && voucherStatusLabel(v),
+          ),
+        ),
+      ].join(""),
     /** The heading of the drawer and the line above it. */
     title: (section, item) =>
       ({
@@ -288,10 +318,57 @@ export function starredView({ esc, clock, prettyDate, stamp, statusName }) {
   };
 }
 
-export function renderStarred(ctx) {
-  const { root, api, esc, today, isCurrent, showDrawer } = ctx,
-    view = starredView(ctx),
-    $ = (id) => document.getElementById(id);
+/**
+ * Everything that belongs to one of them. `refresh` reads it again, and says to
+ * `onChange` what is new, or nothing when the star is gone.
+ */
+export function mountStarredDetails({
+  root,
+  view,
+  api,
+  esc,
+  section,
+  id,
+  isCurrent,
+  onChange,
+}) {
+  let drawn = null,
+    gone = false;
+  const current = () => !gone && root.isConnected && isCurrent();
+  async function read(quiet = false) {
+    if (!current()) return;
+    try {
+      const { item } = await api(
+        `/starred/${section}/${encodeURIComponent(id)}`,
+      );
+      const html = view.details(section, item);
+      if (!current() || html === drawn) return;
+      drawn = html;
+      root.innerHTML = html;
+      onChange(item);
+    } catch (error) {
+      const closed = error.status === 404;
+      // A quiet refresh tries again by itself.
+      if (!current() || (quiet && !closed)) return;
+      drawn = null;
+      gone = closed;
+      root.innerHTML = `<p class="error" role="alert">${esc(error.message)}</p>`;
+      if (gone) onChange(null);
+    }
+  }
+  return { ready: read(), refresh: () => read(true) };
+}
+
+export function renderStarred({
+  root,
+  view,
+  api,
+  esc,
+  today,
+  isCurrent,
+  onOpen,
+}) {
+  const $ = (id) => document.getElementById(id);
   let section = "bookings",
     search = "",
     page = 0,
@@ -300,8 +377,6 @@ export function renderStarred(ctx) {
     shown = null,
     version = 0,
     loading = false,
-    // Reads the open details once more.
-    details = null,
     typing;
 
   root.innerHTML = `<div class="toolbar starred-toolbar"><div class="segments" role="group" aria-label="What has a star">${Object.entries(
@@ -376,7 +451,7 @@ export function renderStarred(ctx) {
         }${pages > 1 ? `<div class="sales-actions starred-pages"><button class="btn" type="button" id="starred-prev"${page ? "" : " disabled"}>Previous</button><span>Page ${page + 1} of ${pages}</span><button class="btn" type="button" id="starred-next"${page + 1 < pages ? "" : " disabled"}>Next</button></div>` : ""}`;
     for (const button of list.querySelectorAll("[data-starred-id]")) {
       const item = items.find(({ id }) => id === button.dataset.starredId);
-      button.onclick = () => void open(item);
+      button.onclick = () => onOpen(section, item);
       if (item.id === focused) button.focus({ preventScroll: true });
     }
     if (pages > 1) {
@@ -421,44 +496,8 @@ export function renderStarred(ctx) {
     }
   }
 
-  function open(item) {
-    const from = section;
-    showDrawer(
-      ...view.title(from, item),
-      '<div id="starred-details" aria-live="polite"><p class="hint">Loading…</p></div>',
-    );
-    const place = $("starred-details"),
-      current = () => isCurrent() && place.isConnected;
-    let drawn = null;
-    details = async (quiet = false) => {
-      if (!current()) return;
-      try {
-        const { item: complete } = await api(
-          `/starred/${from}/${encodeURIComponent(item.id)}`,
-        );
-        const html = view.details(from, complete);
-        if (!current() || html === drawn) return;
-        drawn = html;
-        const [title, kicker] = view.title(from, complete);
-        $("drawer-title").textContent = title;
-        $("drawer-kicker").textContent = kicker;
-        place.innerHTML = html;
-      } catch (error) {
-        // Without its star it is closed here too, also when it is already open.
-        const gone = error.status === 404;
-        if (!current() || (quiet && !gone)) return;
-        drawn = null;
-        place.innerHTML = `<p class="error" role="alert">${esc(error.message)}</p>`;
-        if (!gone) return;
-        details = null;
-        void load(true);
-      }
-    };
-    return details();
-  }
-
   return {
     ready: choose(section),
-    refresh: () => Promise.all([!loading && load(true), details?.(true)]),
+    refresh: () => (loading ? null : load(true)),
   };
 }

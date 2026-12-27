@@ -21,16 +21,28 @@ const syntheticId = (kind, source, label, duration) =>
 const sourceLabel = (value, fallback) =>
   typeof value === "string" && value.trim() ? value : fallback;
 
+/** The days that a calendar asks for; without the last one, only the first. */
+export function calendarPeriod({ from: first, to: last }) {
+  const from = isoDate(first),
+    to = isoDate(last || from);
+  if (from > to || (Date.parse(to) - Date.parse(from)) / 86400000 > 30)
+    fail(400, "Choose a range of up to 31 days.");
+  return { from, to };
+}
+
 // History uses the salon's corrections, with source labels as a fallback.
 // These records are also displayed independently of live slot reservations.
-export async function loadCalendarHistory(db, { from, to = from }, user) {
+// `starredOnly` leaves out every record without a star.
+export async function loadCalendarHistory(
+  db,
+  days,
+  user,
+  { starredOnly = false } = {},
+) {
   const { role } = user;
   if (!["owner", "reception", "therapist"].includes(role))
     fail(403, "You do not have access to the calendar.");
-  from = isoDate(from);
-  to = isoDate(to);
-  if (from > to || (Date.parse(to) - Date.parse(from)) / 86400000 > 30)
-    fail(400, "Choose a range of up to 31 days.");
+  const { from, to } = calendarPeriod(days);
   const operator = role === "owner" || role === "reception";
   // Even the SQL projection omits client identity for therapist requests. Raw
   // source rows, contact details, private notes and financial fields stay out of
@@ -50,13 +62,13 @@ export async function loadCalendarHistory(db, { from, to = from }, user) {
         json_extract(h.record_json,'$.sourceServiceLabel') AS service_label,
         json_extract(h.record_json,'$.sourceRoomLabel') AS room_label,
         COALESCE(h.correction_request_state,json_extract(h.record_json,'$.requestState')) AS request_state
-        ${operator ? ",h.client_id,h.correction_client_overridden,c.name AS client_name,json_extract(h.record_json,'$.sourceClientLabel') AS client_label" + starColumn(user, "imported", "h.id") : ""}
+        ${operator ? ",h.client_id,h.correction_client_overridden,c.name AS client_name,json_extract(h.record_json,'$.sourceClientLabel') AS client_label" + (starredOnly ? "" : starColumn(user, "imported", "h.id")) : ""}
        FROM candidates CROSS JOIN history_appointments_effective h ON h.id=candidates.id
        LEFT JOIN therapists t ON t.id=h.correction_therapist_id
        LEFT JOIN services s ON s.id=h.correction_service_id
        LEFT JOIN rooms r ON r.id=h.correction_room_id
        ${operator ? "LEFT JOIN clients c ON c.id=h.client_id" : ""}
-       WHERE h.date BETWEEN ?1 AND ?2
+       WHERE h.date BETWEEN ?1 AND ?2${starredOnly ? " AND EXISTS(SELECT 1 FROM starred_imported_appointments WHERE item_id=h.id)" : ""}
        ORDER BY h.date,h.start_minute,h.id LIMIT ${CALENDAR_HISTORY_LIMIT + 1}`,
         from,
         to,

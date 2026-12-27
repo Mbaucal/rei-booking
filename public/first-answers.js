@@ -49,8 +49,7 @@ function lastRole() {
 
 ask("/session");
 const role = lastRole();
-if (role === "starred") ask(starredPath("bookings"));
-else if (role) {
+if (role) {
   ask("/catalogue");
   // Without the permissions of the account an earlier day waits for the sign-in.
   const { page, date } = readPageLocation(location.hash, {
@@ -59,4 +58,5 @@ else if (role) {
     date: today(),
   });
   if (page === "calendar") ask(calendarDayPath(date));
+  if (page === "starred") ask(starredPath("bookings"));
 }

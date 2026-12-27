@@ -10,7 +10,11 @@ import {
   can,
   receptionPermissions,
 } from "../public/permissions.js";
-import { canOpenPage, homePage } from "../public/navigation.js";
+import {
+  canOpenPage,
+  homePage,
+  readPageLocation,
+} from "../public/navigation.js";
 import { starMark, starPlace } from "../public/stars.js";
 
 // The page asks for its first answers while it is still loading.
@@ -87,11 +91,10 @@ test("the owner's own name for a permission is only text", () => {
   );
 });
 
-test("an account with Starred only has one page", () => {
+test("an account with Starred only has the calendar and its lists", () => {
   const user = { role: "starred" };
   for (const page of [
     "dashboard",
-    "calendar",
     "clients",
     "team",
     "services",
@@ -100,11 +103,28 @@ test("an account with Starred only has one page", () => {
     "users",
   ])
     assert.equal(canOpenPage(page, user), false, page);
-  assert.equal(canOpenPage("starred", user), true);
+  for (const page of ["calendar", "starred"])
+    assert.equal(canOpenPage(page, user), true, page);
   for (const role of ["owner", "reception", "therapist"])
     assert.equal(canOpenPage("starred", { role }), false, role);
   for (const compact of [true, false])
-    assert.equal(homePage(user, compact), "starred");
+    assert.equal(homePage(user, compact), "calendar");
+  // Every day is open to it, also one that has passed.
+  const open = (hash) => {
+    const { page, date } = readPageLocation(hash, {
+      user,
+      compact: false,
+      date: "2027-07-16",
+      mode: "all",
+    });
+    return [page, date];
+  };
+  assert.deepEqual(open("#page=calendar&date=2027-07-01&mode=all"), [
+    "calendar",
+    "2027-07-01",
+  ]);
+  assert.deepEqual(open("#page=starred"), ["starred", "2027-07-16"]);
+  assert.deepEqual(open("#page=reports"), ["calendar", "2027-07-16"]);
   for (const key of KEYS) assert.equal(can(user, key), false, key);
   assert.equal(accountRole(user), "Starred only");
   assert.equal(
@@ -277,4 +297,50 @@ test("what is not known leaves no empty place", () => {
   );
   assert.match(row, /Sale not recorded/);
   assert.doesNotMatch(row, /RSD|undefined|null/);
+});
+
+test("the line above the calendar names every sale of the day", () => {
+  const pack = {
+      id: "p1",
+      buyerName: "Fictional buyer",
+      total: 10,
+      remaining: 10,
+      sale: { amountCents: 4000000 },
+      voided: false,
+      refundedCents: 0,
+    },
+    voucher = { id: "v1", code: "R-1", priceCents: 500000, status: "issued" },
+    line = (packages, vouchers = []) => view.sold({ packages, vouchers });
+  assert.equal(line([]), "");
+  const html = line([pack], [voucher]);
+  assert.equal(
+    words(html).replace(/\u00a0/g, " "),
+    "Package Fictional buyer RSD 40,000 Voucher R-1 RSD 5,000",
+  );
+  assert.deepEqual(
+    [...html.matchAll(/data-section="(\w+)" data-sold="(\w+)"/g)].map(
+      ([, ...found]) => found,
+    ),
+    [
+      ["packages", "p1"],
+      ["vouchers", "v1"],
+    ],
+  );
+  // A sale that no longer counts says so. One that was never recorded has no
+  // amount.
+  for (const [packages, vouchers, expected] of [
+    [[{ ...pack, voided: true }], [], /Voided$/],
+    [[{ ...pack, remaining: 0, refundedCents: 4000000 }], [], /Refunded$/],
+    [[{ ...pack, remaining: 0 }], [], /40,000$/],
+    [[{ ...pack, sale: null }], [], /^Package Fictional buyer$/],
+    [[], [{ ...voucher, status: "refunded" }], /Refunded$/],
+    [[], [{ ...voucher, status: "replaced" }], /Replaced$/],
+    [[], [{ ...voucher, status: "partially_redeemed" }], /5,000$/],
+  ])
+    assert.match(words(line(packages, vouchers)), expected);
+  const wild = line(
+    [{ ...pack, id: WILD, buyerName: WILD }],
+    [{ ...voucher, id: WILD, code: WILD }],
+  );
+  assert.doesNotMatch(wild, /<img/);
 });

@@ -5691,6 +5691,63 @@ body:has(.is-rescheduling) .calendar-today-floating {
   padding-top: 14px;
   border-top: 1px solid var(--line);
 }
+/* What was sold on the day has no hour, so it stands above the calendar. */
+.calendar-stars {
+  display: flex;
+  flex-flow: row wrap;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 6px 7px;
+  max-height: 118px;
+  padding: 5px 12px;
+  border-bottom: 1px solid var(--line);
+  overflow-y: auto;
+  scrollbar-width: thin;
+  color: var(--muted);
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+.calendar-stars > :is(strong, span) {
+  margin-inline-end: 3px;
+}
+.calendar-stars > strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+.calendar-stars > button {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+  padding: 3px 11px;
+  border: 1px solid var(--control);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--ink);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+}
+.calendar-stars > button:hover {
+  background: var(--calendar-hover-fill, var(--sage));
+}
+.calendar-stars > button > strong {
+  max-width: 28ch;
+  color: var(--green-dark);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@media (max-width: 700px), (max-height: 560px) and (pointer: coarse) {
+  /* The hours keep their height, and a finger moves the line. */
+  .calendar-stars {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+  }
+  .calendar-stars > button > strong {
+    max-width: 16ch;
+  }
+}
 .starred-toolbar > input[type="search"] {
   margin-inline-start: auto;
 }
@@ -5779,6 +5836,9 @@ body:has(.is-rescheduling) .calendar-today-floating {
   margin: 3px 0 0;
 }
 @media (max-width: 700px) {
+  .calendar-stars > button {
+    min-height: 40px;
+  }
   .starred-toolbar > :is(.segments, input[type="search"]) {
     flex: 1 1 100%;
   }

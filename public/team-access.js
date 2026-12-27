@@ -13,7 +13,7 @@ const roleDescriptions = {
   reception:
     "The daily work at the desk. The switches below decide what this account can do.",
   starred:
-    "Sees every detail of the bookings, packages and vouchers with a star, and nothing else. Changes nothing.",
+    "Sees the calendar with only the bookings, packages and vouchers that have a star, each in every detail. Changes nothing.",
   owner:
     "Full access, including reports, financial information and account management.",
 };

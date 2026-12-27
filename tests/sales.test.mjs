@@ -66,6 +66,7 @@ test("Sales Worker + D1: atomic checkout, immutable gifts and independently addr
         "star-schema.mjs",
         "stars.mjs",
         "starred.mjs",
+        "catalogue.mjs",
         "permission-sets.mjs",
         "tag-schema.mjs",
         "client-calendar-context.mjs",

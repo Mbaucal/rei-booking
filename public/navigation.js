@@ -43,9 +43,10 @@ const receptionPages = new Map([
 
 export function canOpenPage(page, user) {
   if (!pages.has(page)) return false;
-  // What has a star is the whole app of one kind of account, and of no other.
-  if (page === "starred" || user?.role === "starred")
-    return page === user?.role;
+  // The list of what has a star belongs to one kind of account, which has only
+  // that and the calendar.
+  if (user?.role === "starred") return ["calendar", "starred"].includes(page);
+  if (page === "starred") return false;
   if (user?.role === "owner") return true;
   if (user?.role === "therapist") return page === "calendar";
   if (user?.role !== "reception" || !receptionPages.has(page)) return false;
@@ -55,9 +56,7 @@ export function canOpenPage(page, user) {
 /** Where an account starts, and where it goes from a page it may not open. */
 export function homePage(user, compact) {
   if (user.role === "owner" && !compact) return "dashboard";
-  return ["starred", ...receptionPages.keys()].find((page) =>
-    canOpenPage(page, user),
-  );
+  return [...receptionPages.keys()].find((page) => canOpenPage(page, user));
 }
 
 function validDate(value) {
