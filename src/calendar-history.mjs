@@ -9,6 +9,7 @@ import {
   ensureHistoryAppointmentCorrectionSchema,
   historyPeriodCandidates,
 } from "./history-appointment-correction-schema.mjs";
+import { ensureStarSchema, starColumn, starView } from "./stars.mjs";
 import { suggestedTreatmentColour } from "./treatment-colours.mjs";
 
 export const CALENDAR_HISTORY_LIMIT = 5000;
@@ -22,7 +23,8 @@ const sourceLabel = (value, fallback) =>
 
 // History uses the salon's corrections, with source labels as a fallback.
 // These records are also displayed independently of live slot reservations.
-export async function loadCalendarHistory(db, { from, to = from }, role) {
+export async function loadCalendarHistory(db, { from, to = from }, user) {
+  const { role } = user;
   if (!["owner", "reception", "therapist"].includes(role))
     fail(403, "You do not have access to the calendar.");
   from = isoDate(from);
@@ -35,6 +37,7 @@ export async function loadCalendarHistory(db, { from, to = from }, role) {
   // every calendar-history response.
   const read = async () => {
     await ensureHistoryAppointmentCorrectionSchema(db);
+    await ensureStarSchema(db);
     return [
       stmt(
         db,
@@ -47,7 +50,7 @@ export async function loadCalendarHistory(db, { from, to = from }, role) {
         json_extract(h.record_json,'$.sourceServiceLabel') AS service_label,
         json_extract(h.record_json,'$.sourceRoomLabel') AS room_label,
         COALESCE(h.correction_request_state,json_extract(h.record_json,'$.requestState')) AS request_state
-        ${operator ? ",h.client_id,h.correction_client_overridden,c.name AS client_name,json_extract(h.record_json,'$.sourceClientLabel') AS client_label" : ""}
+        ${operator ? ",h.client_id,h.correction_client_overridden,c.name AS client_name,json_extract(h.record_json,'$.sourceClientLabel') AS client_label" + starColumn(user, "imported", "h.id") : ""}
        FROM candidates CROSS JOIN history_appointments_effective h ON h.id=candidates.id
        LEFT JOIN therapists t ON t.id=h.correction_therapist_id
        LEFT JOIN services s ON s.id=h.correction_service_id
@@ -147,6 +150,7 @@ export async function loadCalendarHistory(db, { from, to = from }, role) {
         : suggestedTreatmentColour(row.service_label, "#a8863d"),
       ...(operator
         ? {
+            ...starView(row),
             clientId: row.client_id,
             clientName: sourceLabel(
               row.client_name,

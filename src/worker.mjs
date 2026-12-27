@@ -8,7 +8,7 @@ import {
   accountSession,
   resolveAccountPreview,
   savedAccountPreview,
-  savedPermissions,
+  accountAccess,
   previewRoute,
   logoutAccount,
   accountAccessRoutes,
@@ -21,6 +21,7 @@ import {
   clientMatches,
   contactWrite,
 } from "./client-contacts.mjs";
+import { permissionSetRoutes } from "./permission-sets.mjs";
 import { clientTransferRoutes } from "./client-transfer.mjs";
 import { ensureClientStaffAlertSchema } from "./client-staff-alert-schema.mjs";
 import {
@@ -102,6 +103,14 @@ import {
   giftLinkToken,
   readGiftLink,
 } from "./voucher-gift-link.mjs";
+import {
+  changeStar,
+  ensureStarSchema,
+  newStar,
+  starColumn,
+  starStatements,
+} from "./stars.mjs";
+import { starredRoutes } from "./starred.mjs";
 import { appointmentTagStatements, tagRoutes } from "./tags.mjs";
 import { ensureTagSchema } from "./tag-schema.mjs";
 import {
@@ -140,11 +149,10 @@ const APP_PAYMENT_FROM = `${APP_FROM}
  LEFT JOIN appointment_package_payments payment ON payment.appointment_id=a.id
  LEFT JOIN massage_packages mp ON mp.id=payment.package_id
  LEFT JOIN massage_package_names package_name ON package_name.package_id=mp.id`;
-const APP_SELECT_WITH_PAYMENT = `SELECT ${APP_PAYMENT_COLUMNS} ${APP_PAYMENT_FROM}`;
-const APP_SELECT_FOR_BOOKING = `SELECT ${APP_PAYMENT_COLUMNS},(
+const selectForBooking = (user) => `SELECT ${APP_PAYMENT_COLUMNS},(
  EXISTS(SELECT 1 FROM appointment_tags WHERE appointment_id=a.id) OR
  EXISTS(SELECT 1 FROM client_tags WHERE client_id=a.client_id)
-) AS has_tags ${APP_PAYMENT_FROM}`;
+) AS has_tags${starColumn(user, "appointment", "a.id")} ${APP_PAYMENT_FROM}`;
 // Valid scrypt encoding with a fixed salt, used only to equalize missing-account work.
 const DUMMY_HASH =
   "scrypt$32768$8$3$00000000000000000000000000000000$0000000000000000000000000000000000000000000000000000000000000000";
@@ -259,8 +267,8 @@ async function login(request, env) {
   const raw = token(),
     csrf = token(),
     time = Date.now();
-  const [permissions] = await Promise.all([
-    savedPermissions(env.DB, { userId: user.id }),
+  const [access] = await Promise.all([
+    accountAccess(env.DB, { userId: user.id }),
     env.DB.batch([
       stmt(env.DB, "DELETE FROM sessions WHERE expires_at<=?", time),
       stmt(
@@ -281,7 +289,7 @@ async function login(request, env) {
   ]);
   return json(
     {
-      user: publicUser({ ...user, permissions }),
+      user: publicUser({ ...user, ...access }),
       csrf,
       mustChangePassword: !!user.must_change_password,
     },
@@ -333,7 +341,7 @@ async function saveEntity(db, user, entity, body, id) {
   // profile, to reception.
   const hoursOnly =
     entity === "therapists" && Boolean(id) && user.role !== "owner";
-  if (entity === "clients") requireRole(user, "owner", "reception");
+  if (entity === "clients") requirePermission(user, "clients");
   else if (entity === "services") requirePermission(user, "treatments");
   else if (hoursOnly) requirePermission(user, "teamHours");
   else requireRole(user, "owner");
@@ -435,14 +443,18 @@ async function saveEntity(db, user, entity, body, id) {
   else await write();
   return json({ id: recordId }, id ? 200 : 201);
 }
-async function appointmentResponse(db, role, id, status) {
-  const row = await one(db, APP_SELECT_FOR_BOOKING + " WHERE a.id=?", id);
-  return json({ appointment: projectAppointment(row, role, true) }, status);
+async function appointmentResponse(db, user, id, status) {
+  const row = await one(db, selectForBooking(user) + " WHERE a.id=?", id);
+  return json(
+    { appointment: projectAppointment(row, user.role, true) },
+    status,
+  );
 }
 async function saveAppointment(db, user, body, id) {
-  requireRole(user, "owner", "reception");
+  requirePermission(user, "bookings");
   await ensureMassagePackageSchema(db);
   await ensureTagSchema(db);
+  await ensureStarSchema(db);
   const requestId =
     !id && body.payment?.method === "package"
       ? text(body.payment.requestId, 36, "booking request ID")
@@ -467,7 +479,7 @@ async function saveAppointment(db, user, body, id) {
         409,
         "This booking request was already saved with different details.",
       );
-    return appointmentResponse(db, user.role, receipt.appointment_id, 200);
+    return appointmentResponse(db, user, receipt.appointment_id, 200);
   }
   const alreadySaved = await replayPackageBooking();
   if (alreadySaved) return alreadySaved;
@@ -617,12 +629,18 @@ ON CONFLICT(appointment_id) DO UPDATE SET mode=excluded.mode,regular_rate=exclud
     mutationId: values.mutation_id,
     clientId: values.client_id,
   });
+  // A saved booking changes its star on its own, never by the way.
+  const starQueries =
+    !id && newStar(user, body.starred)
+      ? starStatements(db, user, "appointment", recordId, true, { time })
+      : [];
   const queries = [
     ...correctionQueries,
     appointmentQuery,
     ruleQuery,
     ...tagQueries,
     ...paymentQueries,
+    ...starQueries,
   ];
   if (requestId)
     queries.push(
@@ -676,7 +694,7 @@ ON CONFLICT(appointment_id) DO UPDATE SET mode=excluded.mode,regular_rate=exclud
     throw error;
   }
   if (!saved) fail(409, CONFLICT_MESSAGE);
-  return appointmentResponse(db, user.role, recordId, id ? 200 : 201);
+  return appointmentResponse(db, user, recordId, id ? 200 : 201);
 }
 const isGiftPage = (path) =>
   path === "/gift" || path === "/gift.html" || path.startsWith("/gift/");
@@ -707,12 +725,12 @@ async function routes(request, env) {
     return json({ ok: true, version: "0.25.0", environment: env.APP_ENV });
   if (path === "/api/login" && method === "POST") return login(request, env);
   const tokenHash = sessionTokenHash(request);
-  const [principal, savedPreview, permissions] = await Promise.all([
+  const [principal, savedPreview, access] = await Promise.all([
     authenticate(db, tokenHash),
     savedAccountPreview(db, tokenHash),
-    savedPermissions(db, { tokenHash }),
+    accountAccess(db, { tokenHash }),
   ]);
-  principal.permissions = permissions;
+  Object.assign(principal, access);
   await ensureAccountAccessSchema(db);
   const effective = await resolveAccountPreview(db, principal, savedPreview);
   const user = effective.user;
@@ -768,10 +786,14 @@ async function routes(request, env) {
   }
   if (!effective.preview && user.must_change_password)
     fail(403, "Change your temporary password before continuing.");
+  // An account with "Starred only" goes no further than this line.
+  if (user.role === "starred") return starredRoutes(request, db);
   const reportAccessResponse = await reportAccessRoutes(request, env, user);
   if (reportAccessResponse) return reportAccessResponse;
   const accountResponse = await accountAccessRoutes(request, db, user);
   if (accountResponse) return accountResponse;
+  const permissionResponse = await permissionSetRoutes(request, db, user);
+  if (permissionResponse) return permissionResponse;
   const historyCorrection = await historyAppointmentCorrectionRoutes(
     request,
     db,
@@ -804,6 +826,7 @@ async function routes(request, env) {
   if (path.startsWith("/api/sales/")) {
     requireRole(user, "owner", "reception");
     await ensureMassagePackageSchema(db);
+    await ensureStarSchema(db);
     return salesRoutes(request, env, user);
   }
   const bonusResponse = await bonusRuleRoutes(request, db, user);
@@ -891,7 +914,7 @@ async function routes(request, env) {
     return json(report);
   }
   if (path === "/api/clients/matches" && method === "GET") {
-    requireRole(user, "owner", "reception");
+    requirePermission(user, "clients", "bookings", "vouchers");
     const phone = clientPhone(url.searchParams.get("phone")),
       instagram = instagramHandle(url.searchParams.get("instagram") || ""),
       mail = email(url.searchParams.get("email") || "");
@@ -916,7 +939,9 @@ async function routes(request, env) {
   const transfer = await clientTransferRoutes(request, db, user);
   if (transfer) return transfer;
   if (path === "/api/clients" && method === "GET") {
-    requireRole(user, "owner", "reception");
+    // Bookings and sales have to find their client. Without the client list
+    // they get only what tells one client from another.
+    requirePermission(user, "clients", "bookings", "vouchers", "packages");
     const q = (url.searchParams.get("q") || "").trim();
     if (q.length > 100) fail(400, "Search is too long.");
     const normalized = clientPhoneKey(q, { partial: true });
@@ -935,11 +960,25 @@ async function routes(request, env) {
           .replace(/\/$/, "") +
         "%",
     );
-    return json({ clients: await addPhotoMetadata(db, "clients", rows) });
+    return json({
+      clients: await addPhotoMetadata(
+        db,
+        "clients",
+        can(user, "clients")
+          ? rows
+          : rows.map(({ id, name, phone, email, instagram }) => ({
+              id,
+              name,
+              phone,
+              email,
+              instagram,
+            })),
+      ),
+    });
   }
   const clientMatch = path.match(/^\/api\/clients\/([^/]+)$/);
   if (clientMatch && method === "GET") {
-    requireRole(user, "owner", "reception");
+    requirePermission(user, "clients");
     const pages = url.searchParams.getAll("appointments_page"),
       rawPage = pages[0] ?? "0",
       pageSize = 50;
@@ -957,6 +996,7 @@ async function routes(request, env) {
     );
     if (!client) fail(404, "Client not found.");
     await ensureMassagePackageSchema(db);
+    await ensureStarSchema(db);
     // The summary covers the whole client history, independently of this page.
     // Reception gets the bookings from today on, and only the numbers of the
     // earlier ones. One batch gives both the same database snapshot.
@@ -975,8 +1015,8 @@ async function routes(request, env) {
       ),
       stmt(
         db,
-        APP_SELECT_WITH_PAYMENT +
-          " WHERE a.client_id=? AND a.date>=? ORDER BY a.date DESC,a.start_minute DESC,a.id DESC LIMIT ? OFFSET ?",
+        `SELECT ${APP_PAYMENT_COLUMNS}${starColumn(user, "appointment", "a.id")} ${APP_PAYMENT_FROM}
+         WHERE a.client_id=? AND a.date>=? ORDER BY a.date DESC,a.start_minute DESC,a.id DESC LIMIT ? OFFSET ?`,
         client.id,
         from ?? "",
         pageSize,
@@ -1000,22 +1040,24 @@ async function routes(request, env) {
       to = isoDate(url.searchParams.get("to") || from);
     if (from > to || (Date.parse(to) - Date.parse(from)) / 86400000 > 30)
       fail(400, "Choose a range of up to 31 days.");
-    requireOpenDays(user, from);
-    const operator = user.role === "owner" || user.role === "reception";
+    const operator = user.role !== "therapist";
     if (operator) {
+      requirePermission(user, "calendar");
       await ensureTagSchema(db);
       await ensureMassagePackageSchema(db);
+      await ensureStarSchema(db);
     }
+    requireOpenDays(user, from);
     const [rows, blocks, history] = await Promise.all([
       all(
         db,
-        (operator ? APP_SELECT_FOR_BOOKING : APP_SELECT) +
+        (operator ? selectForBooking(user) : APP_SELECT) +
           " WHERE a.date BETWEEN ? AND ? ORDER BY a.date,a.start_minute",
         from,
         to,
       ),
       listCalendarBlocks(db, user.role, from, to),
-      loadCalendarHistory(db, { from, to }, user.role),
+      loadCalendarHistory(db, { from, to }, user),
     ]);
     return json({
       appointments: rows.map((a) => projectAppointment(a, user.role, true)),
@@ -1033,6 +1075,18 @@ async function routes(request, env) {
       await readJSON(request),
       appointmentMatch[1],
     );
+  const appointmentStar = path.match(/^\/api\/appointments\/([^/]+)\/star$/);
+  if (appointmentStar && method === "PUT") {
+    requirePermission(user, "calendar");
+    const booking = await one(
+      db,
+      "SELECT id,date FROM appointments WHERE id=?",
+      appointmentStar[1],
+    );
+    if (!booking) fail(404, "Appointment not found.");
+    requireOpenDays(user, booking.date);
+    return changeStar(request, db, user, "appointment", booking.id);
+  }
   for (const entity of ["clients", "therapists", "services"]) {
     if (path === "/api/" + entity && method === "POST")
       return saveEntity(

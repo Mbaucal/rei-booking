@@ -1,5 +1,6 @@
 import { text } from "./domain.mjs";
-import { fail, readJSON, requireRole } from "./security.mjs";
+import { requirePermission } from "./permissions.mjs";
+import { fail, readJSON } from "./security.mjs";
 import {
   ensureTagSchema,
   MAX_TAG_LENGTH,
@@ -132,7 +133,11 @@ export async function tagRoutes(request, db, user) {
   const { pathname, searchParams } = new URL(request.url);
   if (!(pathname === "/api/tags" || pathname.startsWith("/api/tags/")))
     return null;
-  requireRole(user, "owner", "reception");
+  requirePermission(
+    user,
+    "clients",
+    request.method === "GET" ? "calendar" : "bookings",
+  );
 
   if (pathname === "/api/tags" && request.method === "GET") {
     const result = { clientTags: [], appointmentTags: [] };

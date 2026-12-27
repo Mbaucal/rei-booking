@@ -11,8 +11,10 @@ import {
   historySalonLabelKey,
   resolveHistoryNetSales,
 } from "./history-salon.mjs";
+import { requirePermission } from "./permissions.mjs";
 import { requireOpenDays } from "./reception-days.mjs";
-import { digest, fail, readJSON, requireRole } from "./security.mjs";
+import { digest, fail, readJSON } from "./security.mjs";
+import { changeStar } from "./stars.mjs";
 
 const conflict = "This imported appointment changed. Reopen it before saving.";
 const placeId = (value, label) =>
@@ -193,6 +195,20 @@ async function readAppointment(db, id, role) {
   };
 }
 
+export async function ensureImportedAppointments(db) {
+  await ensureClientContacts(db);
+  await ensureClientTransferSchema(db);
+  await ensureHistoryPreviewSchema(db);
+  await ensureHistoryArchiveSchema(db);
+  await ensureHistoryAppointmentCorrectionSchema(db);
+  await ensureHistorySalonSchema(db);
+}
+/** One imported appointment as the calendar shows it, with its corrections. */
+export async function importedAppointment(db, id, role) {
+  await ensureImportedAppointments(db);
+  return readAppointment(db, id, role);
+}
+
 async function normalizeChanges(db, body, appointment, role) {
   const { values, overrides: previous, sourceNetCents } = appointment;
   const { changes } = body;
@@ -333,22 +349,18 @@ export async function historyAppointmentCorrectionRoutes(
   preview = false,
 ) {
   const path = new URL(request.url).pathname;
-  const match = path.match(/^\/api\/history\/appointments\/([^/]+)$/);
+  const match = path.match(/^\/api\/history\/appointments\/([^/]+)(\/star)?$/);
   if (!match) return null;
-  requireRole(user, "owner", "reception");
+  const star = Boolean(match[2]);
+  requirePermission(user, star ? "calendar" : "bookings");
   if (preview)
     fail(403, "Return to Owner to open the imported appointment editor.");
-  if (request.method !== "GET" && request.method !== "PATCH")
-    fail(405, "Use GET or PATCH for this imported appointment.");
-  await ensureClientContacts(db);
-  await ensureClientTransferSchema(db);
-  await ensureHistoryPreviewSchema(db);
-  await ensureHistoryArchiveSchema(db);
-  await ensureHistoryAppointmentCorrectionSchema(db);
-  await ensureHistorySalonSchema(db);
+  if (!(star ? ["PUT"] : ["GET", "PATCH"]).includes(request.method))
+    fail(405, "This action is not available for an imported appointment.");
   const id = text(match[1], 100, "imported appointment");
-  const appointment = await readAppointment(db, id, user.role);
+  const appointment = await importedAppointment(db, id, user.role);
   requireOpenDays(user, appointment.values.date);
+  if (star) return changeStar(request, db, user, "imported", id);
   if (request.method === "GET")
     return Response.json({
       version: version(appointment.row),

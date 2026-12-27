@@ -164,6 +164,7 @@ export function projectAppointment(row, role, includeReceptionPricing = false) {
   }
   if (role === "owner" || role === "reception") {
     if (row.has_tags !== undefined) out.hasTags = Boolean(row.has_tags);
+    if (row.starred !== undefined) out.starred = Boolean(row.starred);
     if (row.payment_method === "cash") out.payment = { method: "cash" };
     if (row.payment_method === "package")
       out.payment = {

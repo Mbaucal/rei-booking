@@ -9,6 +9,7 @@ import {
   clientHistoryCandidates,
   historicalCompletionState,
 } from "./history-reports.mjs";
+import { requirePermission } from "./permissions.mjs";
 import { firstOpenDay } from "./reception-days.mjs";
 import {
   historySourceDetailsStatement,
@@ -949,7 +950,6 @@ async function clientHistoryNetSales(db, clientId, includedStatuses, revision) {
 }
 
 async function clientHistory(db, user, clientId, url) {
-  requireRole(user, "owner", "reception");
   await ensureHistoryAppointmentCorrectionSchema(db);
   const pageText = url.searchParams.get("page") ?? "0";
   if (!/^\d{1,7}$/.test(pageText)) fail(400, "Choose a valid history page.");
@@ -1109,7 +1109,8 @@ export async function historyArchiveRoutes(request, db, user) {
     path = url.pathname,
     client = path.match(/^\/api\/clients\/([^/]+)\/history$/);
   if (!client && !path.startsWith("/api/history/imports/")) return null;
-  requireRole(user, ...(client ? ["owner", "reception"] : ["owner"]));
+  if (client) requirePermission(user, "clients");
+  else requireRole(user, "owner");
   await ensureClientContacts(db);
   await ensureClientTransferSchema(db);
   await ensureHistoryPreviewSchema(db);

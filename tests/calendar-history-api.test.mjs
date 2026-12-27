@@ -67,7 +67,7 @@ test("Imported calendar projection uses real D1 source evidence, explicit mappin
   await t.test(
     "empty initialized calendar does not manufacture resources or bookings",
     async () => {
-      const result = await loadCalendarHistory(db, period, "owner");
+      const result = await loadCalendarHistory(db, period, { role: "owner" });
       assert.deepEqual(result.appointments, []);
       assert.deepEqual(result.therapists, []);
       assert.equal(result.metadata.loadedRows, 0);
@@ -215,7 +215,7 @@ test("Imported calendar projection uses real D1 source evidence, explicit mappin
   await t.test(
     "source appointments appear on their day before catalogue or client linking; no name guessing",
     async () => {
-      const result = await loadCalendarHistory(db, period, "owner");
+      const result = await loadCalendarHistory(db, period, { role: "owner" });
       assert.equal(result.appointments.length, 9);
       assert.equal(result.metadata.loadedRows, 9);
       assert.equal(result.metadata.roomlessRows, 9);
@@ -238,7 +238,7 @@ test("Imported calendar projection uses real D1 source evidence, explicit mappin
       const tomorrow = await loadCalendarHistory(
         db,
         { from: "2026-10-05" },
-        "owner",
+        { role: "owner" },
       );
       assert.equal(tomorrow.appointments[0].therapistId, unlinked.therapistId);
       assert.equal(
@@ -275,7 +275,7 @@ test("Imported calendar projection uses real D1 source evidence, explicit mappin
   await t.test(
     "all original statuses stay visible including cancellation and no-show",
     async () => {
-      const result = await loadCalendarHistory(db, period, "owner");
+      const result = await loadCalendarHistory(db, period, { role: "owner" });
       const expected = {
         unlinked: ["booked", "New"],
         linked: ["confirmed", "Confirmed"],
@@ -302,7 +302,7 @@ test("Imported calendar projection uses real D1 source evidence, explicit mappin
           "INSERT INTO history_catalogue_links VALUES('service','fresha','original treatment',60,'mapped-service','owner','2026-10-25')",
         ),
       ]);
-      const result = await loadCalendarHistory(db, period, "owner");
+      const result = await loadCalendarHistory(db, period, { role: "owner" });
       const linked = result.appointments.find((a) => a.id === "history:linked");
       assert.equal(linked.therapistId, "mapped-therapist");
       assert.equal(linked.therapistName, "Original Therapist");
@@ -345,14 +345,18 @@ test("Imported calendar projection uses real D1 source evidence, explicit mappin
   await t.test(
     "server role projection omits identity and financial information before serialization",
     async () => {
-      const owner = await loadCalendarHistory(db, period, "owner");
-      const reception = await loadCalendarHistory(db, period, "reception");
+      const owner = await loadCalendarHistory(db, period, { role: "owner" });
+      const reception = await loadCalendarHistory(db, period, {
+        role: "reception",
+      });
       assert.deepEqual(reception, owner);
       assert.equal(
         owner.appointments.find((a) => a.id === "history:linked").clientName,
         "Fictional Current Client",
       );
-      const therapist = await loadCalendarHistory(db, period, "therapist");
+      const therapist = await loadCalendarHistory(db, period, {
+        role: "therapist",
+      });
       const allowedKeys = [
         "id",
         "imported",
@@ -446,7 +450,7 @@ test("Imported calendar projection uses real D1 source evidence, explicit mappin
         assert.equal(bodies[role].history.appointments.length, 9);
         assert.deepEqual(
           bodies[role].history,
-          await loadCalendarHistory(db, period, role),
+          await loadCalendarHistory(db, period, { role }),
         );
       }
       assert.doesNotMatch(
@@ -464,7 +468,7 @@ test("Imported calendar projection uses real D1 source evidence, explicit mappin
       assert.equal(response.status, 200, JSON.stringify(day));
       assert.deepEqual(
         day.history,
-        await loadCalendarHistory(db, coming, "reception"),
+        await loadCalendarHistory(db, coming, { role: "reception" }),
       );
       const [booking] = day.history.appointments;
       assert.equal(booking.id, "history:coming");
@@ -487,7 +491,7 @@ test("Imported calendar projection uses real D1 source evidence, explicit mappin
           "INSERT INTO history_archive_client_links(archive_id,client_id,created_by,created_at) VALUES('unlinked','linked-client','owner','2026-10-25')",
         )
         .run();
-      const result = await loadCalendarHistory(db, period, "owner");
+      const result = await loadCalendarHistory(db, period, { role: "owner" });
       const unlinked = result.appointments.find(
         (a) => a.id === "history:unlinked",
       );
@@ -528,7 +532,7 @@ test("Imported calendar projection uses real D1 source evidence, explicit mappin
       const before = (
         await db.prepare("SELECT * FROM booking_slots ORDER BY minute").all()
       ).results;
-      const result = await loadCalendarHistory(db, period, "owner");
+      const result = await loadCalendarHistory(db, period, { role: "owner" });
       assert.equal(result.appointments.length, 9);
       assert.ok(result.appointments.some((a) => a.id === "history:unlinked"));
       assert.deepEqual(
@@ -548,11 +552,11 @@ test("Imported calendar projection uses real D1 source evidence, explicit mappin
         { from: "2026-10-01", to: "2026-11-01" },
       ])
         await assert.rejects(
-          loadCalendarHistory(db, range, "owner"),
+          loadCalendarHistory(db, range, { role: "owner" }),
           (e) => e.status === 400,
         );
       await assert.rejects(
-        loadCalendarHistory({}, period, "untrusted"),
+        loadCalendarHistory({}, period, { role: "untrusted" }),
         (e) => e.status === 403,
       );
       assert.equal(
@@ -560,7 +564,7 @@ test("Imported calendar projection uses real D1 source evidence, explicit mappin
           await loadCalendarHistory(
             db,
             { from: "2026-10-01", to: "2026-10-31" },
-            "owner",
+            { role: "owner" },
           )
         ).appointments.length,
         10,
@@ -584,7 +588,7 @@ test("Imported calendar projection uses real D1 source evidence, explicit mappin
       };
       // One batch is one transaction, so a change by someone else is seen by
       // all of it or by none of it.
-      await loadCalendarHistory(watched, period, "owner");
+      await loadCalendarHistory(watched, period, { role: "owner" });
       assert.deepEqual(
         [
           /FROM history_catalogue_links ORDER BY/,
@@ -610,7 +614,7 @@ test("Imported calendar projection uses real D1 source evidence, explicit mappin
         ),
       ]);
       await assert.rejects(
-        loadCalendarHistory(db, { from: "2030-01-01" }, "owner"),
+        loadCalendarHistory(db, { from: "2030-01-01" }, { role: "owner" }),
         (e) => e.status === 422 && /5,000/.test(e.message),
       );
       assert.equal(
@@ -701,14 +705,14 @@ test("Imported calendar projection uses real D1 source evidence, explicit mappin
       assert.equal((await request("owner", editPath, edit)).status, 409);
       assert.equal((await get("owner", editPath)).values.note, changes.note);
 
-      const oldDay = await loadCalendarHistory(db, period, "owner");
+      const oldDay = await loadCalendarHistory(db, period, { role: "owner" });
       assert.ok(
         !oldDay.appointments.some((item) => item.id === "history:linked"),
       );
       const newDay = await loadCalendarHistory(
         db,
         { from: updatedDate },
-        "owner",
+        { role: "owner" },
       );
       const [item] = newDay.appointments;
       assert.equal(item.id, "history:linked");
@@ -727,7 +731,7 @@ test("Imported calendar projection uses real D1 source evidence, explicit mappin
       const therapistDay = await loadCalendarHistory(
         db,
         { from: updatedDate },
-        "therapist",
+        { role: "therapist" },
       );
       assert.doesNotMatch(
         JSON.stringify(therapistDay),

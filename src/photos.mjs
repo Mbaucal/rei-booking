@@ -1,4 +1,5 @@
 import { decode, encode } from "./photo-codec.mjs";
+import { requirePermission } from "./permissions.mjs";
 import { fail, requireRole, readJSON } from "./security.mjs";
 import { integer } from "./domain.mjs";
 export function photoInput(value) {
@@ -109,15 +110,20 @@ export function withPhotoMetadata(records, meta) {
   }));
 }
 export async function photoRoute(request, db, user, kind, id) {
-  if (kind === "clients") requireRole(user, "owner", "reception");
-  else if (!["GET", "HEAD"].includes(request.method))
-    requireRole(user, "owner");
+  const reading = ["GET", "HEAD"].includes(request.method);
+  if (kind === "clients")
+    requirePermission(
+      user,
+      "clients",
+      ...(reading ? ["calendar", "vouchers", "packages"] : []),
+    );
+  else if (!reading) requireRole(user, "owner");
   const exists = await db
     .prepare(`SELECT id FROM ${kind} WHERE id=?`)
     .bind(id)
     .first();
   if (!exists) fail(404, "Profile not found.");
-  if (["GET", "HEAD"].includes(request.method)) {
+  if (reading) {
     const row = await db
       .prepare("SELECT jpeg FROM profile_photos WHERE kind=? AND entity_id=?")
       .bind(kind, id)

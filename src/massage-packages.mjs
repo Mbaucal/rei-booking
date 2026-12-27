@@ -4,16 +4,26 @@ import { ensureMassagePackageSchema } from "./massage-package-schema.mjs";
 import { can, requirePermission } from "./permissions.mjs";
 import { firstOpenDay, requireOpenDays } from "./reception-days.mjs";
 import { belgradeMidnight, belgradeToday } from "./reports.mjs";
-import { digest, HttpError, fail, readJSON, requireRole } from "./security.mjs";
+import { digest, HttpError, fail, readJSON } from "./security.mjs";
+import {
+  changeStar,
+  ensureStarSchema,
+  newStar,
+  starColumn,
+  starStatements,
+  starView,
+} from "./stars.mjs";
 
 export { ensureMassagePackageSchema };
 export const DEFAULT_MASSAGE_PACKAGE_NAME = "10-massage package";
 const packageSize = 10;
 const paymentMethods = ["cash", "card", "bank_transfer", "other"];
-const packageName = `COALESCE(n.name,'${DEFAULT_MASSAGE_PACKAGE_NAME}') AS name`;
+export const packageName = `COALESCE(n.name,'${DEFAULT_MASSAGE_PACKAGE_NAME}') AS name`;
 const nameJoin = "LEFT JOIN massage_package_names n ON n.package_id=p.id";
-const packageSelect = `SELECT p.*,c.name AS buyer_name,sale.amount_cents,sale.payment_method,sale.sold_on,
- ${packageName},closed.voided,closed.refund_cents,COALESCE(closed.units,0) AS closed_units,
+export const packageSelect = (
+  user,
+) => `SELECT p.*,c.name AS buyer_name,sale.amount_cents,sale.payment_method,sale.sold_on,
+ ${packageName},closed.voided,closed.refund_cents,COALESCE(closed.units,0) AS closed_units${starColumn(user, "package", "p.id")},
  (SELECT json_group_array(json_object('id',service_id,'duration',duration)) FROM (
   SELECT service_id,duration FROM massage_package_services WHERE package_id=p.id ORDER BY service_id
  )) AS services,
@@ -44,7 +54,7 @@ const usesSelect = `SELECT m.id AS id,m.client_id AS clientId,c.name AS clientNa
  JOIN clients c ON c.id=m.client_id WHERE m.package_id=?
  ORDER BY date,id`;
 
-function packageView(row) {
+export function packageView(row) {
   const services = JSON.parse(row.services);
   return {
     id: row.id,
@@ -69,6 +79,7 @@ function packageView(row) {
     voided: Boolean(row.voided),
     refundedCents: row.refund_cents ?? 0,
     closedUnits: row.closed_units,
+    ...starView(row),
   };
 }
 // An account without access to earlier sales works with the packages still in
@@ -104,10 +115,10 @@ function packageRecord(user, uses, changes) {
       : changes.map(({ actorName, ...change }) => change),
   };
 }
-async function readPackage(db, user, id, includeUses = true) {
+export async function readPackage(db, user, id, includeUses = true) {
   const scope = packageScope(user);
   const query = db
-    .prepare(packageSelect + " WHERE p.id=? AND " + scope.where)
+    .prepare(packageSelect(user) + " WHERE p.id=? AND " + scope.where)
     .bind(id, ...scope.values);
   const [packageResult, usesResult, changesResult] = await db.batch([
     query,
@@ -247,6 +258,7 @@ async function issuePackage(db, user, input) {
     sale = saleInput(input),
     name =
       input.name === undefined ? null : text(input.name, 100, "package name"),
+    starred = newStar(user, input.starred),
     requestHash = digest(
       JSON.stringify({
         buyerClientId,
@@ -254,6 +266,7 @@ async function issuePackage(db, user, input) {
         shared,
         ...(sale ? { sale } : {}),
         ...(name === null ? {} : { name }),
+        ...(starred ? { starred } : {}),
       }),
     );
   const replay = async () => {
@@ -327,6 +340,9 @@ async function issuePackage(db, user, input) {
                 belgradeToday(new Date(now)),
               ),
           ]
+        : []),
+      ...(starred
+        ? starStatements(db, user, "package", id, true, { time: now })
         : []),
     ]);
   } catch (error) {
@@ -600,10 +616,10 @@ export async function massagePackageRoutes(request, db, user) {
   const { pathname, searchParams } = new URL(request.url);
   if (!(pathname === "/api/packages" || pathname.startsWith("/api/packages/")))
     return null;
-  requireRole(user, "owner", "reception");
   // Paying for a booking with a package the client already has belongs to the
   // booking. Everything below is the work with packages in Sales.
   if (pathname === "/api/packages/eligible" && request.method === "GET") {
+    requirePermission(user, "bookings");
     const clientId = text(searchParams.get("clientId"), 100, "client"),
       serviceId = text(searchParams.get("serviceId"), 100, "treatment"),
       duration = integer(
@@ -631,17 +647,20 @@ export async function massagePackageRoutes(request, db, user) {
     return Response.json({ packages: results });
   }
   requirePermission(user, "packages");
+  await ensureStarSchema(db);
   const match = pathname.match(/^\/api\/packages\/([^/]+)$/);
   const usage = pathname.match(
     /^\/api\/packages\/([^/]+)\/uses(?:\/([^/]+))?$/,
   );
   const change = pathname.match(/^\/api\/packages\/([^/]+)\/changes$/);
+  const star = pathname.match(/^\/api\/packages\/([^/]+)\/star$/);
   if (pathname === "/api/packages" && request.method === "GET") {
     await ensureMassagePackageSchema(db);
     const scope = packageScope(user);
     const { results } = await db
       .prepare(
-        packageSelect + ` WHERE ${scope.where} ORDER BY p.created_at DESC,p.id`,
+        packageSelect(user) +
+          ` WHERE ${scope.where} ORDER BY p.created_at DESC,p.id`,
       )
       .bind(...scope.values)
       .all();
@@ -658,6 +677,11 @@ export async function massagePackageRoutes(request, db, user) {
   if (match && request.method === "PUT") {
     await ensureMassagePackageSchema(db);
     return editPackage(db, user, match[1], await readJSON(request));
+  }
+  if (star && request.method === "PUT") {
+    await ensureMassagePackageSchema(db);
+    const { id } = await readPackage(db, user, star[1], false);
+    return changeStar(request, db, user, "package", id);
   }
   if (change && request.method === "POST") {
     await ensureMassagePackageSchema(db);
