@@ -1,12 +1,14 @@
 import { reportAccessRoutes, performanceApi } from "./report-access.mjs";
 import { loadPerformanceReport } from "./report-data.mjs";
 import { firstOpenDay, requireOpenDays } from "./reception-days.mjs";
+import { can, requirePermission } from "./permissions.mjs";
 import { ensureAccountAccessSchema } from "./account-access-schema.mjs";
 import {
   loginIdentifier,
   accountSession,
   resolveAccountPreview,
   savedAccountPreview,
+  savedPermissions,
   previewRoute,
   logoutAccount,
   accountAccessRoutes,
@@ -66,6 +68,7 @@ import {
   clientPhoneKey,
   clientInput,
   therapistInput,
+  workingHoursInput,
   serviceInput,
   projectAppointment,
   projectTherapist,
@@ -256,26 +259,29 @@ async function login(request, env) {
   const raw = token(),
     csrf = token(),
     time = Date.now();
-  await env.DB.batch([
-    stmt(env.DB, "DELETE FROM sessions WHERE expires_at<=?", time),
-    stmt(
-      env.DB,
-      "DELETE FROM login_limits WHERE window_start<?",
-      time - 86400000,
-    ),
-    stmt(
-      env.DB,
-      "INSERT INTO sessions(token_hash,user_id,csrf_token,expires_at,created_at) VALUES(?,?,?,?,?)",
-      digest(raw),
-      user.id,
-      csrf,
-      time + SESSION_LIFETIME_MS,
-      now(),
-    ),
+  const [permissions] = await Promise.all([
+    savedPermissions(env.DB, { userId: user.id }),
+    env.DB.batch([
+      stmt(env.DB, "DELETE FROM sessions WHERE expires_at<=?", time),
+      stmt(
+        env.DB,
+        "DELETE FROM login_limits WHERE window_start<?",
+        time - 86400000,
+      ),
+      stmt(
+        env.DB,
+        "INSERT INTO sessions(token_hash,user_id,csrf_token,expires_at,created_at) VALUES(?,?,?,?,?)",
+        digest(raw),
+        user.id,
+        csrf,
+        time + SESSION_LIFETIME_MS,
+        now(),
+      ),
+    ]),
   ]);
   return json(
     {
-      user: publicUser(user),
+      user: publicUser({ ...user, permissions }),
       csrf,
       mustChangePassword: !!user.must_change_password,
     },
@@ -323,9 +329,15 @@ async function saveEntity(db, user, entity, body, id) {
     therapists: { parse: therapistInput, table: "therapists" },
     services: { parse: serviceInput, table: "services" },
   }[entity];
+  // The owner may leave the working hours, and nothing else of a team member's
+  // profile, to reception.
+  const hoursOnly =
+    entity === "therapists" && Boolean(id) && user.role !== "owner";
   if (entity === "clients") requireRole(user, "owner", "reception");
+  else if (entity === "services") requirePermission(user, "treatments");
+  else if (hoursOnly) requirePermission(user, "teamHours");
   else requireRole(user, "owner");
-  const values = config.parse(body),
+  const values = hoursOnly ? workingHoursInput(body) : config.parse(body),
     keys = Object.keys(values),
     time = now();
   let before = null;
@@ -490,13 +502,23 @@ async function saveAppointment(db, user, body, id) {
   if (!["booked", "confirmed", "done", "cancelled", "no_show"].includes(status))
     fail(400, "Choose an appointment status.");
   const serviceChanged = !old || old.service_id !== variant.id;
-  let gross = serviceChanged ? variant.price_cents : old.gross_cents,
-    net = serviceChanged ? variant.price_cents : old.net_cents;
+  const listed = {
+    gross: serviceChanged ? variant.price_cents : old.gross_cents,
+    net: serviceChanged ? variant.price_cents : old.net_cents,
+  };
+  let { gross, net } = listed;
   if (body.grossCents !== undefined)
     gross = integer(body.grossCents, 0, 100000000, "full price");
   if (body.netCents !== undefined)
     net = integer(body.netCents, 0, gross, "price after discount");
   if (net > gross) fail(400, "Discounted price cannot exceed the full price.");
+  if ((gross !== listed.gross || net !== listed.net) && !can(user, "prices")) {
+    const amount = (cents) => `RSD ${(cents / 100).toLocaleString("en-GB")}`;
+    fail(
+      403,
+      `Your account cannot change prices. This booking costs ${amount(listed.gross)}${listed.net === listed.gross ? "" : `, or ${amount(listed.net)} after discount`}. The owner can change that.`,
+    );
+  }
   if (body.newClient && (id || body.clientId))
     fail(
       400,
@@ -682,13 +704,15 @@ async function routes(request, env) {
   if (path === "/api/v1/reports/performance")
     return performanceApi(request, env);
   if (path === "/api/health" && method === "GET")
-    return json({ ok: true, version: "0.24.0", environment: env.APP_ENV });
+    return json({ ok: true, version: "0.25.0", environment: env.APP_ENV });
   if (path === "/api/login" && method === "POST") return login(request, env);
   const tokenHash = sessionTokenHash(request);
-  const [principal, savedPreview] = await Promise.all([
+  const [principal, savedPreview, permissions] = await Promise.all([
     authenticate(db, tokenHash),
     savedAccountPreview(db, tokenHash),
+    savedPermissions(db, { tokenHash }),
   ]);
+  principal.permissions = permissions;
   await ensureAccountAccessSchema(db);
   const effective = await resolveAccountPreview(db, principal, savedPreview);
   const user = effective.user;
@@ -847,7 +871,7 @@ async function routes(request, env) {
     ) &&
     method === "GET"
   ) {
-    requireRole(user, "owner");
+    requirePermission(user, "reports");
     const options = reportOptions(url.searchParams);
     const { report } = await loadPerformanceReport(db, options);
     if (path.endsWith(".csv"))

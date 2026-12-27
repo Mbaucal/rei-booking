@@ -3968,6 +3968,14 @@ body:has(.is-rescheduling) .calendar-today-floating {
   min-height: 18px;
   flex-shrink: 0;
 }
+.booking-price {
+  display: grid;
+  gap: 4px;
+}
+.booking-price strong {
+  font-size: 15px;
+  font-weight: 600;
+}
 .booking-client-controls {
   display: grid;
   gap: 12px;
@@ -5270,12 +5278,22 @@ body:has(.is-rescheduling) .calendar-today-floating {
     overflow-wrap: anywhere;
   }
 }
+/* In Accounts nothing stands above the form, so it needs no divider. */
+#team-access:first-child > .account-access {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}
 .account-access > .hint,
 .account-access > label,
 .account-access > button {
   margin-bottom: 12px;
 }
-.account-access #access-form,
+.account-access #access-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
 .account-access-fields {
   display: grid;
   gap: 12px;
@@ -5283,10 +5301,124 @@ body:has(.is-rescheduling) .calendar-today-floating {
 .account-access .form-section {
   margin-top: 0;
 }
+.account-permissions {
+  display: grid;
+  gap: 14px;
+}
+.account-permissions .hint {
+  margin: 0;
+}
+.permission-group {
+  min-width: 0;
+  margin: 0;
+  padding: 0 14px 4px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.permission-group legend {
+  padding: 0 6px;
+  margin-left: -6px;
+  color: var(--green-dark);
+  font-size: 13px;
+  font-weight: 650;
+}
+.permission-group > .hint {
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+}
+.permission {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 2px 16px;
+  padding: 11px 0;
+  cursor: pointer;
+}
+.permission + .permission {
+  border-top: 1px solid var(--line);
+}
+.permission strong {
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 600;
+}
+.permission .hint {
+  line-height: 1.5;
+}
+.permission input {
+  grid-area: 1 / 2 / span 2;
+  appearance: none;
+  display: flex;
+  align-items: center;
+  width: 44px;
+  min-height: 26px;
+  margin: 0;
+  padding: 3px;
+  border-color: #7d877d;
+  border-radius: 13px;
+  cursor: pointer;
+}
+.permission input::before {
+  content: "";
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #7d877d;
+  transition: transform 0.15s ease;
+}
+.permission input:checked {
+  border-color: var(--green);
+  background: var(--green);
+}
+.permission input:checked::before {
+  background: #fff;
+  transform: translateX(18px);
+}
+.permission:has(:disabled) {
+  cursor: default;
+  opacity: 0.55;
+}
+.permission input:disabled {
+  cursor: default;
+}
+@media (forced-colors: active) {
+  .permission input {
+    appearance: auto;
+    width: 20px;
+  }
+  .permission input::before {
+    display: none;
+  }
+}
 .account-access-actions {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
+}
+.account-access-actions .error {
+  flex-basis: 100%;
+}
+.account-access-actions > p {
+  margin: 0;
+}
+/* Saving stays within reach of every switch above it, at the very edge of the
+   drawer: the form's own foot makes the space that is usually there. */
+.drawer-content:has(#access-form) {
+  padding-bottom: 0;
+}
+.account-access:has(#access-form) {
+  padding-bottom: 24px;
+}
+.account-access-actions:has(
+  > :is(.error, #access-discard, #access-result):not([hidden])
+) {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+  background: var(--panel);
 }
 .account-access #access-preview {
   margin-top: 16px;

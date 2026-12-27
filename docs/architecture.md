@@ -8,28 +8,35 @@ The authoritative approved visual reference is `docs/reference/Rei-Booking-v11-P
 
 ## Access
 
-| Capability                                         | Owner | Reception | Therapist |
-| -------------------------------------------------- | ----- | --------- | --------- |
-| Full salon calendar, today and later               | Yes   | Yes       | Yes       |
-| Earlier days, and the client visits in them        | Yes   | No        | Read-only |
-| Client identities/contacts/notes                   | Yes   | Yes       | No        |
-| Create/edit appointments and clients               | Yes   | Yes       | No        |
-| Treatment prices, appointment prices and discounts | Yes   | Yes       | No        |
-| Treatment list with durations and prices           | Yes   | Read-only | No        |
-| Sell, use, void and refund gift vouchers           | Yes   | Yes       | No        |
-| Voucher design and gift emails                     | Yes   | Yes       | No        |
-| Massage packages in use: sales, visits and refunds | Yes   | Yes       | No        |
-| Sales of other days, finished packages and CSV     | Yes   | No        | No        |
-| Sales totals, earnings and bonus reports           | Yes   | No        | No        |
-| Who changed an earlier day or a price, and when    | Yes   | No        | No        |
-| Team/private HR and treatment configuration        | Yes   | No        | No        |
-| Account management and audit API                   | Yes   | No        | No        |
+| Capability                                      | Owner | Reception   | Therapist |
+| ----------------------------------------------- | ----- | ----------- | --------- |
+| Full salon calendar, today and later            | Yes   | Yes         | Yes       |
+| Earlier days, and the client visits in them     | Yes   | No\*        | Read-only |
+| Client identities/contacts/notes                | Yes   | Yes         | No        |
+| Create/edit appointments and clients            | Yes   | Yes         | No        |
+| Appointment prices and discounts                | Yes   | Yes\*       | No        |
+| Treatment list with durations and prices        | Yes   | Read-only\* | No        |
+| Pay for a booking with a voucher or package     | Yes   | Yes         | No        |
+| Sell, send and correct gift vouchers            | Yes   | Yes\*       | No        |
+| Voucher design and gift emails                  | Yes   | Yes\*       | No        |
+| Massage packages in use: sales and visits       | Yes   | Yes\*       | No        |
+| Void and refund vouchers and packages           | Yes   | Yes\*       | No        |
+| Sales of other days, their totals and CSV       | Yes   | No\*        | No        |
+| Reports of earnings and bonuses                 | Yes   | No\*        | No        |
+| Who changed an earlier day or a price, and when | Yes   | No          | No        |
+| Working hours and days off                      | Yes   | No\*        | No        |
+| Team profiles, bonus rules and imports          | Yes   | No          | No        |
+| Account management and audit API                | Yes   | No          | No        |
+
+\* The usual permission. The owner can change it for each reception account; see [team access](team-access.md#permissions-of-a-reception-account).
+
+`src/permissions.mjs` names every permission, its usual value and its refusal. `requirePermission(user, key)` guards a route and `can(user, key)` decides what an answer holds. The permissions are read with the session, so a change counts from the next request. `account_permissions` has a row only for an account whose permissions were changed. `public/permissions.js` repeats the list for the page, which leaves out what the server would refuse; a test keeps the two equal.
 
 Profile creation does not grant access. A therapist account requires a linked active therapist profile. Reception works with prices, vouchers and packages because it sells them; every price change, void and refund records who made it. The owner sees price changes in the appointment details, and voucher and package adjustments in their own details.
 
-Reception's days start today in Belgrade. `src/reception-days.mjs` refuses an earlier one with 403 wherever a day is read or written: the calendar, blocked time, imported appointments, voucher use and package visits. The client profile lists the visits from today on and counts all of them. The page does not ask for days it may not open. Therapists see every day without client names or prices.
+Reception's days start today in Belgrade, unless its account has access to earlier days. `src/reception-days.mjs` refuses an earlier one with 403 wherever a day is read or written: the calendar, blocked time, imported appointments, voucher use and package visits. The client profile lists the visits from today on and counts all of them. The page does not ask for days it may not open. Therapists see every day without client names or prices.
 
-Sales follow the same line. Reception lists the vouchers sold today and finds every voucher that still has value; one that was used up or closed on an earlier day answers only to its complete code. It lists the packages in use: with massages left, booked from today on, or sold, used or closed today. A package counts its earlier visits without their dates. No answer for reception holds a sum over several sales.
+Sales follow the same line. Without access to earlier sales, reception lists the vouchers sold today and finds every voucher that still has value; one that was used up or closed on an earlier day answers only to its complete code. It lists the packages in use: with massages left, booked from today on, or sold, used or closed today. A package counts its earlier visits without their dates. No answer for such an account holds a sum over several sales.
 
 Sessions use 32 random bytes, a database-stored SHA-256 token digest, no fixed end during use (each day of use renews them for 400 days), and HttpOnly/SameSite=Strict cookies with the `__Host-` prefix over HTTPS. Each write checks origin and a session-bound CSRF token. Password changes revoke all sessions. Temporary credentials require replacement before accessing operational endpoints. There is no public signup. Sign-in is rate-limited in D1 by hashed IP and email keys. The API whitelists returned fields; it does not merely hide client data in HTML. The frontend discards responses from a previous session after sign-out/account changes.
 

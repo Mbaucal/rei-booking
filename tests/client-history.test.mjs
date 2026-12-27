@@ -183,7 +183,7 @@ test("reception's imported history starts today and keeps the numbers of all vis
   );
   assert.match(html, /53 imported records/);
   assert.match(html, /<strong>23<\/strong> imported visits/);
-  assert.match(html, /The list starts today\. .*only to the owner/);
+  assert.match(html, /The list starts today\. .*not open to your account/);
   assert.match(html, /No imported appointments for today or later/);
   assert.match(html, /Page 1 of 1/);
   assert.match(html, /id="client-history-next" disabled/);

@@ -49,8 +49,9 @@ ask("/session");
 const role = lastRole();
 if (role) {
   ask("/catalogue");
+  // Without the permissions of the account an earlier day waits for the sign-in.
   const { page, date } = readPageLocation(location.hash, {
-    role,
+    user: { role },
     compact: mobileCalendarMedia.matches,
     date: today(),
   });

@@ -1,4 +1,5 @@
-import { fail, requireRole } from "./security.mjs";
+import { fail } from "./security.mjs";
+import { requirePermission } from "./permissions.mjs";
 import { belgradeToday, reportOptions, shiftDate } from "./reports.mjs";
 import { ensureSalesSchema } from "./sales-schema.mjs";
 import { ensureRedemptionSchema } from "./redemption-schema.mjs";
@@ -194,7 +195,7 @@ function reportCSV(daysBySource, packages) {
 }
 
 export async function voucherSalesReport(request, db, user) {
-  requireRole(user, "owner");
+  requirePermission(user, "reports");
   const { pathname, searchParams } = new URL(request.url);
   const options = reportOptions(searchParams, undefined, 1096);
   const { from, to, source } = options;

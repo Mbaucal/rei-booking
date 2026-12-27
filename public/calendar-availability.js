@@ -181,7 +181,7 @@ export function mountBookingAvailability({
       return;
     }
     if (form.elements.date.validity?.rangeUnderflow) {
-      show("Earlier days are open only to the owner.", "warning");
+      show("Earlier days are not open to your account.", "warning");
       return;
     }
     show("Checking availability…", "loading");

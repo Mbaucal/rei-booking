@@ -20,11 +20,22 @@ END`,
  target_therapist_id TEXT, mutation_token TEXT NOT NULL, created_at TEXT NOT NULL
 )`,
 ];
+// Only the reception accounts whose permissions the owner has changed.
+export const ACCOUNT_PERMISSIONS_SCHEMA = [
+  `CREATE TABLE IF NOT EXISTS account_permissions (
+ user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+ permissions_json TEXT NOT NULL CHECK(json_valid(permissions_json)),
+ updated_at TEXT NOT NULL
+)`,
+];
 const initialized = new WeakMap();
 export async function ensureAccountAccessSchema(db) {
   let pending = initialized.get(db);
   if (!pending) {
-    pending = applySchema(db, ACCOUNT_ACCESS_SCHEMA).catch((error) => {
+    pending = applySchema(db, [
+      ...ACCOUNT_ACCESS_SCHEMA,
+      ...ACCOUNT_PERMISSIONS_SCHEMA,
+    ]).catch((error) => {
       initialized.delete(db);
       throw error;
     });

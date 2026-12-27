@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { fail, digest } from "./security.mjs";
+import { requirePermission } from "./permissions.mjs";
 import { characters, text, integer, isoDate } from "./domain.mjs";
 import { belgradeToday } from "./reports.mjs";
 import {
@@ -61,6 +62,7 @@ export async function changeVoucher(db, user, id, body, validateDesign) {
   const kind = body.kind;
   if (!["void", "refund", "replaced"].includes(kind))
     fail(400, "Choose Void, Refund or Correct details.");
+  if (kind !== "replaced") requirePermission(user, "refunds");
   const requestId = text(body.requestId, 100, "request identifier");
   if (!/^[a-zA-Z0-9_-]{16,100}$/.test(requestId))
     fail(400, "Start a new voucher action.");

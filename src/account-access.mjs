@@ -10,13 +10,14 @@ import {
 } from "./security.mjs";
 import { ensureAccountAccessSchema } from "./account-access-schema.mjs";
 import { databaseObjects } from "./database-setup.mjs";
+import { permissionsInput, receptionPermissions } from "./permissions.mjs";
 
 const stmt = (db, sql, ...args) => db.prepare(sql).bind(...args);
 const one = (db, sql, ...args) => stmt(db, sql, ...args).first();
 const all = async (db, sql, ...args) =>
   (await stmt(db, sql, ...args).all()).results;
 const USER =
-  "SELECT u.*,v.version FROM users u JOIN account_access_versions v ON v.user_id=u.id";
+  "SELECT u.*,v.version,p.permissions_json FROM users u JOIN account_access_versions v ON v.user_id=u.id LEFT JOIN account_permissions p ON p.user_id=u.id";
 const STALE = "This account changed. Reload access before saving again.";
 const ACTOR = `EXISTS(SELECT 1 FROM sessions s JOIN users actor ON actor.id=s.user_id WHERE s.token_hash=? AND s.expires_at>? AND actor.id=? AND actor.role='owner' AND actor.active=1 AND actor.must_change_password=0)`;
 const actorArgs = (principal) => [
@@ -56,6 +57,7 @@ export function accountView(row) {
     therapistId: row.therapist_id,
     active: !!row.active,
     mustChangePassword: !!row.must_change_password,
+    permissions: receptionPermissions(row.permissions_json),
     version: row.version,
   };
 }
@@ -69,7 +71,21 @@ export const accountSession = (
   mustChangePassword: preview ? false : !!principal.must_change_password,
   preview,
 });
-// Needs only the sign-in token, so it can be read together with the account.
+// Needs only the account or its sign-in token, so both can be read together.
+export async function savedPermissions(
+  db,
+  { userId = null, tokenHash = null },
+) {
+  const saved =
+    (await databaseObjects(db)).has("account_permissions") &&
+    (await one(
+      db,
+      "SELECT permissions_json FROM account_permissions WHERE user_id=COALESCE(?,(SELECT user_id FROM sessions WHERE token_hash=?))",
+      userId,
+      tokenHash,
+    ));
+  return receptionPermissions(saved?.permissions_json);
+}
 export async function savedAccountPreview(db, tokenHash) {
   if (!(await databaseObjects(db)).has("account_previews")) return null;
   return one(
@@ -91,7 +107,10 @@ export async function resolveAccountPreview(db, principal, saved) {
     principal.role === "owner" && !principal.must_change_password && !!target;
   return {
     user: available
-      ? target
+      ? {
+          ...target,
+          permissions: receptionPermissions(target.permissions_json),
+        }
       : {
           id: saved.target_user_id,
           name: saved.target_name,
@@ -264,7 +283,15 @@ async function saveAccount(db, principal, body, id = null) {
   const required =
     before && !replacingPassword ? before.must_change_password : 1;
   const accountId = id || randomUUID(),
-    at = new Date().toISOString();
+    at = new Date().toISOString(),
+    allowed = receptionPermissions(before?.permissions_json),
+    chosen =
+      values.role === "reception" && body.permissions !== undefined
+        ? permissionsInput(body.permissions, allowed)
+        : allowed,
+    // Without a choice of its own an account follows the usual permissions.
+    permissions =
+      JSON.stringify(chosen) === JSON.stringify(allowed) ? null : chosen;
   if (!id) {
     const results = await db.batch([
       stmt(
@@ -289,15 +316,35 @@ async function saveAccount(db, principal, body, id = null) {
         `INSERT INTO audit_log(actor_id,action,entity,entity_id,after_json,created_at) SELECT ?,'create','user',?,?,? WHERE changes()=1`,
         principal.id,
         accountId,
-        JSON.stringify({ ...values, passwordReset: true }),
+        JSON.stringify({
+          ...values,
+          ...(permissions && { permissions }),
+          passwordReset: true,
+        }),
         at,
       ),
+      ...(permissions
+        ? [
+            stmt(
+              db,
+              "INSERT INTO account_permissions(user_id,permissions_json,updated_at) SELECT id,?,? FROM users WHERE id=?",
+              JSON.stringify(permissions),
+              at,
+              accountId,
+            ),
+          ]
+        : []),
     ]);
     if (!results[0].meta.changes) fail(409, STALE);
   } else {
     const marker = token(),
       guard =
-        "EXISTS(SELECT 1 FROM account_access_versions WHERE user_id=? AND mutation_token=?)";
+        "EXISTS(SELECT 1 FROM account_access_versions WHERE user_id=? AND mutation_token=?)",
+      // New permissions apply at once. Only a new login, role, profile, status
+      // or password asks the person to sign in again.
+      staysSignedIn =
+        !replacingPassword &&
+        Object.entries(values).every(([key, value]) => value === before[key]);
     const result = await db.batch([
       stmt(
         db,
@@ -324,21 +371,45 @@ async function saveAccount(db, principal, body, id = null) {
         id,
         marker,
       ),
-      stmt(
-        db,
-        `DELETE FROM sessions WHERE user_id=? AND ${guard} AND token_hash!=?`,
-        id,
-        id,
-        marker,
-        id === principal.id ? principal.token_hash : "",
-      ),
+      ...(permissions
+        ? [
+            stmt(
+              db,
+              `INSERT INTO account_permissions(user_id,permissions_json,updated_at) SELECT ?,?,? WHERE ${guard} ON CONFLICT(user_id) DO UPDATE SET permissions_json=excluded.permissions_json,updated_at=excluded.updated_at`,
+              id,
+              JSON.stringify(permissions),
+              at,
+              id,
+              marker,
+            ),
+          ]
+        : []),
+      ...(staysSignedIn
+        ? []
+        : [
+            stmt(
+              db,
+              `DELETE FROM sessions WHERE user_id=? AND ${guard} AND token_hash!=?`,
+              id,
+              id,
+              marker,
+              id === principal.id ? principal.token_hash : "",
+            ),
+          ]),
       stmt(
         db,
         `INSERT INTO audit_log(actor_id,action,entity,entity_id,before_json,after_json,created_at) SELECT ?,'update_access','user',?,?,?,? WHERE ${guard}`,
         principal.id,
         id,
-        JSON.stringify(accountView(before)),
-        JSON.stringify({ ...values, passwordReset: replacingPassword }),
+        JSON.stringify({
+          ...accountView(before),
+          permissions: permissions ? allowed : undefined,
+        }),
+        JSON.stringify({
+          ...values,
+          ...(permissions && { permissions }),
+          passwordReset: replacingPassword,
+        }),
         at,
         id,
         marker,

@@ -11,7 +11,7 @@ const amount = new Intl.NumberFormat("en-GB", {
   minimumFractionDigits: 0,
   maximumFractionDigits: 2,
 });
-const priceLabel = ({ grossCents, netCents }) =>
+export const priceLabel = ({ grossCents, netCents }) =>
   grossCents === netCents
     ? amount.format(netCents / 100)
     : `${amount.format(netCents / 100)} (full price ${amount.format(grossCents / 100)})`;

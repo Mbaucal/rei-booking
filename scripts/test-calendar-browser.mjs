@@ -11,6 +11,7 @@ import {
   reportCSV,
   reportOptions,
 } from "../src/reports.mjs";
+import { receptionPermissions } from "../public/permissions.js";
 import { reportFailure } from "./browser-failure.mjs";
 
 const modulePath = process.env.REI_PLAYWRIGHT_MODULE;
@@ -118,6 +119,8 @@ function fixture() {
       ],
     },
     role: "owner",
+    // What the owner chose for a signed-in reception account.
+    permissions: undefined,
     accounts: [
       {
         id: "qa-owner",
@@ -265,12 +268,14 @@ function accessSession(f) {
           name: f.preview.targetName,
           role: f.preview.role,
           therapistId: target?.therapistId || null,
+          permissions: target?.permissions,
         }
       : {
           id: owner.id,
           role: f.role,
           name: owner.name,
           therapistId: owner.therapistId,
+          permissions: f.permissions,
         },
     csrf: "fixture-csrf",
     mustChangePassword: f.preview ? false : f.mustChangePassword,
@@ -835,7 +840,10 @@ const server = createServer(async (req, res) => {
           to = url.searchParams.get("to");
         if (from < f.firstOpenDay)
           return json(
-            { error: "Earlier days are open only to the owner." },
+            {
+              error:
+                "Your account has no access to earlier days. The owner can change that.",
+            },
             403,
           );
         const result = structuredClone(
@@ -983,7 +991,10 @@ const server = createServer(async (req, res) => {
         assert.equal(req.headers["x-csrf-token"], "fixture-csrf");
         if (body.date < f.firstOpenDay)
           return json(
-            { error: "Earlier days are open only to the owner." },
+            {
+              error:
+                "Your account has no access to earlier days. The owner can change that.",
+            },
             403,
           );
         if (f.writeWait) await f.writeWait.promise;
@@ -1501,6 +1512,21 @@ async function navigate(page, destination) {
     await page.locator("#mobile-more").click();
     await page.locator(`#drawer [data-mobile-page="${destination}"]`).click();
   }
+}
+async function openPages(page) {
+  const read = (selector, key) =>
+    page
+      .locator(selector)
+      .evaluateAll(
+        (all, name) =>
+          all.filter((el) => el.offsetParent).map((el) => el.dataset[name]),
+        key,
+      );
+  if (!(await mobileNavigation(page))) return read("nav [data-page]", "page");
+  await page.locator("#mobile-more").click();
+  const pages = await read("#drawer [data-mobile-page]", "mobilePage");
+  await page.locator("#drawer-close").click();
+  return pages;
 }
 async function selectMode(page, mode) {
   if (await page.locator(`[data-mode="${mode}"]`).isVisible())
@@ -2416,7 +2442,7 @@ try {
         await content
           .getByText("No packages in use", { exact: true })
           .waitFor();
-        assert.match(await content.innerText(), /only to the owner/);
+        assert.match(await content.innerText(), /not open to your account/);
         packages = [saved];
         await page.locator("#package-refresh").click();
         await page.locator('[data-package-id="p-desk"]').waitFor();
@@ -2507,6 +2533,480 @@ try {
         assert.equal(writes.length, 3);
       },
     );
+  for (const device of [desktop, phone])
+    await scenario(
+      "the owner chooses with switches what a reception account may do",
+      device,
+      async ({ page, f, open }) => {
+        const desk = accessAccount(f, {
+          name: "QA Reception",
+          login: "qa.reception",
+          role: "reception",
+          therapistId: null,
+        });
+        const edit = page.locator(`[data-user-edit="${desk.id}"]`),
+          panel = page.locator("#access-permissions"),
+          choice = (key) => panel.locator(`input[name="${key}"]`),
+          chosen = () =>
+            panel
+              .locator("input")
+              .evaluateAll((all) =>
+                Object.fromEntries(
+                  all.map(({ name, checked }) => [name, checked]),
+                ),
+              ),
+          save = page.locator("#access-save"),
+          discard = page.locator("#access-discard"),
+          saved = page
+            .locator("#access-result")
+            .filter({ hasText: "Access saved." });
+        await open();
+        await navigate(page, "users");
+        await edit.click();
+        await choice("earlierDays").waitFor();
+        assert.deepEqual(await chosen(), receptionPermissions);
+        await noPageOverflow(page, "Permission switches");
+        await capture(page, `${device.name}-reception-permissions`);
+
+        // Saving is at hand right beside the first switch.
+        await choice("earlierDays").check();
+        await withinViewport(page, choice("earlierDays"), "The first switch");
+        await withinViewport(page, save, "Saving the permissions");
+        assert.ok(
+          await page.locator(".account-access-actions").evaluate((bar) => {
+            const edge = bar.closest("#drawer-content").getBoundingClientRect();
+            return (
+              Math.abs(bar.getBoundingClientRect().bottom - edge.bottom) <= 1
+            );
+          }),
+          "Nothing shows below the bar that saves",
+        );
+        await discard.click();
+        await discard.waitFor({ state: "hidden" });
+        assert.deepEqual(await chosen(), receptionPermissions);
+
+        // Without vouchers and packages two more switches have nothing to do.
+        // They keep their choice until one of them comes back.
+        await choice("vouchers").uncheck();
+        assert.equal(await choice("refunds").isDisabled(), false);
+        await choice("packages").uncheck();
+        for (const key of ["refunds", "salesHistory"])
+          assert.equal(await choice(key).isDisabled(), true, key);
+        await choice("prices").uncheck();
+        await choice("reports").check();
+        await save.click();
+        await saved.waitFor();
+        await withinViewport(page, saved, "The result of saving");
+        const wanted = {
+          ...receptionPermissions,
+          vouchers: false,
+          packages: false,
+          prices: false,
+          reports: true,
+        };
+        assert.equal(wanted.refunds, true);
+        assert.equal(f.accountWrites.length, 1);
+        assert.deepEqual(f.accountWrites[0].body.permissions, wanted);
+        assert.equal("password" in f.accountWrites[0].body, false);
+        await page.locator("#access-close").click();
+        await edit.click();
+        await choice("earlierDays").waitFor();
+        assert.deepEqual(await chosen(), wanted);
+
+        // View as member shows what is left.
+        await page.locator("#access-preview").click();
+        await page.locator("#account-preview-banner").waitFor();
+        assert.deepEqual(await openPages(page), [
+          "calendar",
+          "clients",
+          "services",
+          "reports",
+        ]);
+        await page.locator("#preview-return").click();
+        await page.locator('#app[data-page="team"]').waitFor();
+
+        // The switches belong to reception alone.
+        await navigate(page, "users");
+        await edit.click();
+        await page.locator("#access-role").selectOption("owner");
+        await panel.waitFor({ state: "hidden" });
+        await save.click();
+        await saved.waitFor();
+        assert.equal(f.accountWrites.length, 2);
+        assert.equal(f.accountWrites[1].body.role, "owner");
+        assert.equal("permissions" in f.accountWrites[1].body, false);
+      },
+    );
+  for (const device of [desktop, phone])
+    await scenario(
+      "reception with every permission has earlier days, working hours, treatments and reports",
+      device,
+      async ({ page, f }) => {
+        const earlier = "2026-09-28",
+          content = page.locator("#page-content"),
+          count = (selector) => content.locator(selector).count();
+        f.role = "reception";
+        f.permissions = Object.fromEntries(
+          Object.keys(receptionPermissions).map((key) => [key, true]),
+        );
+        f.appointments = [
+          { ...booking("earlier", "tA", "r1", 0, 600, 60, earlier) },
+        ];
+        f.catalogue.therapists[2].active = false;
+        await page.goto(origin + `#page=calendar&date=${earlier}&mode=all`);
+        await page.locator('[data-appointment="earlier"]').first().waitFor();
+        assert.equal(await page.locator("#calendar-prev").isDisabled(), false);
+        assert.deepEqual(await openPages(page), [
+          "calendar",
+          "clients",
+          "team",
+          "services",
+          "sales",
+          "reports",
+        ]);
+
+        // Working hours and days off, and nothing else of a profile.
+        const hours = [];
+        await page.route("**/api/therapists/*", (route) => {
+          const request = route.request();
+          hours.push([
+            request.method(),
+            new URL(request.url()).pathname,
+            request.postDataJSON(),
+          ]);
+          return route.fulfill({ json: { id: "tA" } });
+        });
+        await navigate(page, "team");
+        await page.locator('[data-team="tA"]').waitFor();
+        assert.equal(await count("[data-team]"), 2);
+        assert.equal(await count("#team-add,#team-history"), 0);
+        await noPageOverflow(page, "Reception's team");
+        await page.locator('[data-team="tA"]').click();
+        const form = page.locator("#hours-form");
+        await form.waitFor();
+        assert.equal(await form.locator('[name="name"]').count(), 0);
+        await capture(page, `${device.name}-reception-working-hours`);
+        await form.locator('[name="day-0"]').uncheck();
+        await form.locator('[name="start-1"]').fill("11:00");
+        await form.locator('[name="timeOff"]').fill("2026-12-25\n2026-12-26");
+        await page.locator("#form-save").click();
+        await page
+          .locator("#toast")
+          .filter({ hasText: "Working hours saved." })
+          .waitFor();
+        const weekly = week();
+        weekly[0].enabled = false;
+        weekly[1].start = 660;
+        assert.deepEqual(hours, [
+          [
+            "PUT",
+            "/api/therapists/tA",
+            { weekly, timeOff: ["2026-12-25", "2026-12-26"], version: 1 },
+          ],
+        ]);
+
+        await navigate(page, "services");
+        await page.locator("#service-add").waitFor();
+        assert.equal(await count("#service-history"), 0);
+        await page.locator('[data-service="s60"]').click();
+        await page.locator('#service-form [name="price"]').waitFor();
+        await page.locator("#drawer-close").click();
+
+        // Reports without the pages that stay with the owner.
+        await navigate(page, "reports");
+        await page.locator("#report-metrics .report-metric").first().waitFor();
+        assert.equal(await count("#report-export"), 1);
+        assert.equal(
+          await count("#report-imports,[data-monthly],#report-access-open"),
+          0,
+        );
+        await page.locator("#report-vouchers").click();
+        await page.locator("#voucher-report-filter").waitFor();
+        assert.equal(await count("#voucher-report-imports"), 0);
+        assert.equal(
+          f.requests.some(({ path }) =>
+            /^\/api\/(users|report-access|history|reports\/(monthly|archive))/.test(
+              path,
+            ),
+          ),
+          false,
+        );
+      },
+    );
+  for (const device of [desktop, phone])
+    await scenario(
+      "reception without permissions books at the listed price and applies a client's voucher",
+      device,
+      async ({ page, f, open }) => {
+        f.role = "reception";
+        f.permissions = Object.fromEntries(
+          Object.keys(receptionPermissions).map((key) => [key, false]),
+        );
+        await page.clock.setFixedTime(new Date(date + "T12:00:00Z"));
+        const visit = {
+          ...booking("discounted", "tA", "r1", 0),
+          status: "done",
+          netCents: 400000,
+        };
+        f.appointments = [visit];
+        const card = page.locator('[data-appointment="discounted"]').first();
+        for (const [index, hash] of ["sales", "team", "reports"].entries()) {
+          await page.goto(origin + `?qa-closed=${index}#page=${hash}`);
+          await card.waitFor();
+          assert.equal(
+            await page.locator("#app").getAttribute("data-page"),
+            "calendar",
+          );
+        }
+        assert.deepEqual(await openPages(page), [
+          "calendar",
+          "clients",
+          "services",
+        ]);
+
+        // The price is there to read, and follows the treatment.
+        await open();
+        const price = page.locator("#booking-price"),
+          amounts = '[name="grossCents"],[name="netCents"]',
+          form = page.locator("#appointment-form");
+        await openAdd(page, "appointment");
+        await stateIs(page, "available");
+        assert.equal(await form.locator(amounts).count(), 0);
+        assert.match(await price.innerText(), /^RSD\s*4,700$/);
+        await page.locator("#booking-service").selectOption("s90");
+        assert.match(await price.innerText(), /^RSD\s*5,900$/);
+        await capture(page, `${device.name}-reception-listed-price`);
+        await stateIs(page, "available");
+        await page.locator("#form-save").click();
+        await page
+          .locator("#toast")
+          .filter({ hasText: "Appointment saved." })
+          .waitFor();
+        assert.equal(f.writes.length, 1);
+        assert.equal(f.writes[0].body.serviceId, "s90");
+        for (const key of ["grossCents", "netCents"])
+          assert.equal(key in f.writes[0].body, false, key);
+
+        // A saved booking keeps its own price until its treatment changes.
+        await card.click();
+        await page.locator("#appointment-summary-edit").click();
+        await form.waitFor();
+        const own = /^RSD\s*4,000 \(full price RSD\s*4,700\)$/;
+        assert.match(await price.innerText(), own);
+        await page.locator("#booking-service").selectOption("s90");
+        assert.match(await price.innerText(), /^RSD\s*5,900$/);
+        await page.locator("#booking-service").selectOption("s60");
+        assert.match(await price.innerText(), own);
+        page.once("dialog", (dialog) => dialog.accept());
+        await page.locator("#drawer-close").click();
+        await page.locator("#drawer").waitFor({ state: "hidden" });
+
+        // The client pays with a voucher they already have.
+        const voucher = {
+            id: "client-gift",
+            code: "R-00077",
+            kind: "amount",
+            serviceName: "Fictional gift",
+            priceCents: 500000,
+            remainingCents: 500000,
+            usedCents: 0,
+            status: "issued",
+          },
+          asked = [],
+          uses = [];
+        await page.route("**/api/sales/**", (route) => {
+          const request = route.request(),
+            url = new URL(request.url()),
+            path = url.pathname.replace("/api/sales/", "");
+          asked.push(path);
+          if (path === "appointments/" + visit.id)
+            return route.fulfill({
+              json: {
+                appointment: {
+                  ...visit,
+                  therapistName: "QA Therapist A",
+                  coveredCents: uses.length ? 400000 : 0,
+                  uncoveredCents: uses.length ? 0 : 400000,
+                },
+                redemptions: [],
+              },
+            });
+          if (path === "voucher-lookup") {
+            assert.equal(url.searchParams.get("code"), voucher.code);
+            return route.fulfill({ json: { voucher } });
+          }
+          if (path === "redemptions") {
+            uses.push(request.postDataJSON());
+            voucher.remainingCents = 100000;
+            voucher.status = "partially_redeemed";
+            return route.fulfill({ status: 201, json: { ok: true } });
+          }
+          return route.fulfill({
+            status: 403,
+            json: {
+              error:
+                "Your account has no access to gift voucher sales. The owner can change that.",
+            },
+          });
+        });
+        await card.click();
+        await page.locator("#appointment-summary-voucher").click();
+        const use = page.locator("#voucher-use");
+        await use.getByText("Treatment value", { exact: true }).waitFor();
+        await use.locator('[name="code"]').fill(voucher.code);
+        await use.getByRole("button", { name: "Find voucher" }).click();
+        await use.locator('[name="confirmed"]').check();
+        await use.getByRole("button", { name: "Confirm voucher use" }).click();
+        await use
+          .getByText("This appointment has no remaining value")
+          .waitFor();
+        assert.match(
+          await use.locator("[data-gift]").innerText(),
+          /Partly used[\s\S]*RSD\s*1,000/,
+        );
+        assert.equal(await use.locator("[data-error]").isVisible(), false);
+        assert.equal(uses.length, 1);
+        assert.equal(uses[0].appliedCents, 400000);
+        assert.ok(
+          asked.every((path) =>
+            /^(appointments\/|voucher-lookup$|redemptions$)/.test(path),
+          ),
+          asked.join(", "),
+        );
+        assert.equal(
+          f.requests.some(({ path }) =>
+            /^\/api\/(packages|reports|users)/.test(path),
+          ),
+          false,
+        );
+      },
+    );
+  await scenario(
+    "packages open by themselves when reception has no vouchers, and nothing can be refunded",
+    desktop,
+    async ({ page, f, open }) => {
+      f.role = "reception";
+      f.permissions = {
+        ...receptionPermissions,
+        vouchers: false,
+        refunds: false,
+        salesHistory: true,
+        earlierDays: true,
+      };
+      const [buyer] = f.clients,
+        item = {
+          id: "p-only",
+          code: "PKG-QA-ONLY-1",
+          name: "Fictional only package",
+          buyerClientId: buyer.id,
+          buyerName: buyer.name,
+          total: 10,
+          remaining: 10,
+          serviceIds: ["s60"],
+          services: [{ id: "s60", duration: 60 }],
+          shared: [],
+          sale: { amountCents: 3900000, paymentMethod: "cash", date },
+          voided: false,
+          refundedCents: 0,
+          version: 1,
+          uses: [],
+          changes: [],
+        };
+      await page.route(/\/api\/packages(?:\/[^/?]+)?$/, (route) =>
+        route.fulfill({
+          json: new URL(route.request().url()).pathname.split("/")[3]
+            ? { package: item }
+            : { packages: [item] },
+        }),
+      );
+      await open();
+      await navigate(page, "sales");
+      await page.locator('[data-package-id="p-only"]').waitFor();
+      assert.equal(await page.locator("#package-back-vouchers").count(), 0);
+      assert.match(
+        await page.locator("#package-sales-total").innerText(),
+        /RSD\s*39,000/,
+      );
+      await page.locator('[data-package-id="p-only"]').click();
+      await page.locator('[data-package-use-slot="10"]').waitFor();
+      await page.locator("#package-record-use").click();
+      assert.equal(
+        await page.locator('#package-use-form input[type="date"]').isVisible(),
+        true,
+      );
+      assert.equal(
+        await page.locator("#package-corrections").isVisible(),
+        false,
+      );
+      assert.equal(
+        f.requests.some(({ path }) => path.startsWith("/api/sales/")),
+        false,
+      );
+    },
+  );
+  await scenario(
+    "a change by the owner reaches an open page, but never closes a form or an unfinished sale",
+    desktop,
+    async ({ page, f, open }) => {
+      f.role = "reception";
+      const change = (extra) => {
+          f.permissions = { ...receptionPermissions, ...extra };
+        },
+        // The page asks every half a minute, and when its window is used again.
+        check = async () => {
+          const asked = page.waitForResponse(
+            (response) => new URL(response.url()).pathname === "/api/session",
+          );
+          await page.evaluate(() => dispatchEvent(new Event("focus")));
+          await asked;
+          await renderedFrames(page);
+        },
+        notice = page
+          .locator("#toast")
+          .filter({ hasText: "The owner changed what your account can do." }),
+        usual = ["calendar", "clients", "services", "sales"];
+      await open();
+      assert.deepEqual(await openPages(page), usual);
+
+      await openAdd(page, "appointment");
+      await stateIs(page, "available");
+      await control(page, "note").fill("Fictional call back");
+      change({ reports: true });
+      await check();
+      assert.equal(
+        await control(page, "note").inputValue(),
+        "Fictional call back",
+      );
+      assert.deepEqual(await openPages(page), usual);
+      page.once("dialog", (dialog) => dialog.accept());
+      await page.locator("#drawer-close").click();
+      await page.locator("#drawer").waitFor({ state: "hidden" });
+      await check();
+      await notice.waitFor();
+      await page.locator("#calendar-grid .calendar-column").first().waitFor();
+      assert.deepEqual(await openPages(page), [...usual, "reports"]);
+      assert.equal(await page.locator("#calendar-date").inputValue(), date);
+
+      await mockEmptyGiftVoucherRegister(page);
+      await navigate(page, "sales");
+      await page.locator("#new-sale").click();
+      await page.locator("#complete-sale").waitFor();
+      change({ vouchers: false, packages: false });
+      await check();
+      assert.equal(await page.locator("#complete-sale").isVisible(), true);
+      await page.locator("#back-to-sales").click();
+      await page.locator("#voucher-register .empty").waitFor();
+      await check();
+      await notice.waitFor();
+      await page.locator('#app[data-page="calendar"]').waitFor();
+      assert.deepEqual(await openPages(page), [
+        "calendar",
+        "clients",
+        "services",
+      ]);
+      assert.equal(await page.locator("#app-error").isVisible(), false);
+    },
+  );
   for (const device of [desktop, phone]) {
     await scenario(
       "package register finds clients and opens each package's own visits",
@@ -4966,20 +5466,12 @@ try {
         await page.reload();
         await content.getByText("No treatments yet", { exact: true }).waitFor();
 
-        const pages = device.mobile
-          ? "#drawer [data-mobile-page]"
-          : "nav [data-page]";
-        if (device.mobile) await page.locator("#mobile-more").click();
-        assert.deepEqual(
-          await page
-            .locator(pages)
-            .evaluateAll((all) =>
-              all
-                .filter((el) => el.offsetParent)
-                .map((el) => el.dataset.mobilePage || el.dataset.page),
-            ),
-          ["calendar", "clients", "services", "sales"],
-        );
+        assert.deepEqual(await openPages(page), [
+          "calendar",
+          "clients",
+          "services",
+          "sales",
+        ]);
         assert.equal(
           f.requests.some(({ path }) => path.startsWith("/api/reports")),
           false,
@@ -7815,7 +8307,7 @@ try {
           back = page.locator("#calendar-prev"),
           card = (id) => page.locator(`[data-appointment="${id}"]`).first(),
           toast = page.locator("#toast"),
-          refusal = "Earlier days are open only to the owner.";
+          refusal = "Earlier days are not open to your account.";
 
         // An old link opens today.
         await page.goto(origin + `#page=calendar&date=${yesterday}&mode=all`);
@@ -7890,7 +8382,7 @@ try {
         await page.locator("#form-save").click();
         await page
           .locator("#drawer [role=alert]")
-          .filter({ hasText: refusal })
+          .filter({ hasText: "Your account has no access to earlier days." })
           .waitFor();
         assert.equal(
           await control(page, "note").inputValue(),

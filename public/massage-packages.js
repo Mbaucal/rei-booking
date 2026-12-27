@@ -69,7 +69,7 @@ function balanceLabel({ remaining, total, voided, refundedCents }) {
 
 export function renderMassagePackages({
   root,
-  role,
+  can,
   api,
   esc,
   stamp,
@@ -82,19 +82,20 @@ export function renderMassagePackages({
   packageRequests = { issue: null, visits: new Map() },
 }) {
   const $ = (id) => document.getElementById(id);
-  // Reception gets the packages in use, records only today's visits and does
-  // not see what all the sales add up to.
-  const reception = role === "reception",
-    visitLabel = reception ? "Record today’s visit" : "Record manual visit";
+  // Without the earlier sales the list holds the packages in use, and no totals.
+  // Without the earlier days only today's visits are recorded.
+  const history = can("salesHistory"),
+    anyDay = can("earlierDays"),
+    visitLabel = anyDay ? "Record manual visit" : "Record today’s visit";
   let packages = [],
     services = [],
     loadVersion = 0;
   const pendingVisits = packageRequests.visits;
 
-  root.innerHTML = `<div class="sales-heading"><div><p class="eyebrow">Sales</p><h2>Massage packages</h2></div><div class="sales-actions"><button class="btn" type="button" id="package-back-vouchers">Gift vouchers</button><button class="btn primary" type="button" id="package-issue" disabled>Issue package</button></div></div>
+  root.innerHTML = `<div class="sales-heading"><div><p class="eyebrow">Sales</p><h2>Massage packages</h2></div><div class="sales-actions">${openVouchers ? '<button class="btn" type="button" id="package-back-vouchers">Gift vouchers</button>' : ""}<button class="btn primary" type="button" id="package-issue" disabled>Issue package</button></div></div>
 <div class="toolbar package-register-toolbar"><label>Find package<input type="search" id="package-filter" placeholder="Client, package name or ID" maxlength="100"></label><button type="button" class="btn" id="package-refresh">Refresh</button></div>
 <p class="hint" role="status" id="package-count"></p><p class="hint" id="package-sales-total" hidden></p><p class="error" role="alert" id="package-list-error" hidden></p><div id="package-register"></div>`;
-  $("package-back-vouchers").onclick = openVouchers;
+  if (openVouchers) $("package-back-vouchers").onclick = openVouchers;
   $("package-issue").onclick = () => openForm();
   $("package-filter").oninput = drawRegister;
   $("package-refresh").onclick = () => void load();
@@ -137,7 +138,7 @@ export function renderMassagePackages({
     const sales = found.filter((item) => item.sale && !item.voided),
       corrected = found.some((item) => item.voided || item.refundedCents),
       salesTotal = $("package-sales-total");
-    salesTotal.hidden = reception || !found.length;
+    salesTotal.hidden = !history || !found.length;
     salesTotal.textContent = sales.length
       ? `Recorded package sales: ${saleAmount(sales.reduce((sum, item) => sum + netSale(item), 0))} across ${sales.length} of ${found.length} shown${corrected ? ", after refunds and voids" : ""}.`
       : "No sale amounts recorded for the packages shown.";
@@ -157,7 +158,7 @@ export function renderMassagePackages({
               </button></li>`;
           })
           .join("")}</ul>`
-      : `<div class="empty"><h3>${search ? "No matching packages" : reception ? "No packages in use" : "No packages issued"}</h3>${reception ? "<p>Finished packages are open only to the owner.</p>" : ""}</div>`;
+      : `<div class="empty"><h3>${search ? "No matching packages" : history ? "No packages issued" : "No packages in use"}</h3>${history ? "" : "<p>Finished packages are not open to your account.</p>"}</div>`;
     $("package-register")
       .querySelectorAll("[data-package-id]")
       .forEach((button) => {
@@ -209,13 +210,13 @@ export function renderMassagePackages({
   function checklistHTML() {
     return `<section class="package-checklist" id="package-checklist" aria-labelledby="package-use-heading">
       <div class="package-checklist-heading"><div><h3 id="package-use-heading" tabindex="-1">Massage checklist</h3><p class="hint" id="package-balance" role="status"></p></div><button class="btn" type="button" id="package-usage-refresh">Refresh</button></div>
-      <p class="hint">Linked bookings appear automatically. Use a manual entry for a visit${reception ? " today" : ""} outside those bookings.${reception ? " Dates of earlier visits are open only to the owner." : ""}</p>
+      <p class="hint">Linked bookings appear automatically. Use a manual entry for a visit${anyDay ? "" : " today"} outside those bookings.${anyDay ? "" : " Dates of earlier visits are not open to your account."}</p>
       <p class="error" id="package-usage-error" role="alert" hidden></p>
       <p class="hint" id="package-usage-status" role="status"></p>
       <form class="sales-form package-manual-form" id="package-use-form" hidden>
         <fieldset id="package-use-fields"><legend>${visitLabel}</legend><div class="form-grid">
         <label>Client who used the massage<select name="clientId" required></select></label>
-        ${reception ? "" : `<label>Visit date<input type="date" name="date" max="${esc(today())}" required></label>`}</div></fieldset>
+        ${anyDay ? `<label>Visit date<input type="date" name="date" max="${esc(today())}" required></label>` : ""}</div></fieldset>
         <div class="sales-actions"><button class="btn primary" type="submit" id="package-use-submit">Check off visit</button><button class="btn" type="button" id="package-use-cancel">Cancel entry</button></div>
       </form>
       <ol class="package-use-list" id="package-checklist-rows"></ol>
@@ -233,8 +234,9 @@ export function renderMassagePackages({
   }
 
   function drawCorrections(item, busy) {
-    const { changes = [], remaining, total, sale } = item;
-    $("package-corrections").hidden = false;
+    const { changes = [], remaining, total, sale } = item,
+      canClose = can("refunds");
+    $("package-corrections").hidden = !canClose && !changes.length;
     const list = $("package-change-list");
     list.hidden = !changes.length;
     list.innerHTML = changes
@@ -243,12 +245,16 @@ export function renderMassagePackages({
           `<li><strong>${change.kind === "void" ? "Voided" : `Refunded ${esc(saleAmount(change.amountCents))} · ${esc(paymentMethods[change.paymentMethod])}`}</strong><span>${esc(change.reason)}</span><small>${change.actorName ? `${esc(change.actorName)} · ` : ""}${esc(stamp(change.createdAt))} · ${esc(massages(change.units))} closed</small></li>`,
       )
       .join("");
-    const canVoid = remaining === total || (!sale && remaining > 0);
-    const canRefund = Boolean(sale) && remaining > 0 && netSale(item) > 0;
+    const canVoid =
+        canClose && (remaining === total || (!sale && remaining > 0)),
+      canRefund =
+        canClose && Boolean(sale) && remaining > 0 && netSale(item) > 0;
     $("package-void").hidden = !canVoid;
     $("package-refund").hidden = !canRefund;
     $("package-void").disabled = $("package-refund").disabled = busy;
-    $("package-correction-hint").textContent = item.voided
+    const hint = $("package-correction-hint");
+    hint.hidden = !canClose && !item.voided;
+    hint.textContent = item.voided
       ? "This package is closed and stays in the register for the record."
       : canVoid && canRefund
         ? "Void a package entered by mistake. If the client paid and gets money back, record a refund."
@@ -512,7 +518,7 @@ ${
       const uses = item.uses || [];
       const reserved = (use) =>
         use.status === "booked" || use.status === "confirmed";
-      // Reception gets only the number of earlier visits, so they come first.
+      // Visits of days closed to the account are only counted: they come first.
       const activeUses = [
         ...Array.from({ length: item.earlierUses || 0 }, () => ({
           earlier: true,
@@ -590,7 +596,7 @@ ${
         visit.elements.clientId.value ||
         (eligible.length === 1 ? item.buyerClientId : "");
       visit.elements.clientId.innerHTML = `<option value="">Choose client</option>${eligible.map((person) => `<option value="${esc(person.clientId)}"${person.clientId === selected ? " selected" : ""}>${esc(person.name)}</option>`).join("")}`;
-      if (!reception) {
+      if (anyDay) {
         visit.elements.date.max = today();
         if (pending) visit.elements.date.value = pending.body.date;
       }
@@ -836,7 +842,7 @@ ${
           return;
         }
         const { clientId } = visit.elements,
-          date = reception ? today() : visit.elements.date.value;
+          date = anyDay ? visit.elements.date.value : today();
         if (!clientId.value || !date || date > today()) {
           showUsageError(
             "Choose the client and a visit date today or earlier.",

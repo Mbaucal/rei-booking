@@ -5,6 +5,7 @@ import {
 } from "./client-contacts.mjs";
 import { randomUUID, randomBytes } from "node:crypto";
 import { fail, digest, requireRole, readJSON } from "./security.mjs";
+import { can, refusePermission, requirePermission } from "./permissions.mjs";
 import { text, integer, isoDate, clientInput } from "./domain.mjs";
 import { requireOpenDays } from "./reception-days.mjs";
 import { belgradeToday, csvCell } from "./reports.mjs";
@@ -203,8 +204,10 @@ function operationalVoucherView(row) {
   return voucher;
 }
 const saleDate = (time) => belgradeToday(new Date(time));
-// Reception finds every voucher that still has value, and those sold, issued,
-// used or closed today. The rest is history: it opens by the complete code only.
+// An account without access to earlier sales finds every voucher that still has
+// value, and those sold, issued, used or closed today. The rest is history: it
+// opens by the complete code only.
+const salesDay = (user) => (can(user, "salesHistory") ? null : belgradeToday());
 const USED_ON =
   "EXISTS(SELECT 1 FROM voucher_redemptions r WHERE r.voucher_id=v.id AND r.redeemed_on=?) AS used_today";
 const receptionFinds = (row, today, code) =>
@@ -257,7 +260,7 @@ ORDER BY CASE WHEN code GLOB 'R-[0-9]*' AND code=printf('R-%05d',CAST(substr(cod
 export async function checkout(db, user, body) {
   const input = saleInput(body),
     requestHash = digest(JSON.stringify(input)),
-    today = user.role === "reception" ? belgradeToday() : null;
+    today = salesDay(user);
   const lookup = () =>
     one(
       db,
@@ -431,7 +434,8 @@ function filters(params) {
 }
 async function register(db, params, exporting = false, today = null) {
   const { q, from: requestedFrom, to: requestedTo, view } = filters(params),
-    // Reception lists only today's sales; a search looks through every day.
+    // Without earlier sales the list shows only today; a search looks through
+    // every day.
     onlyToday = today && !q ? today : null,
     from = onlyToday || requestedFrom,
     to = onlyToday || requestedTo,
@@ -442,7 +446,7 @@ async function register(db, params, exporting = false, today = null) {
     today &&
     [requestedFrom, requestedTo].some((date) => date && date !== today)
   )
-    fail(403, "Only the owner can list the sales of other days.");
+    refusePermission("salesHistory");
   // UTC timestamps are converted to Belgrade dates in JS so DST and sale dates agree with the UI.
   // Date conversion is applied after a bounded indexed fetch; too-large exports fail explicitly.
   const candidate = await all(
@@ -497,7 +501,7 @@ ORDER BY s.created_at DESC,v.id DESC LIMIT 10001`,
     page,
     view,
   };
-  // What the salon earned in total stays with the owner.
+  // What the salon earned in total belongs to the earlier sales.
   if (today) return result;
   return {
     ...result,
@@ -598,14 +602,20 @@ async function findVoucher(db, id, today, code) {
   return row;
 }
 
+// A client pays for a visit with a voucher they already have. That belongs to
+// the booking, so it needs no access to voucher sales.
+const VOUCHER_USE =
+  /^\/api\/sales\/(voucher-lookup|redemption-appointments|appointments\/[^/]+|redemptions(\/[^/]+\/reverse)?)$/;
+
 export async function salesRoutes(request, env, user) {
   requireRole(user, "owner", "reception");
   const db = env.DB,
     url = new URL(request.url),
     path = url.pathname,
     method = request.method,
-    today = user.role === "reception" ? belgradeToday() : null,
+    today = salesDay(user),
     voucherCode = url.searchParams.get("code");
+  if (!VOUCHER_USE.test(path)) requirePermission(user, "vouchers");
   await ensureSalesSchema(db);
   await ensureRedemptionSchema(db);
   await ensureVoucherChangeSchema(db);
@@ -772,7 +782,7 @@ ON CONFLICT(id) DO UPDATE SET design_json=excluded.design_json,version=voucher_s
     method === "GET"
   ) {
     const exporting = path.endsWith(".csv");
-    if (exporting) requireRole(user, "owner");
+    if (exporting) requirePermission(user, "salesHistory");
     const result = await register(db, url.searchParams, exporting, today);
     if (exporting)
       return new Response(vouchersCSV(result.vouchers), {

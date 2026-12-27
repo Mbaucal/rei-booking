@@ -1,6 +1,6 @@
 # Rei Booking
 
-Current implementation release, **0.24.0** — 27 December 2026.
+Current implementation release, **0.25.0** — 27 December 2026.
 
 An English-language internal booking application for Rei Thailand Massage. This is a working development slice with a real server and persistent database. The test Worker is deployed, the database tables exist, and the owner confirmed successful hosted sign-in. This is **not the complete approved product**. The approved v11 prototype remains the reference for the remaining screens and workflows.
 
@@ -11,7 +11,8 @@ An English-language internal booking application for Rei Thailand Massage. This 
 - **A quick refresh.** The calendar, the catalogue and the sign-in are asked for together, a newly started server no longer repeats its set-up steps, and the browser keeps the page's own files and only checks whether they changed. Salon data is still never stored by the browser.
 - **A mistake can be corrected.** Cancelled and no-show bookings can be restored, a wrong package sale can be voided and a sold package refunded, and the owner sees who changed a price and when. The owner changes a day that has ended like any other, with no reason to write, and sees who changed it and when. A deactivated therapist keeps earlier work, and that work stays correctable.
 - **Sales → Massage packages**: package sale, checklist of used massages, shared clients, printable confirmation, void and refund. Reports and Dashboard show package and voucher money received separately from the treatments they pay for, so prepaid massages are not counted twice. See [Sales](docs/sales.md) and [report definitions](docs/reports.md).
-- Reception works with today and the days ahead: it books, changes appointment prices, reads the treatment list, and does everything in Sales, from vouchers and packages to refunds, voucher design and gift emails. The owner sees who did it. Earlier days, sales totals, reports, Team and Accounts stay with the owner. See [team access](docs/team-access.md).
+- Reception works with today and the days ahead: it books, changes appointment prices, reads the treatment list, and does everything in Sales, from vouchers and packages to refunds, voucher design and gift emails. The owner sees who did it. Earlier days, sales totals, reports and Team stay with the owner unless the owner opens them.
+- **The owner decides what each reception account may do.** Nine switches in **Accounts → Edit access** give or take away earlier days, prices, vouchers, packages, refunds, earlier sales, treatments, working hours and reports. A change applies at once, without a new sign-in. Accounts, passwords, bonus rules and imports always stay with the owner. See [team access](docs/team-access.md).
 - A gift voucher can be sent as a link: a public page with the envelope, the message, Serbian or English text and a PDF. Codes are short and sequential, or chosen at the sale. Validity is counted from the issue date and checked on the treatment date.
 - A bonus applies from the date the owner enters. Reports use the rule valid on the treatment date for the therapist who is on the booking now.
 - Staff stay signed in while they work. If a session ends, an open booking or client form is kept and returns after the same person signs in.

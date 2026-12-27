@@ -37,6 +37,7 @@ test("Voucher Worker + D1: balances, linked treatments, concurrent use and corre
     convertV4MiniflareOptions({
       modules: [
         "worker.mjs",
+        "permissions.mjs",
         "reception-days.mjs",
         "massage-packages.mjs",
         "massage-package-schema.mjs",
