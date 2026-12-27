@@ -256,7 +256,7 @@ test("Calendar corrections Worker + D1", async (t) => {
     );
 
   await t.test(
-    "Owner and Reception change earlier appointments without a reason, with owner-only attribution",
+    "the owner changes earlier appointments without a reason and sees who did it; Reception stays out",
     async () => {
       const current = await addAppointment({ start: 610 });
       assert.equal(await correction("appointment", current.id), null);
@@ -286,33 +286,30 @@ test("Calendar corrections Worker + D1", async (t) => {
       assert.equal(ownerRecord.reason, "Entered from fixture log");
       assert.ok(!Number.isNaN(Date.parse(ownerRecord.createdAt)));
       const edited = expect(
-        await editAppointment(first, { note: "No reason" }, "reception"),
+        await editAppointment(first, { note: "No reason" }),
         200,
       ).appointment;
       const silent = await correction("appointment", first.id);
-      assert.equal(silent.actorName, "Fixture reception");
+      assert.equal(silent.actorName, "Fixture owner");
       assert.equal(silent.reason, null);
-      expect(
-        await editAppointment(edited, { note: "Not allowed" }, "therapist"),
-        403,
-      );
+      for (const role of ["reception", "therapist"])
+        expect(
+          await editAppointment(edited, { note: "Not allowed" }, role),
+          403,
+        );
       const reason = "\u{1f9ea}".repeat(500);
       const saved = expect(
-        await editAppointment(
-          edited,
-          {
-            note: "Fixture status reviewed",
-            status: "confirmed",
-            correctionReason: reason,
-          },
-          "reception",
-        ),
+        await editAppointment(edited, {
+          note: "Fixture status reviewed",
+          status: "confirmed",
+          correctionReason: reason,
+        }),
         200,
       ).appointment;
       assert.equal(saved.status, "confirmed");
       assert.equal(saved.version, first.version + 2);
       const latest = await correction("appointment", first.id);
-      assert.equal(latest.actorName, "Fixture reception");
+      assert.equal(latest.actorName, "Fixture owner");
       assert.equal(latest.reason, reason);
       assert.ok(!Number.isNaN(Date.parse(latest.createdAt)));
       for (const role of ["reception", "therapist"]) {
@@ -321,21 +318,20 @@ test("Calendar corrections Worker + D1", async (t) => {
           403,
         );
         expect(await request("/audit", { role }), 403);
-        assert.ok(!JSON.stringify(await calendar(date, role)).includes(reason));
       }
+      const day = await calendar(date, "therapist");
+      assert.ok(!JSON.stringify(day).includes(reason));
       const corrected = (await audit(first.id)).filter(
         ({ action }) => action === "correct",
       );
       assert.equal(corrected.length, 3);
-      assert.equal(corrected[0].actor_id, "reception");
       const before = JSON.parse(corrected[0].before_json);
       const after = JSON.parse(corrected[0].after_json);
       assert.equal(before.status, "booked");
       assert.equal(after.status, "confirmed");
       assert.equal(after.note, "Fixture status reviewed");
       assert.equal(after.reason, reason);
-      assert.equal(corrected[1].actor_id, "reception");
-      assert.equal(corrected[2].actor_id, "owner");
+      assert.ok(corrected.every((entry) => entry.actor_id === "owner"));
     },
   );
 
@@ -595,11 +591,14 @@ test("Calendar corrections Worker + D1", async (t) => {
     async () => {
       const date = pastDay();
       const input = blockInput({ date, blocksAvailability: false });
-      const block = await addBlock(input, "reception");
+      const block = await addBlock(input);
       const prior = await correction("block", block.id);
-      assert.equal(prior.actorName, "Fixture reception");
+      assert.equal(prior.actorName, "Fixture owner");
       assert.equal(prior.reason, null);
-      expect(await editBlock(block, { note: "Not allowed" }, "therapist"), 403);
+      for (const role of ["reception", "therapist"]) {
+        expect(await editBlock(block, { note: "Not allowed" }, role), 403);
+        expect(await deleteBlock(block, {}, role), 403);
+      }
       const saved = expect(
         await editBlock(block, {
           note: "Edited block note",
@@ -612,13 +611,13 @@ test("Calendar corrections Worker + D1", async (t) => {
         (await correction("block", block.id)).reason,
         "Clarify the earlier calendar note.",
       );
-      expect(await deleteBlock(saved, {}, "reception"), 200);
+      expect(await deleteBlock(saved), 200);
       assert.deepEqual((await calendar(date)).blocks, []);
       const corrections = (await audit(block.id)).filter(
         ({ action }) => action === "correct",
       );
       assert.equal(corrections.length, 3);
-      assert.equal(corrections[0].actor_id, "reception");
+      assert.equal(corrections[0].actor_id, "owner");
       assert.equal(JSON.parse(corrections[0].after_json).operation, "delete");
       assert.equal((await correction("block", block.id)).reason, null);
     },
@@ -739,21 +738,18 @@ test("Calendar corrections Worker + D1", async (t) => {
         { length: 19 },
         (_, index) => "Fixture visit label " + String(index).padStart(2, "0"),
       );
-      const appointment = await addAppointment(
-        {
-          date: pastDay(),
-          newClient: { name: "Fictional tagged correction client" },
-          correctionReason: INITIAL_REASON,
-          tagChanges: {
-            client: { add: ["Initial client label"], remove: [] },
-            appointment: {
-              add: [...unchangedTags, "Initial visit label"],
-              remove: [],
-            },
+      const appointment = await addAppointment({
+        date: pastDay(),
+        newClient: { name: "Fictional tagged correction client" },
+        correctionReason: INITIAL_REASON,
+        tagChanges: {
+          client: { add: ["Initial client label"], remove: [] },
+          appointment: {
+            add: [...unchangedTags, "Initial visit label"],
+            remove: [],
           },
         },
-        "reception",
-      );
+      });
       const tagPath =
         "/tags?" +
         new URLSearchParams({

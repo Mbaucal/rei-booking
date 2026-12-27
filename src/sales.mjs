@@ -6,6 +6,7 @@ import {
 import { randomUUID, randomBytes } from "node:crypto";
 import { fail, digest, requireRole, readJSON } from "./security.mjs";
 import { text, integer, isoDate, clientInput } from "./domain.mjs";
+import { requireOpenDays } from "./reception-days.mjs";
 import { belgradeToday, csvCell } from "./reports.mjs";
 import { ensureSalesSchema } from "./sales-schema.mjs";
 import { ensureVoucherChangeSchema } from "./voucher-change-schema.mjs";
@@ -638,18 +639,21 @@ export async function salesRoutes(request, env, user) {
       voucher: today ? operationalVoucherView(row) : voucherView(row),
     });
   }
-  if (path === "/api/sales/redemption-appointments" && method === "GET")
-    return json({
-      appointments: await redemptionAppointments(
-        db,
-        isoDate(url.searchParams.get("date")),
-      ),
-    });
+  if (path === "/api/sales/redemption-appointments" && method === "GET") {
+    const date = isoDate(url.searchParams.get("date"));
+    requireOpenDays(user, date);
+    return json({ appointments: await redemptionAppointments(db, date) });
+  }
   const appointment = path.match(/^\/api\/sales\/appointments\/([^/]+)$/);
-  if (appointment && method === "GET")
-    return json(
-      await redemptionAppointment(db, appointment[1], Boolean(today)),
+  if (appointment && method === "GET") {
+    const details = await redemptionAppointment(
+      db,
+      appointment[1],
+      Boolean(today),
     );
+    requireOpenDays(user, details.appointment.date);
+    return json(details);
+  }
   if (path === "/api/sales/redemptions" && method === "POST") {
     const body = await readJSON(request, 4096);
     if (today)

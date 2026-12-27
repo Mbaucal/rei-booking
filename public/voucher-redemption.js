@@ -208,13 +208,14 @@ export async function openVoucherRedemption(ctx, options = {}) {
     renderHistory();
     clearError();
     // The date field stays in place: a date typed by hand changes several times
-    // before it is complete.
-    if (!$("[data-date]")) {
+    // before it is complete. Reception has only today's treatments to choose.
+    if (!$("[data-day]")) {
       $("[data-appointment]").innerHTML =
-        `<label>Treatment date<input data-date type="date" value="${e(date)}" max="${today()}" required></label><div data-day></div>`;
-      $("[data-date]").onchange = (event) => {
-        if (event.target.value) void chooseDate(event.target.value);
-      };
+        `${reception ? "" : `<label>Treatment date<input data-date type="date" value="${e(date)}" max="${today()}" required></label>`}<div data-day></div>`;
+      if (!reception)
+        $("[data-date]").onchange = (event) => {
+          if (event.target.value) void chooseDate(event.target.value);
+        };
     }
     $("[data-day]").innerHTML =
       '<p class="hint">Loading completed appointments…</p>';
@@ -224,7 +225,7 @@ export async function openVoucherRedemption(ctx, options = {}) {
       );
       if (!alive() || n !== sequence) return;
       $("[data-day]").innerHTML =
-        `<label>Completed appointment<select data-select><option value="">Select an appointment</option>${result.appointments.map((a) => `<option value="${e(a.id)}">${time(a.start)} · ${e(a.clientName)} · ${e(a.serviceName)} · ${e(a.therapistName)}</option>`).join("")}</select></label>${result.appointments.length ? "" : '<p class="hint">No completed appointments on this date.</p>'}`;
+        `<label>${reception ? "Completed today" : "Completed appointment"}<select data-select><option value="">Select an appointment</option>${result.appointments.map((a) => `<option value="${e(a.id)}">${time(a.start)} · ${e(a.clientName)} · ${e(a.serviceName)} · ${e(a.therapistName)}</option>`).join("")}</select></label>${result.appointments.length ? "" : `<p class="hint">No completed appointments ${reception ? "today" : "on this date"}.</p>`}`;
       $("[data-select]").onchange = (event) =>
         selectAppointment(event.target.value);
     } catch (error) {

@@ -180,6 +180,10 @@ export function mountBookingAvailability({
       show("Choose a date to check availability.", "warning");
       return;
     }
+    if (form.elements.date.validity?.rangeUnderflow) {
+      show("Earlier days are open only to the owner.", "warning");
+      return;
+    }
     show("Checking availability…", "loading");
     try {
       const data = await loadAppointments(selection.date);

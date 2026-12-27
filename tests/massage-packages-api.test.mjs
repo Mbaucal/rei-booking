@@ -202,7 +202,7 @@ test("Massage packages Worker + D1", async (t) => {
 
   let dayOffset = 1;
   const day = () =>
-    new Date(Date.UTC(2025, 0, dayOffset++)).toISOString().slice(0, 10);
+    new Date(Date.UTC(2035, 0, dayOffset++)).toISOString().slice(0, 10);
   function bookingInput(extra = {}) {
     const body = {
       date: day(),
@@ -1346,10 +1346,15 @@ test("Massage packages Worker + D1", async (t) => {
     async () => {
       const pkg = await issue();
       const paidWithPackage = await booking({
+        date: "2025-03-01",
         status: "done",
         payment: packagePayment(pkg.id),
       });
-      const paidWithCash = await booking({ status: "done", payment: CASH });
+      const paidWithCash = await booking({
+        date: "2025-03-02",
+        status: "done",
+        payment: CASH,
+      });
       const { sale } = await create("/sales/checkout", {
         requestId: randomUUID(),
         paymentMethod: "cash",

@@ -9,6 +9,7 @@ import {
   clientHistoryCandidates,
   historicalCompletionState,
 } from "./history-reports.mjs";
+import { firstOpenDay } from "./reception-days.mjs";
 import {
   historySourceDetailsStatement,
   readHistorySourceDetails,
@@ -969,11 +970,14 @@ async function clientHistory(db, user, clientId, url) {
         "This historical page contains unusually large source evidence. It cannot be returned safely; nothing was truncated.",
       );
   }
+  // Reception sees the visits from today on, and the numbers for all of them.
+  const from = firstOpenDay(user) ?? undefined;
   const [count, groups, data, clock] = await db.batch([
     stmt(
       db,
-      `${clientHistoryCandidates} SELECT COUNT(*) AS total FROM client_history`,
+      `${clientHistoryCandidates} SELECT COUNT(*) AS total,COALESCE(SUM(date>=?2),0) AS listed FROM client_history`,
       clientId,
+      from ?? "",
     ),
     stmt(
       db,
@@ -993,14 +997,16 @@ async function clientHistory(db, user, clientId, url) {
       LEFT JOIN services s ON s.id=h.correction_service_id
       LEFT JOIN therapists t ON t.id=h.correction_therapist_id
       LEFT JOIN rooms r ON r.id=h.correction_room_id
-      ORDER BY h.date DESC,h.start_minute DESC,h.id LIMIT 25 OFFSET ?`,
+      WHERE h.date>=?2
+      ORDER BY h.date DESC,h.start_minute DESC,h.id LIMIT 25 OFFSET ?3`,
       clientId,
+      from ?? "",
       page * 25,
     ),
     stmt(db, "SELECT revision FROM history_archive_state WHERE id=1"),
   ]);
-  const total = count.results[0].total,
-    totalPages = Math.ceil(total / 25);
+  const { total, listed } = count.results[0],
+    totalPages = Math.ceil(listed / 25);
   if (groups.results.length > 200)
     fail(
       422,
@@ -1086,6 +1092,7 @@ async function clientHistory(db, user, clientId, url) {
   });
   return json({
     clientId,
+    from,
     page,
     pageSize: 25,
     total,

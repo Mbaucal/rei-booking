@@ -437,6 +437,10 @@ test("Imported calendar projection uses real D1 source evidence, explicit mappin
           headers: { cookie: `__Host-rei_session=${raw}` },
         });
         bodies[role] = await response.json();
+        if (role === "reception") {
+          assert.equal(response.status, 403, JSON.stringify(bodies[role]));
+          continue;
+        }
         assert.equal(response.status, 200, JSON.stringify(bodies[role]));
         assert.deepEqual(bodies[role].appointments, []);
         assert.equal(bodies[role].history.appointments.length, 9);
@@ -449,11 +453,25 @@ test("Imported calendar projection uses real D1 source evidence, explicit mappin
         JSON.stringify(bodies.therapist),
         /Fictional (Source|Current) Client|linked-client|@example|38160000|[Pp]rivate|netCents|grossCents|sourceNetSales/,
       );
-      assert.equal(
-        bodies.reception.history.appointments.find(
-          (a) => a.id === "history:linked",
-        ).clientName,
-        "Fictional Current Client",
+      // Reception's day is a coming one; earlier days are open to the owner.
+      const coming = { from: "2035-10-06", to: "2035-10-06" };
+      await insert("coming", { date: coming.from, clientId: "linked-client" });
+      const response = await mf.dispatchFetch(
+        `${origin}/api/appointments?from=${coming.from}&to=${coming.to}`,
+        { headers: { cookie: sessions.reception.cookie } },
+      );
+      const day = await response.json();
+      assert.equal(response.status, 200, JSON.stringify(day));
+      assert.deepEqual(
+        day.history,
+        await loadCalendarHistory(db, coming, "reception"),
+      );
+      const [booking] = day.history.appointments;
+      assert.equal(booking.id, "history:coming");
+      assert.equal(booking.clientName, "Fictional Current Client");
+      assert.doesNotMatch(
+        JSON.stringify(day.history),
+        /netCents|grossCents|sourceNetSales/,
       );
     },
   );
@@ -663,7 +681,9 @@ test("Imported calendar projection uses real D1 source evidence, explicit mappin
         note: "Corrected private note",
       };
       const edit = { version: original.version, changes };
-      assert.equal((await request("therapist", editPath, edit)).status, 403);
+      for (const role of ["reception", "therapist"])
+        assert.equal((await request(role, editPath, edit)).status, 403);
+      assert.equal((await request("reception", editPath)).status, 403);
       assert.equal(
         (
           await request("owner", editPath, {
@@ -673,7 +693,7 @@ test("Imported calendar projection uses real D1 source evidence, explicit mappin
         ).status,
         400,
       );
-      const response = await request("reception", editPath, edit);
+      const response = await request("owner", editPath, edit);
       const result = await response.json();
       assert.equal(response.status, 200, JSON.stringify(result));
       assert.equal(result.date, updatedDate);
@@ -765,7 +785,7 @@ test("Imported calendar projection uses real D1 source evidence, explicit mappin
         "SELECT actor_id,entity_id FROM audit_log WHERE entity='history_appointment'",
       ).all();
       assert.deepEqual(ledger.results, [
-        { actor_id: "reception", entity_id: "linked" },
+        { actor_id: "owner", entity_id: "linked" },
       ]);
     },
   );
@@ -801,14 +821,10 @@ test("Imported calendar projection uses real D1 source evidence, explicit mappin
       const original = await request("owner", path);
       assert.equal(original.values.grossCents, null);
       assert.equal(original.values.netCents, 470000);
-      const reception = await request("reception", path);
-      assert.equal(Object.hasOwn(reception.values, "grossCents"), false);
-      assert.equal(Object.hasOwn(reception.values, "netCents"), false);
       const change = {
         version: original.version,
         changes: { grossCents: 500000, netCents: 420000 },
       };
-      await request("reception", path, change, 403);
       await request(
         "owner",
         path,
@@ -840,14 +856,8 @@ test("Imported calendar projection uses real D1 source evidence, explicit mappin
         470000,
       );
 
-      await request("reception", path, {
-        version: saved.version,
-        changes: { note: "Corrected by reception" },
-      });
-      const later = await request("owner", path);
-      assert.equal(later.values.netCents, 420000);
       await request("owner", path, {
-        version: later.version,
+        version: saved.version,
         changes: { grossCents: null, netCents: null },
       });
       const reverted = await request("owner", path);
@@ -856,6 +866,23 @@ test("Imported calendar projection uses real D1 source evidence, explicit mappin
       const sourceReport = await request("owner", reportPath);
       assert.equal(sourceReport.details[0].moneyBasis, "source");
       assert.equal(sourceReport.totals.sourceNetSales[0].amountMinor, 470000);
+
+      // Reception changes a coming appointment, but neither sees nor sets its
+      // price, and cannot move it to a day that is closed to it.
+      const coming = "/api/history/appointments/coming";
+      const { version, values } = await request("reception", coming);
+      assert.equal(Object.hasOwn(values, "grossCents"), false);
+      assert.equal(Object.hasOwn(values, "netCents"), false);
+      await request("reception", coming, { ...change, version }, 403);
+      const priced = await request("owner", coming, { ...change, version });
+      const move = (day) => ({
+        version: priced.version,
+        changes: { date: day, note: "Corrected by reception" },
+      });
+      await request("reception", coming, move("2026-09-01"), 403);
+      const moved = await request("reception", coming, move("2035-10-07"));
+      assert.equal(moved.date, "2035-10-07");
+      assert.equal((await request("owner", coming)).values.netCents, 420000);
     },
   );
 });

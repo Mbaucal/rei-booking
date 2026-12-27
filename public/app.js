@@ -232,6 +232,9 @@ let historyPreviewCleanup = null,
 let packageRequests = { issue: null, visits: new Map() };
 const owner = () => state.user?.role === "owner",
   operator = () => ["owner", "reception"].includes(state.user?.role);
+// Reception works with today and later days. Earlier ones stay with the owner.
+const firstOpenDate = () => (state.user?.role === "reception" ? today() : ""),
+  openDate = (date) => (date < firstOpenDate() ? firstOpenDate() : date);
 const therapist = (id) => state.catalogue.therapists.find((t) => t.id === id),
   room = (id) => state.catalogue.rooms.find((r) => r.id === id),
   service = (id) => state.catalogue.services.find((s) => s.id === id);
@@ -1432,8 +1435,17 @@ function renderCalendarShell() {
     $("calendar-scroll").dataset.restoreLeft = String(previousScroll.left);
   }
   const change = (date) => changeCalendarDate(date).catch(showAppError);
+  // A date typed by hand passes through other dates before it is complete, so
+  // an earlier one is taken back only once the field is left.
   $("calendar-date").onchange = () => {
-    if ($("calendar-date").value) change($("calendar-date").value);
+    const { value } = $("calendar-date");
+    if (value && value === openDate(value)) change(value);
+  };
+  $("calendar-date").onblur = () => {
+    const { value } = $("calendar-date");
+    if (value === openDate(value)) return;
+    $("calendar-date").value = state.date;
+    if (value) toast("Earlier days are open only to the owner.");
   };
   $("calendar-today").onclick = () => change(today());
   $("calendar-today-floating").onclick = () => change(today());
@@ -1478,6 +1490,7 @@ function renderCalendarShell() {
       $("calendar-treatment-add").onclick = () =>
         openTreatmentSetup().catch(showAppError);
   }
+  updateClock();
 }
 // The answer often comes back before the eye can see that anything happened.
 async function refreshCalendar(button) {
@@ -1488,7 +1501,8 @@ async function refreshCalendar(button) {
   await noticed;
   button?.removeAttribute("aria-busy");
 }
-async function changeCalendarDate(date) {
+async function changeCalendarDate(chosen) {
+  const date = openDate(chosen);
   if (date !== state.date) {
     disposeCalendarUI();
     state.date = date;
@@ -1504,6 +1518,9 @@ async function loadCalendar({
   routine = false,
 } = {}) {
   if (calendarReschedule?.isActive()) return;
+  // Reception's calendar goes on to the new day after midnight.
+  if (state.date !== openDate(state.date))
+    return changeCalendarDate(state.date);
   const requestEpoch = ++calendarLoadEpoch,
     date = state.date,
     version = state.version;
@@ -1987,6 +2004,11 @@ function updateClock() {
   if ($("calendar-today-floating"))
     $("calendar-today-floating").hidden =
       state.date === today() || !!calendarReschedule?.isActive();
+  if ($("calendar-prev")) {
+    const first = firstOpenDate();
+    if ($("calendar-date").min !== first) $("calendar-date").min = first;
+    $("calendar-prev").disabled = state.date === first;
+  }
   if (!$("now-line")) return;
   const m = nowMinute();
   $("now-line").hidden = state.date !== today() || m < START || m >= END;
@@ -2123,7 +2145,7 @@ async function appointmentDialog(existing = null, defaults = {}) {
                 `<option value="${esc(s.id)}" ${s.id === a.serviceId ? "selected" : ""}>${esc(s.name)} · ${s.duration} min</option>`,
             )
             .join("")}</select></label>
-          ${input("date", "Date", a.date, "date", "required")}
+          ${input("date", "Date", a.date, "date", `min="${firstOpenDate()}" required`)}
           ${input("start", "Start time", clock(a.start), "time", 'step="300" required')}
           ${input("duration", "Duration (minutes)", a.duration, "number", 'min="5" max="720" step="5" required')}
           <label><span>Status</span><select name="status">${["booked", "confirmed", "done", "cancelled", "no_show"].map((s) => `<option value="${s}" ${s === a.status ? "selected" : ""}>${statusName(s)}</option>`).join("")}</select></label>
@@ -2580,7 +2602,7 @@ function calendarBlockDialog(existing = null, defaults = {}) {
   showDrawer(
     existing ? "Edit blocked time" : "Add blocked time",
     prettyDate(b.date),
-    `<form id="calendar-block-form"><div class="fields"><label class="wide"><span>Title</span><input name="title" value="${esc(b.title)}" maxlength="120" required></label>${input("date", "Date", b.date, "date", "required")}${input("start", "Start time", clock(b.start), "time", 'step="300" required')}${input("duration", "Duration (minutes)", b.duration, "number", 'min="5" max="1440" step="5" required')}<label><span>Resource type</span><select name="resourceType" id="block-resource-type">${types.map((t) => `<option value="${t}" ${t === type ? "selected" : ""}>${t === "room" ? "Room" : "Therapist"}</option>`).join("")}</select></label><label class="wide"><span>Resource</span><select name="resourceId" id="block-resource"></select></label><label id="block-table-field"><span>Table</span><select name="bed" id="block-table"></select></label><label class="wide"><span>Note · optional</span><textarea name="note" rows="4" maxlength="2000">${esc(b.note || "")}</textarea></label></div><label class="check"><input name="blocksAvailability" type="checkbox" ${b.blocksAvailability ? "checked" : ""}>Block availability</label><p class="hint" id="block-availability-help">Turn this off for a reminder or call note. Notes stay on the calendar without preventing appointments.</p><p class="hint">Calendar entries can run from 00:00 to 24:00 on one day, in 5-minute steps.</p>${errorBox()}</form>`,
+    `<form id="calendar-block-form"><div class="fields"><label class="wide"><span>Title</span><input name="title" value="${esc(b.title)}" maxlength="120" required></label>${input("date", "Date", b.date, "date", `min="${firstOpenDate()}" required`)}${input("start", "Start time", clock(b.start), "time", 'step="300" required')}${input("duration", "Duration (minutes)", b.duration, "number", 'min="5" max="1440" step="5" required')}<label><span>Resource type</span><select name="resourceType" id="block-resource-type">${types.map((t) => `<option value="${t}" ${t === type ? "selected" : ""}>${t === "room" ? "Room" : "Therapist"}</option>`).join("")}</select></label><label class="wide"><span>Resource</span><select name="resourceId" id="block-resource"></select></label><label id="block-table-field"><span>Table</span><select name="bed" id="block-table"></select></label><label class="wide"><span>Note · optional</span><textarea name="note" rows="4" maxlength="2000">${esc(b.note || "")}</textarea></label></div><label class="check"><input name="blocksAvailability" type="checkbox" ${b.blocksAvailability ? "checked" : ""}>Block availability</label><p class="hint" id="block-availability-help">Turn this off for a reminder or call note. Notes stay on the calendar without preventing appointments.</p><p class="hint">Calendar entries can run from 00:00 to 24:00 on one day, in 5-minute steps.</p>${errorBox()}</form>`,
   );
   const form = $("calendar-block-form"),
     epoch = drawerEpoch,
@@ -2790,7 +2812,7 @@ async function importedAppointmentDialog(a) {
         <h3 id="imported-treatment-heading" class="booking-section-heading">Treatment &amp; time</h3>
         <div class="fields booking-section-fields">
           <label class="wide"><span>Treatment</span><select name="serviceId">${importedAppointmentOptions(treatments, values.serviceId, values.serviceName, values.serviceId ? "Use source treatment" : sourceOption(values.serviceName, "Treatment not recorded"))}</select></label>
-          ${input("date", "Date", values.date, "date", "required")}
+          ${input("date", "Date", values.date, "date", `min="${firstOpenDate()}" required`)}
           ${input("start", "Start time", clock(values.start), "time", 'step="60" required')}
           ${input("duration", "Duration (minutes)", values.duration, "number", 'min="1" max="1440" step="1" required')}
           <label><span>Status</span><select name="status">${opts(statuses, values.status)}</select></label>

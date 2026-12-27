@@ -6,6 +6,7 @@ import {
   calendarCorrection,
   calendarCorrectionStatements,
 } from "./calendar-corrections.mjs";
+import { requireOpenDays } from "./reception-days.mjs";
 
 const stale = "This block changed. Refresh the calendar before saving again.";
 const statement = (db, sql, ...args) => db.prepare(sql).bind(...args);
@@ -84,6 +85,7 @@ export async function calendarBlockRoutes(request, db, user) {
   const id = match[1];
   if (!id && method === "GET") {
     const { from, to } = calendarBlockRange(url.searchParams);
+    requireOpenDays(user, from);
     return Response.json({
       blocks: await listCalendarBlocks(db, user.role, from, to),
     });
@@ -106,6 +108,7 @@ export async function calendarBlockRoutes(request, db, user) {
   }
   const values = method === "DELETE" ? null : blockInput(body),
     recordId = id || randomUUID();
+  requireOpenDays(user, old?.date, values?.date);
   const correction = calendarCorrection(body.correctionReason, {
     sourceDate: old?.date,
     destinationDate: values?.date,

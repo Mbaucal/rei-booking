@@ -402,7 +402,7 @@ test("Client records Worker + D1: Instagram, named duplicates and a single large
         serviceId: service,
         roomId: room,
         bed: 0,
-        date: "2026-10-07",
+        date: "2035-10-07",
         start: 660,
         duration: 60,
         status: "booked",

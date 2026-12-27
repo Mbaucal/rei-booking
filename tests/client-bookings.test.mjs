@@ -127,6 +127,38 @@ test("empty and single-page native history do not show redundant pagination", ()
   );
 });
 
+test("reception's list starts today and says where the earlier bookings are", () => {
+  const pagination = { page: 0, pageSize: 50, totalPages: 1 },
+    limited = { ...pagination, from: "2026-10-01" };
+  const listed = renderClientBookings(
+    data({ appointmentPagination: limited }),
+    display,
+  );
+  assert.match(listed, /501 completed visits/);
+  assert.match(listed, /506 bookings · 2 cancelled · 1 no-show/);
+  assert.match(listed, /The list starts today\. .*only to the owner/);
+  assert.doesNotMatch(listed, /client-bookings-next/);
+  const empty = renderClientBookings(
+    data({ appointments: [], appointmentPagination: limited }),
+    display,
+  );
+  assert.match(empty, /No bookings for today or later/);
+  // A client without any bookings needs no explanation, and neither does the owner.
+  const none = { total: 0, completed: 0, cancelled: 0, noShow: 0 };
+  for (const html of [
+    renderClientBookings(
+      data({
+        appointments: [],
+        appointmentSummary: none,
+        appointmentPagination: limited,
+      }),
+      display,
+    ),
+    renderClientBookings(data({ appointmentPagination: pagination }), display),
+  ])
+    assert.doesNotMatch(html, /starts today|today or later/);
+});
+
 test("booking display escapes names, attributes and status text without exposing finance or notes", () => {
   const html = renderClientBookings(
     data({

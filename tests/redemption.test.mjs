@@ -37,6 +37,7 @@ test("Voucher Worker + D1: balances, linked treatments, concurrent use and corre
     convertV4MiniflareOptions({
       modules: [
         "worker.mjs",
+        "reception-days.mjs",
         "reception-today.mjs",
         "massage-packages.mjs",
         "massage-package-schema.mjs",
@@ -331,23 +332,22 @@ SELECT ?,sale_id,?,kind,service_name,price_cents,recipient_name,sender_name,mess
       ).run();
       const inTime = await booking({ date: expiresOn });
       const late = await booking({ date: belgradeToday(), start: 1200 });
-      const get = (path) => request(path, "GET", undefined, "reception");
-      const listed = await get(
-        `/sales/redemption-appointments?date=${expiresOn}`,
-      );
+      const listed = `/sales/redemption-appointments?date=${expiresOn}`;
+      const opened = `/sales/appointments/${inTime.id}`;
       assert.deepEqual(
-        listed.data.appointments.map((a) => a.id),
+        (await request(listed)).data.appointments.map((a) => a.id),
         [inTime.id],
       );
-      assert.equal(
-        (await get(`/sales/appointments/${inTime.id}`)).data.appointment.id,
-        inTime.id,
-      );
-      const use = (a) =>
-        redeem(
-          { ...input(expired, a), voucherCode: expired.code },
-          "reception",
-        );
+      assert.equal((await request(opened)).data.appointment.id, inTime.id);
+      const use = (a, role) =>
+        redeem({ ...input(expired, a), voucherCode: expired.code }, role);
+      // Yesterday's treatments are no longer open to reception.
+      for (const answer of [
+        await request(listed, "GET", undefined, "reception"),
+        await request(opened, "GET", undefined, "reception"),
+        await use(inTime, "reception"),
+      ])
+        assert.equal(answer.status, 403, JSON.stringify(answer.data));
       const refused = await use(late);
       assert.equal(refused.status, 409);
       assert.match(refused.data.error, /no longer valid on the treatment date/);

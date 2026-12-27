@@ -49,6 +49,7 @@ test("real Worker + D1: authenticated booking workflow, privacy and persistence"
       "tag-schema.mjs",
       "client-calendar-context.mjs",
       "client-staff-alert-schema.mjs",
+      "reception-days.mjs",
       "reception-today.mjs",
       "report-data.mjs",
       "treatment-colours.mjs",
@@ -760,7 +761,7 @@ test("real Worker + D1: authenticated booking workflow, privacy and persistence"
     },
   );
   await t.test(
-    "owner and reception correct a closed day after staff and availability change",
+    "the owner corrects a closed day after staff and availability change",
     async () => {
       const date = "2024-12-14";
       const therapist = await create("/therapists", {
@@ -807,14 +808,18 @@ test("real Worker + D1: authenticated booking workflow, privacy and persistence"
       assert.equal(archive.status, 200, JSON.stringify(archive.data));
 
       const path = "/appointments/" + historical.id;
-      const correction = await request(path, reception, "PUT", {
+      const corrected = {
         ...historical,
         start: 780,
         serviceId: archived.id,
         status: "done",
         grossCents: 450000,
         netCents: 400000,
-      });
+      };
+      const refused = await request(path, reception, "PUT", corrected);
+      assert.equal(refused.status, 403, JSON.stringify(refused.data));
+      assert.match(refused.data.error, /only to the owner/);
+      const correction = await request(path, owner, "PUT", corrected);
       assert.equal(correction.status, 200, JSON.stringify(correction.data));
       const saved = correction.data.appointment;
       assert.equal(saved.createdAt, historical.createdAt);
@@ -849,7 +854,6 @@ test("real Worker + D1: authenticated booking workflow, privacy and persistence"
           roomId: "r3",
           status: "done",
         }),
-        reception,
       );
       assert.equal(forgotten.appointment.therapistId, therapist.id);
       assert.equal(
