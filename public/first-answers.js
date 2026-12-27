@@ -8,6 +8,8 @@ export const mobileCalendarMedia = window.matchMedia(
 );
 export const calendarDayPath = (date) =>
   `/appointments?from=${date}&to=${date}`;
+export const starredPath = (section, { search = "", page = 0 } = {}) =>
+  `/starred/${section}?${new URLSearchParams({ q: search, page })}`;
 
 const roleKey = "rei-booking:last-role",
   answers = new Map();
@@ -47,7 +49,8 @@ function lastRole() {
 
 ask("/session");
 const role = lastRole();
-if (role) {
+if (role === "starred") ask(starredPath("bookings"));
+else if (role) {
   ask("/catalogue");
   // Without the permissions of the account an earlier day waits for the sign-in.
   const { page, date } = readPageLocation(location.hash, {

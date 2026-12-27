@@ -14,6 +14,7 @@ import {
 import { renderTagSummary } from "./tag-editor.js";
 import { leadingGraphemes } from "./display-text.js";
 import { isReleasedBooking } from "./booking-status.js";
+import { starMark } from "./stars.js";
 
 const escape = (value) =>
   String(value ?? "").replace(
@@ -84,19 +85,24 @@ function quickStatusesHTML(current, quickStatuses) {
 
 // Cancelled and no-show bookings are outside the schedule: they can be restored,
 // not moved. Details opened away from their calendar day link to that day.
-function actionsHTML(a, { inCalendar, clientLink, readOnly }) {
+function actionsHTML(a, { inCalendar, clientLink, canBook, readOnly }) {
   const released = isReleasedBooking(a);
   const action = (id, label, extra = "") =>
     `<button class="btn${extra}" type="button" id="appointment-summary-${id}">${label}</button>`;
   return `<div class="appointment-summary-actions">${[
-    released ? action("restore", "Restore booking", " primary") : "",
-    action("edit", "Edit appointment", released ? "" : " primary"),
+    canBook && released ? action("restore", "Restore booking", " primary") : "",
+    canBook
+      ? action("edit", "Edit appointment", released ? "" : " primary")
+      : "",
     !released && !inCalendar ? action("show", "Show in calendar") : "",
-    inCalendar && ["booked", "confirmed"].includes(a.status)
+    canBook && inCalendar && ["booked", "confirmed"].includes(a.status)
       ? action("reschedule", "Reschedule")
       : "",
     // A voucher covers a completed visit that no package has paid for.
-    a.status === "done" && a.payment?.method !== "package" && !readOnly
+    canBook &&
+    a.status === "done" &&
+    a.payment?.method !== "package" &&
+    !readOnly
       ? action("voucher", "Pay with voucher")
       : "",
     clientLink && a.clientId ? action("client", "Open client profile") : "",
@@ -116,6 +122,7 @@ export function appointmentDetailsHTML(
     showTags = false,
     inCalendar = true,
     clientLink = true,
+    canBook = true,
     quickStatuses = [],
     readOnly = false,
   },
@@ -155,7 +162,7 @@ export function appointmentDetailsHTML(
   const field = (name, value) =>
     `<div><dt>${escape(name)}</dt><dd>${escape(value)}</dd></div>`;
   return `<article class="appointment-summary${preview ? " is-preview" : ""}" style="--service:${color}">
-    <header class="appointment-summary-heading"><p class="appointment-summary-date">${escape(dateLabel(a.date))}</p><div><h2>${escape(clock(a.start))}<span>–</span>${escape(clock(a.start + a.duration))}</h2><span class="appointment-status status-${Object.hasOwn(statuses, a.status) ? a.status : "unknown"}">${escape(status)}</span></div></header>
+    <header class="appointment-summary-heading"><p class="appointment-summary-date">${escape(dateLabel(a.date))}${preview ? starMark(a) : ""}</p><div><h2>${escape(clock(a.start))}<span>–</span>${escape(clock(a.start + a.duration))}</h2><span class="appointment-status status-${Object.hasOwn(statuses, a.status) ? a.status : "unknown"}">${escape(status)}</span></div></header>
     ${!preview && operator ? quickStatusesHTML(a.status, quickStatuses) : ""}
     ${operator && showClientName ? `<section class="appointment-summary-client"><span class="appointment-client-symbol" aria-hidden="true">${a.clientId ? escape(leadingGraphemes(clientName.trim(), 1).toUpperCase()) : "◇"}</span><div><span class="appointment-detail-label">Client</span><h3>${escape(clientName)}${preview && a.hasTags === true ? appointmentTagIndicator({ accessible: true }) : ""}</h3></div></section>` : ""}
     ${preview && operator && showTags && a.hasTags === true ? tagsRegion : ""}
@@ -166,7 +173,7 @@ export function appointmentDetailsHTML(
     ${requested ? `<p class="appointment-request ${fulfilled ? "is-fulfilled" : "is-reassigned"}">${requestedTherapistHeart()}<span><strong>${escape(requestedName)} requested</strong>${!fulfilled ? `<small>Assigned to ${escape(therapist)}</small>` : ""}</span></p>` : '<p class="appointment-no-request">No specific therapist request</p>'}
     ${!preview && operator && a.note ? `<section class="appointment-summary-note"><span class="appointment-detail-label">Appointment note</span><p>${escape(a.note)}</p></section>` : ""}
     ${!preview && operator && a.createdAt && !Number.isNaN(Date.parse(a.createdAt)) ? `<p class="appointment-created">Booked on ${escape(new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: "Europe/Belgrade" }).format(new Date(a.createdAt)))}</p>` : ""}
-    ${!preview && operator ? actionsHTML(a, { inCalendar, clientLink, readOnly }) : ""}
+    ${!preview && operator ? actionsHTML(a, { inCalendar, clientLink, canBook, readOnly }) : ""}
   </article>`;
 }
 

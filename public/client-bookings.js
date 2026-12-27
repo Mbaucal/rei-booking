@@ -1,3 +1,5 @@
+import { starMark } from "./stars.js";
+
 const count = (value) =>
   Number.isSafeInteger(value) && value >= 0
     ? value.toLocaleString("en-GB")
@@ -45,7 +47,7 @@ export function renderClientBookings(
       data.appointments
         .map(
           (a) =>
-            `<article data-client-booking="${safe(a.id)}">${heading(a)}<p>${safe(a.serviceName)} · ${safe(a.duration)} min</p><p>${safe(therapistName(a.therapistId) || "Therapist unknown")} · ${safe(roomName(a.roomId) || "Room unknown")}</p><p><span class="status ${statuses.has(a.status) ? a.status : ""}">${safe(statusName(a.status))}</span>${a.requestedTherapistId ? " · ♥ Requested" : ""}</p></article>`,
+            `<article data-client-booking="${safe(a.id)}">${heading(a)}<p>${safe(a.serviceName)} · ${safe(a.duration)} min</p><p>${safe(therapistName(a.therapistId) || "Therapist unknown")} · ${safe(roomName(a.roomId) || "Room unknown")}</p><p><span class="status ${statuses.has(a.status) ? a.status : ""}">${safe(statusName(a.status))}</span>${a.requestedTherapistId ? " · ♥ Requested" : ""}${starMark(a)}</p></article>`,
         )
         .join("") ||
       `<p class="hint">${limited ? "No bookings for today or later." : "No appointments yet."}</p>`

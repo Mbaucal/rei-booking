@@ -1160,10 +1160,10 @@ main {
 .legend > span {
   white-space: nowrap;
 }
-.legend :is(.request-heart, .event-status) {
+.legend :is(.request-heart, .event-status, .star-mark) {
   width: 15px;
   height: 15px;
-  margin-right: 4px;
+  margin: 0 4px 0 0;
   vertical-align: -3px;
 }
 .calendar-treatment-swatch {
@@ -3362,6 +3362,43 @@ tr:last-child td {
   width: 75%;
   height: 75%;
 }
+/* The star of what a “Starred only” account sees. */
+.star-mark {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 17px;
+  height: 17px;
+  margin-left: 6px;
+  border-radius: 50%;
+  background: #fdf3d3;
+  color: #8a6413;
+  box-shadow: inset 0 0 0 1px #d9bd70;
+  line-height: 1;
+  vertical-align: -3px;
+}
+.star-mark svg {
+  display: block;
+  width: 72%;
+  height: 72%;
+  fill: currentColor;
+}
+.star-toggle {
+  margin-inline-start: auto;
+  color: var(--gold);
+}
+.star-toggle svg {
+  width: 24px;
+  height: 24px;
+  fill: none;
+}
+.star-toggle[aria-pressed="true"] {
+  border-color: #d9bd70;
+  background: #fdf3d3;
+}
+.star-toggle[aria-pressed="true"] svg {
+  fill: currentColor;
+}
 .appointment-request > .request-heart {
   width: 30px;
   height: 30px;
@@ -4851,9 +4888,10 @@ body:has(.is-rescheduling) .calendar-today-floating {
     content: "";
   }
 }
-.event-markers .request-heart {
+.event-markers :is(.request-heart, .star-mark) {
   width: 16px;
   height: 16px;
+  margin: 0;
 }
 .event-status {
   display: inline-grid;
@@ -4953,17 +4991,21 @@ body:has(.is-rescheduling) .calendar-today-floating {
   }
   .event-time-separator,
   .event-end,
-  .event-markers > .event-status {
+  .event-markers > .event-status,
+  .event-markers:has(.request-heart):has(.appointment-tag-indicator)
+    .star-mark {
     display: none;
   }
 }
 @container calendar-event (max-width: 62px) {
-  .calendar-event .event-markers:has(.request-heart) .resource-dot {
+  .calendar-event .event-markers:has(.request-heart, .star-mark) .resource-dot {
     display: none;
   }
 }
 @container calendar-event (max-width: 54px) {
-  .event-markers:has(.appointment-tag-indicator) .request-heart {
+  .event-markers:has(.appointment-tag-indicator)
+    :is(.request-heart, .star-mark),
+  .event-markers:has(.request-heart) .star-mark {
     display: none;
   }
 }
@@ -5041,7 +5083,7 @@ body:has(.is-rescheduling) .calendar-today-floating {
   .event-service {
     font-size: 12px;
   }
-  .event-markers .request-heart {
+  .event-markers :is(.request-heart, .star-mark) {
     width: 14px;
     height: 14px;
   }
@@ -5055,7 +5097,7 @@ body:has(.is-rescheduling) .calendar-today-floating {
     font-size: 10px;
     line-height: 10px;
   }
-  .event-markers .request-heart {
+  .event-markers :is(.request-heart, .star-mark) {
     width: 12px;
     height: 12px;
   }
@@ -5096,7 +5138,7 @@ body:has(.is-rescheduling) .calendar-today-floating {
 }
 @container calendar-event (max-height: 11px) {
   .event-markers > span,
-  .event-markers .request-heart {
+  .event-markers :is(.request-heart, .star-mark) {
     width: 10px;
     height: 10px;
   }
@@ -5608,5 +5650,136 @@ body:has(.is-rescheduling) .calendar-today-floating {
 @keyframes fade-in {
   from {
     opacity: 0;
+  }
+}
+.permission-names {
+  display: grid;
+  gap: 5px;
+  margin: 0;
+  padding: 12px 14px 12px 32px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font-size: 13px;
+}
+.permission-names[hidden] {
+  display: none;
+}
+.permission-sets {
+  margin-top: 36px;
+}
+.permission-allows {
+  min-width: 220px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: normal;
+}
+.permission-delete {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+.starred-toolbar > input[type="search"] {
+  margin-inline-start: auto;
+}
+.starred-toolbar [data-starred-count] {
+  font-variant-numeric: tabular-nums;
+  opacity: 0.8;
+}
+#starred-list > h3 {
+  margin: 0 0 10px;
+  color: var(--green-dark);
+  font-size: 15px;
+}
+.starred-rows {
+  display: grid;
+  gap: 9px;
+  margin: 0 0 24px;
+  padding: 0;
+  list-style: none;
+}
+.starred-row {
+  display: grid;
+  grid-template-columns: 140px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px 18px;
+  width: 100%;
+  min-height: 66px;
+  padding: 11px 16px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: var(--panel);
+  color: var(--ink);
+  font: inherit;
+  text-align: start;
+}
+.starred-row:hover {
+  border-color: var(--control);
+  background: #f7f8f0;
+}
+.starred-when,
+.starred-what,
+.starred-state {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.starred-when {
+  font-variant-numeric: tabular-nums;
+}
+.starred-when strong {
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+}
+.starred-what strong {
+  color: var(--green-dark);
+  font-size: 15px;
+}
+.starred-state {
+  justify-items: end;
+  gap: 5px;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.starred-contact {
+  margin-top: 3px;
+  color: var(--ink);
+  font-size: 13px;
+}
+.starred-records h3 {
+  font-weight: 650;
+}
+.starred-records .history {
+  margin-top: 10px;
+}
+@media (max-width: 700px) {
+  .starred-toolbar > :is(.segments, input[type="search"]) {
+    flex: 1 1 100%;
+  }
+  .starred-toolbar .segments button {
+    flex: 1;
+    min-height: 44px;
+  }
+  .starred-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    padding: 12px 14px;
+  }
+  .starred-when {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 8px;
+  }
+  .starred-what {
+    grid-row: 2;
+  }
+  .starred-state {
+    grid-area: 1 / 2 / span 2;
   }
 }

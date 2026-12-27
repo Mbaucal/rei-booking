@@ -15,6 +15,8 @@
     <link rel="modulepreload" href="/first-answers.js" />
     <link rel="modulepreload" href="/navigation.js" />
     <link rel="modulepreload" href="/permissions.js" />
+    <link rel="modulepreload" href="/permission-sets.js" />
+    <link rel="modulepreload" href="/permission-switches.js" />
     <link rel="modulepreload" href="/salon-clock.js" />
     <link rel="modulepreload" href="/app.js" />
     <link rel="modulepreload" href="/appointment-package.js" />
@@ -52,6 +54,8 @@
     <link rel="modulepreload" href="/report-dates.js" />
     <link rel="modulepreload" href="/reports.js" />
     <link rel="modulepreload" href="/sales.js" />
+    <link rel="modulepreload" href="/starred.js" />
+    <link rel="modulepreload" href="/stars.js" />
     <link rel="modulepreload" href="/tag-editor.js" />
     <link rel="modulepreload" href="/team-access.js" />
     <link rel="modulepreload" href="/team-bonus.js" />
@@ -97,6 +101,22 @@
           <p class="brand-label">BOOKING</p>
         </div>
         <nav aria-label="Main navigation">
+          <button data-page="starred" hidden>
+            <svg
+              class="nav-icon"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.7"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path
+                d="m12 3.2 2.7 5.6 6.1.8-4.5 4.2 1.1 6.1-5.4-3-5.4 3 1.1-6.1-4.5-4.2 6.1-.8Z"
+              /></svg
+            ><span>Starred</span>
+          </button>
           <button data-page="dashboard">
             <svg
               class="nav-icon"
@@ -283,7 +303,7 @@
               <path d="M16 3v4M8 3v4M3 11h18" /></svg></span
           ><span>Calendar</span>
         </button>
-        <button type="button" data-mobile-page="clients" data-mobile-operator>
+        <button type="button" data-mobile-page="clients">
           <span class="mobile-nav-icon" aria-hidden="true"
             ><svg
               viewBox="0 0 24 24"
@@ -299,12 +319,38 @@
               /></svg></span
           ><span>Clients</span>
         </button>
-        <button
-          type="button"
-          id="mobile-add"
-          data-mobile-operator
-          aria-haspopup="dialog"
-        >
+        <button type="button" data-mobile-page="sales">
+          <span class="mobile-nav-icon" aria-hidden="true"
+            ><svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <rect x="3" y="8" width="18" height="13" rx="2" />
+              <path
+                d="M12 8v13M3 12h18M12 8c-1.5-3-5-4-5-1.5S10 8 12 8Zm0 0c1.5-3 5-4 5-1.5S14 8 12 8Z"
+              /></svg></span
+          ><span>Sales</span>
+        </button>
+        <button type="button" data-mobile-page="starred">
+          <span class="mobile-nav-icon" aria-hidden="true"
+            ><svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path
+                d="m12 3.2 2.7 5.6 6.1.8-4.5 4.2 1.1 6.1-5.4-3-5.4 3 1.1-6.1-4.5-4.2 6.1-.8Z"
+              /></svg></span
+          ><span>Starred</span>
+        </button>
+        <button type="button" id="mobile-add" aria-haspopup="dialog">
           <span class="mobile-nav-icon" aria-hidden="true"
             ><svg
               viewBox="0 0 24 24"
@@ -336,6 +382,14 @@
           <p class="eyebrow" id="drawer-kicker"></p>
           <h2 id="drawer-title"></h2>
         </div>
+        <button
+          class="btn icon star-toggle"
+          id="drawer-star"
+          type="button"
+          aria-label="Star"
+          aria-pressed="false"
+          hidden
+        ></button>
         <button class="btn icon" id="drawer-close" aria-label="Close details">
           ×
         </button>

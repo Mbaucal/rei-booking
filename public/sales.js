@@ -1,6 +1,7 @@
 import { mountClientMatches } from "./client-matches.js";
 import { renderMassagePackages } from "./massage-packages.js";
 import { moreFiltersButton, mountMoreFilters } from "./more-filters.js";
+import { starMark, starPlace, updateStarMarks } from "./stars.js";
 import {
   deliveryEndpoint,
   openVoucherRedemption,
@@ -33,6 +34,7 @@ export async function renderSales(ctx) {
     today,
     isCurrent,
     showDrawer,
+    showStar,
     closeDrawer,
     toast,
   } = ctx;
@@ -191,10 +193,10 @@ export async function renderSales(ctx) {
   async function list() {
     const n = ++view;
     closeDrawer();
-    root.innerHTML = `<div class="sales-heading"><div><p class="eyebrow">Sales</p><h2>Gift vouchers</h2><p class="hint">Find an issued gift, view its sale or send it to the recipient.</p></div><div class="sales-actions">${ctx.can("packages") ? button("sales-massage-packages", "Massage packages") : ""}${button("redeem-voucher", "Use voucher")}${button("voucher-design", "Voucher design")}${button("new-sale", "New sale", true)}</div></div>
+    root.innerHTML = `<div class="sales-heading"><div><p class="eyebrow">Sales</p><h2>Gift vouchers</h2><p class="hint">Find an issued gift, view its sale or send it to the recipient.</p></div><div class="sales-actions">${ctx.can("packages") ? button("sales-massage-packages", "Massage packages") : ""}${ctx.can("bookings") ? button("redeem-voucher", "Use voucher") : ""}${button("voucher-design", "Voucher design")}${button("new-sale", "New sale", true)}</div></div>
 <form id="voucher-filters" class="sales-filters${history ? "" : " is-search"}">${field("q", "Search code, buyer or recipient", filters.q, "search", 'maxlength="100"')}${history ? `<div class="more-filters" id="voucher-more">${field("from", "Sold from", filters.from, "date")}${field("to", "Sold through", filters.to, "date")}<label>Show<select name="view"><option value="net"${choice(filters.view, "net")}>Net sales</option><option value="all"${choice(filters.view, "all")}>All records</option></select></label></div>` : ""}<button class="btn primary" type="submit">Search</button>${history ? `${moreFiltersButton("voucher-more-toggle", "voucher-more")}${button("voucher-export", "Export CSV")}` : filters.q ? button("voucher-search-clear", "Today’s sales") : ""}</form>
 ${history ? '<p class="hint">Dates select the original sale period. Totals include all later adjustments to those sales. Net sales hides vouchers with zero net value.</p>' : `<h3 class="sales-today-heading">${filters.q ? "Vouchers found" : "Today’s voucher sales"}</h3>`}${errorHTML}<p class="hint" id="voucher-count" role="status">Loading vouchers…</p><div class="table-wrap" id="voucher-register"></div><div class="sales-actions" id="voucher-pages"></div>`;
-    $("redeem-voucher").onclick = () => useVoucher();
+    if ($("redeem-voucher")) $("redeem-voucher").onclick = () => useVoucher();
     $("new-sale").onclick = () => startSale().catch(err);
     if ($("sales-massage-packages"))
       $("sales-massage-packages").onclick = () => {
@@ -249,7 +251,7 @@ ${history ? '<p class="hint">Dates select the original sale period. Totals inclu
         ? ` · Before adjustments ${money(result.originalCents)} · Voided ${money(result.voidedCents)} · Refunded ${money(result.refundedCents)}`
         : "");
     $("voucher-register").innerHTML = result.vouchers.length
-      ? `<table class="data-table voucher-register-table"><thead><tr><th>Voucher</th><th>Gift</th><th>Buyer / recipient</th><th>Sold</th><th>Face value</th>${history ? "<th>Net sale</th>" : ""}<th>Remaining</th><th>Status</th></tr></thead><tbody>${result.vouchers.map((v) => `<tr><td><button type="button" class="btn link" data-voucher="${e(v.id)}">${e(v.code)}</button><small>${e(v.reference)}</small></td><td>${e(v.serviceName || "Custom amount")}${v.duration ? `<small>${v.duration} min</small>` : ""}</td><td>${e(v.buyerName || "Walk-in buyer")}<small>For ${e(v.recipientName || "Gift recipient")}</small></td><td>${e(stamp(v.soldAt))}</td><td data-label="Face value">${money(v.priceCents)}</td>${history ? `<td data-label="Net sale">${money(v.netSaleCents)}</td>` : ""}<td data-label="Remaining">${v.closure ? "Unavailable" : v.kind === "treatment" ? (v.remainingCents > 0 ? "1 treatment" : "Used") : money(v.remainingCents)}</td><td><span class="status${v.closure ? " is-closed" : ""}">${labelStatus(v.status)}</span></td></tr>`).join("")}</tbody></table>`
+      ? `<table class="data-table voucher-register-table"><thead><tr><th>Voucher</th><th>Gift</th><th>Buyer / recipient</th><th>Sold</th><th>Face value</th>${history ? "<th>Net sale</th>" : ""}<th>Remaining</th><th>Status</th></tr></thead><tbody>${result.vouchers.map((v) => `<tr><td><button type="button" class="btn link" data-voucher="${e(v.id)}">${e(v.code)}</button>${starPlace(v, e)}<small>${e(v.reference)}</small></td><td>${e(v.serviceName || "Custom amount")}${v.duration ? `<small>${v.duration} min</small>` : ""}</td><td>${e(v.buyerName || "Walk-in buyer")}<small>For ${e(v.recipientName || "Gift recipient")}</small></td><td>${e(stamp(v.soldAt))}</td><td data-label="Face value">${money(v.priceCents)}</td>${history ? `<td data-label="Net sale">${money(v.netSaleCents)}</td>` : ""}<td data-label="Remaining">${v.closure ? "Unavailable" : v.kind === "treatment" ? (v.remainingCents > 0 ? "1 treatment" : "Used") : money(v.remainingCents)}</td><td><span class="status${v.closure ? " is-closed" : ""}">${labelStatus(v.status)}</span></td></tr>`).join("")}</tbody></table>`
       : history
         ? '<div class="empty"><h3>No vouchers in this selection</h3><p>Use All records to include voided, fully refunded and replaced vouchers, or start a New sale.</p></div>'
         : filters.q
@@ -295,7 +297,7 @@ ${history ? '<p class="hint">Dates select the original sale period. Totals inclu
 <div class="sale-layout"><section class="sale-panel"><h3>Choose a gift</h3><p class="hint">Treatment prices come from your current menu.</p>${field("catalogueSearch", "Find a massage", "", "search", 'id="catalogue-search"')}
 <div class="voucher-catalogue" id="voucher-catalogue">${catalogue.map((s) => `<button class="voucher-option" type="button" data-service="${e(s.id)}"><span class="eyebrow">Massage voucher</span><strong>${e(s.name)}</strong><span>${s.duration} min · ${money(s.priceCents)}</span></button>`).join("")}<button type="button" class="voucher-option custom" id="custom-voucher"><span class="eyebrow">Any amount</span><strong>Custom gift value</strong><span>Choose an amount in RSD</span></button></div>${catalogue.length ? "" : '<p class="hint">Add priced treatments in Treatments to sell massage vouchers.</p>'}</section>
 <section class="sale-panel cart-panel"><h3>Your cart <span class="badge">${cart.length}</span></h3>
-<div class="cart-items">${cart.length ? cart.map((v, i) => `<article><div><strong>${e(v.serviceName)}</strong><small>${v.duration ? `${v.duration} min · ` : ""}${money(v.priceCents)}</small><small>For ${e(v.recipientName || "Gift recipient")}</small>${v.code ? `<small>Code ${e(v.code)}</small>` : ""}</div><div>${button("edit-cart-" + i, "Edit")}${button("remove-cart-" + i, "Remove")}</div></article>`).join("") : '<p class="hint">Select a massage or a custom amount to begin.</p>'}</div>
+<div class="cart-items">${cart.length ? cart.map((v, i) => `<article><div><strong>${e(v.serviceName)}${starMark(v)}</strong><small>${v.duration ? `${v.duration} min · ` : ""}${money(v.priceCents)}</small><small>For ${e(v.recipientName || "Gift recipient")}</small>${v.code ? `<small>Code ${e(v.code)}</small>` : ""}</div><div>${button("edit-cart-" + i, "Edit")}${button("remove-cart-" + i, "Remove")}</div></article>`).join("") : '<p class="hint">Select a massage or a custom amount to begin.</p>'}</div>
 <label>Buyer<select id="buyer-mode"><option value="walkin"${choice(buyerMode, "walkin")}>Walk-in / no client linked</option><option value="existing"${choice(buyerMode, "existing")}>Existing client</option><option value="new"${choice(buyerMode, "new")}>Add new client</option></select></label>
 <div id="buyer-fields">${buyerMode === "existing" ? `${field("buyerSearch", "Search name, phone, email or Instagram", "", "search", 'id="buyer-search"')}<div id="buyer-results"></div><p class="hint" id="buyer-selected">${buyer ? `Selected: ${e(buyer.name)}` : "Choose a client from the results."}</p>` : buyerMode === "new" ? `<div class="sales-form">${field("buyerName", "Buyer name", newBuyer.name, "text", 'id="buyer-name" maxlength="100"')}${field("buyerPhone", "Phone", newBuyer.phone, "tel", 'id="buyer-phone" maxlength="30"')}${field("buyerEmail", "Buyer email (optional)", newBuyer.email, "email", 'id="buyer-email" maxlength="254"')}${field("buyerInstagram", "Instagram (optional)", newBuyer.instagram, "text", 'id="buyer-instagram" maxlength="250" placeholder="@username or profile URL"')}<label>Client note<textarea name="buyerNote" id="buyer-note" maxlength="2000">${e(newBuyer.note)}</textarea></label></div><div id="buyer-matches" class="client-matches" hidden></div>` : ""}</div>
 <p class="hint">The buyer is recorded on the sale. Choose a delivery email separately after issuing the voucher.</p>
@@ -438,6 +440,12 @@ ${validityFieldsHTML(v.expiresOn, today(), today())}
 ${codeField(v.code)}
 <h3>Design</h3>${designFields(v.design)}${errorHTML}</form>`,
     );
+    const star = () =>
+      showStar({
+        starred: v.starred,
+        onChange: (starred) => (v.starred = starred),
+      });
+    star();
     mountValidityFields($("voucher-form"), today());
     $("drawer-footer").innerHTML =
       '<button class="btn primary" type="submit" form="voucher-form">Preview gift</button>';
@@ -468,6 +476,7 @@ ${codeField(v.code)}
           "Preview before adding to cart",
           '<iframe class="voucher-preview" id="voucher-preview" title="Gift voucher preview" sandbox="allow-same-origin"></iframe>',
         );
+        star();
         previewFrame(preview.html);
         $("drawer-footer").innerHTML =
           button("back-to-design", "Edit design") +
@@ -552,7 +561,7 @@ ${codeField(v.code)}
     closeDrawer();
     root.innerHTML = `<div class="sales-heading"><div><p class="eyebrow">Sale details</p><h2>${e(sale.reference)}</h2><p class="hint">${e(stamp(sale.createdAt))} · ${e(sale.buyerName || "Walk-in buyer")}</p></div>${button("back-to-sales", "Gift vouchers")}</div>
 <section class="sale-panel"><div class="sale-total"><span>${e(paymentLabel(sale.paymentMethod))}${sale.paymentReference ? ` · ${e(sale.paymentReference)}` : ""}</span><strong>${money(sale.totalCents)}</strong></div>
-${sale.voidedCents || sale.refundedCents ? `<p class="hint">Original payment ${money(sale.totalCents)} · Voided ${money(sale.voidedCents)} · Refunded ${money(sale.refundedCents)} · Net sale ${money(sale.netCents)}.</p>` : ""}${sale.vouchers.some((v) => v.status === "issued") ? '<p class="hint">Open a voucher to print it or copy its gift link.</p>' : ""}<div class="voucher-catalogue">${sale.vouchers.map((v) => `<button class="voucher-option" data-voucher="${e(v.id)}"><span class="eyebrow">${e(v.code)}</span><strong>${e(v.serviceName)}</strong><span>${v.duration ? `${v.duration} min · ` : ""}${money(v.priceCents)}</span><span>For ${e(v.recipientName || "Gift recipient")}</span><span>${e(labelStatus(v.status))}</span></button>`).join("")}</div></section>${errorHTML}`;
+${sale.voidedCents || sale.refundedCents ? `<p class="hint">Original payment ${money(sale.totalCents)} · Voided ${money(sale.voidedCents)} · Refunded ${money(sale.refundedCents)} · Net sale ${money(sale.netCents)}.</p>` : ""}${sale.vouchers.some((v) => v.status === "issued") ? '<p class="hint">Open a voucher to print it or copy its gift link.</p>' : ""}<div class="voucher-catalogue">${sale.vouchers.map((v) => `<button class="voucher-option" data-voucher="${e(v.id)}"><span class="eyebrow">${e(v.code)}</span><strong>${e(v.serviceName)}${starPlace(v, e)}</strong><span>${v.duration ? `${v.duration} min · ` : ""}${money(v.priceCents)}</span><span>For ${e(v.recipientName || "Gift recipient")}</span><span>${e(labelStatus(v.status))}</span></button>`).join("")}</div></section>${errorHTML}`;
     $("back-to-sales").onclick = () => list().catch(err);
     root
       .querySelectorAll("[data-voucher]")
@@ -606,7 +615,7 @@ ${sale.voidedCents || sale.refundedCents ? `<p class="hint">Original payment ${m
 <div class="voucher-detail-overview">
 <p class="hint">${labelStatus(v.status)} · ${e(stamp(v.issuedAt))}</p>
 <iframe class="voucher-preview" id="voucher-preview" title="Issued voucher preview" sandbox="allow-same-origin"></iframe>
-<div class="sales-actions">${voucherUsable(v) ? button("use-this-voucher", "Use voucher", true) : ""}${shareable ? button("copy-gift-link", "Copy gift link") : ""}<a class="btn" target="_blank" rel="noopener" href="/api${e(voucherEndpoint(id, codeOf(v), "/print"))}">Print / Save as PDF</a>${data.sale ? button("open-voucher-sale", "View sale") : ""}</div>
+<div class="sales-actions">${ctx.can("bookings") && voucherUsable(v) ? button("use-this-voucher", "Use voucher", true) : ""}${shareable ? button("copy-gift-link", "Copy gift link") : ""}<a class="btn" target="_blank" rel="noopener" href="/api${e(voucherEndpoint(id, codeOf(v), "/print"))}">Print / Save as PDF</a>${data.sale ? button("open-voucher-sale", "View sale") : ""}</div>
 ${shareable ? '<p id="gift-link-status" class="hint" role="status" hidden></p><label id="gift-link-field" class="field" hidden>Gift link<input id="gift-link-value" type="url" readonly></label>' : ""}
 <p>Remaining: ${closure ? "Unavailable" : v.kind === "treatment" ? (v.remainingCents > 0 ? "1 matching treatment" : "Used") : money(v.remainingCents)}${v.expiresOn ? ` · Valid through ${e(validityDate(v.expiresOn))}` : ""}</p>
 ${v.status === "expired" ? '<p class="hint">Expired. It still covers a treatment done by its last valid day.</p>' : ""}
@@ -630,6 +639,11 @@ ${field("subject", "Subject", "A gift for you from Rei Thailand Massage", "text"
 <div id="delivery-history">${data.deliveries.length ? data.deliveries.map((d) => `<article class="delivery-row"><strong>${e(d.recipient)}</strong><span>${e(labelStatus(d.status))}</span><small>${e(stamp(d.updatedAt))}</small>${button("delivery-" + d.id, "Open email")}</article>`).join("") : '<p class="hint">No emails prepared or sent.</p>'}</div>
 </section>${errorHTML}</div>`,
     );
+    showStar({
+      starred: v.starred,
+      path: voucherEndpoint(id, codeOf(v), "/star"),
+      onChange: (starred) => updateStarMarks(root, id, starred),
+    });
     previewFrame(data.preview.html);
     if (shareable)
       $("copy-gift-link").onclick = (event) =>

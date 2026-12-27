@@ -39,7 +39,12 @@ export function packageEmailDraft(recipient, { subject, message }) {
   return `mailto:${address}?subject=${encode(subject)}&body=${encode(message.replaceAll("\n", "\r\n"))}`;
 }
 
-export function mountPackageConfirmation({ root, api, isCurrent }) {
+export function mountPackageConfirmation({
+  root,
+  api,
+  isCurrent,
+  findBuyer = true,
+}) {
   const browser = root.ownerDocument.defaultView;
   root.hidden = true;
   root.innerHTML = `<details class="package-confirmation">
@@ -75,7 +80,8 @@ export function mountPackageConfirmation({ root, api, isCurrent }) {
     }
   }
   async function fillRecipient() {
-    if (!details.open || !buyerId || lookedUpBuyer === buyerId) return;
+    if (!findBuyer || !details.open || !buyerId || lookedUpBuyer === buyerId)
+      return;
     const id = buyerId;
     lookedUpBuyer = id;
     try {

@@ -3,7 +3,7 @@ import { validityDate } from "./voucher-validity.js";
 const time = (minutes) =>
   `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
 const errorHTML = '<p class="error" role="alert" data-error hidden></p>';
-const statusLabel = (v) =>
+export const voucherStatusLabel = (v) =>
   ({
     issued: "Available",
     partially_redeemed: "Partly used",
@@ -27,9 +27,9 @@ const saleEndpoint =
 export const voucherEndpoint = saleEndpoint("vouchers");
 export const deliveryEndpoint = saleEndpoint("deliveries");
 
-export function redemptionHistoryHTML({ esc: e, money, stamp }, records) {
+export function redemptionHistoryHTML({ can, esc: e, money, stamp }, records) {
   const actor = (name) => (name ? ` by ${e(name)}` : "");
-  return `<h3>Voucher use history</h3><div class="history">${records.length ? records.map((r) => `<article><strong>${e(r.code)} · ${money(r.appliedCents)}</strong><p>${e(validityDate(r.date))} · ${time(r.start)} · ${e(r.serviceName)} · ${r.duration} min</p><p class="hint">Recorded ${e(stamp(r.createdAt))}${actor(r.createdBy)}</p>${r.reversedAt ? `<p>Reversed ${e(stamp(r.reversedAt))}${actor(r.reversedBy)}</p><p>${e(r.reason)}</p>` : `<button class="btn" type="button" data-reverse-use="${e(r.id)}">Correct this use</button>`}</article>`).join("") : '<p class="hint">No voucher use recorded.</p>'}</div>`;
+  return `<h3>Voucher use history</h3><div class="history">${records.length ? records.map((r) => `<article><strong>${e(r.code)} · ${money(r.appliedCents)}</strong><p>${e(validityDate(r.date))} · ${time(r.start)} · ${e(r.serviceName)} · ${r.duration} min</p><p class="hint">Recorded ${e(stamp(r.createdAt))}${actor(r.createdBy)}</p>${r.reversedAt ? `<p>Reversed ${e(stamp(r.reversedAt))}${actor(r.reversedBy)}</p><p>${e(r.reason)}</p>` : can("bookings") ? `<button class="btn" type="button" data-reverse-use="${e(r.id)}">Correct this use</button>` : ""}</article>`).join("") : '<p class="hint">No voucher use recorded.</p>'}</div>`;
 }
 
 export function wireRedemptionHistory(ctx, container, records, refresh) {
@@ -128,7 +128,7 @@ export async function openVoucherRedemption(ctx, options = {}) {
     });
   function review() {
     $("[data-gift]").innerHTML = voucher
-      ? `<section class="sale-panel"><strong>${e(voucher.serviceName)}</strong><p>${e(voucher.code)} · ${e(statusLabel(voucher))}</p><p>${voucher.kind === "treatment" ? `${voucher.duration} min · One matching treatment` : `Remaining: ${money(voucher.remainingCents)}`}</p><p class="hint">${voucher.expiresOn ? `Valid through ${e(validityDate(voucher.expiresOn))}` : "No expiry"}</p></section>`
+      ? `<section class="sale-panel"><strong>${e(voucher.serviceName)}</strong><p>${e(voucher.code)} · ${e(voucherStatusLabel(voucher))}</p><p>${voucher.kind === "treatment" ? `${voucher.duration} min · One matching treatment` : `Remaining: ${money(voucher.remainingCents)}`}</p><p class="hint">${voucher.expiresOn ? `Valid through ${e(validityDate(voucher.expiresOn))}` : "No expiry"}</p></section>`
       : "";
     const target = $("[data-review]");
     if (!appointment) {

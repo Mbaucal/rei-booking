@@ -20,6 +20,7 @@ const pages = new Set([
   "users",
   "reports",
   "sales",
+  "starred",
   ...reportPages,
 ]);
 const modes = new Set(["all", "therapists", "rooms"]);
@@ -28,24 +29,35 @@ export function mainNavigationPage(page) {
   return reportPages.has(page) ? "reports" : page;
 }
 
-// The pages of reception. Some need any one of the permissions beside them.
+// The pages of reception, each with the permissions of which one is enough. The
+// first page open to an account is the one it starts on.
 const receptionPages = new Map([
-  ["calendar", null],
-  ["clients", null],
-  ["services", null],
+  ["calendar", ["calendar"]],
   ["sales", ["vouchers", "packages"]],
-  ["team", ["teamHours"]],
+  ["clients", ["clients"]],
   ["reports", ["reports"]],
   ["voucher-reports", ["reports"]],
+  ["team", ["teamHours"]],
+  ["services", null],
 ]);
 
 export function canOpenPage(page, user) {
   if (!pages.has(page)) return false;
+  // What has a star is the whole app of one kind of account, and of no other.
+  if (page === "starred" || user?.role === "starred")
+    return page === user?.role;
   if (user?.role === "owner") return true;
   if (user?.role === "therapist") return page === "calendar";
   if (user?.role !== "reception" || !receptionPages.has(page)) return false;
   const permissions = receptionPages.get(page);
   return !permissions || permissions.some((key) => can(user, key));
+}
+/** Where an account starts, and where it goes from a page it may not open. */
+export function homePage(user, compact) {
+  if (user.role === "owner" && !compact) return "dashboard";
+  return ["starred", ...receptionPages.keys()].find((page) =>
+    canOpenPage(page, user),
+  );
 }
 
 function validDate(value) {
@@ -59,14 +71,12 @@ function validDate(value) {
 
 // Persist only navigation, never client data or unfinished forms.
 export function readPageLocation(hash, { user, compact, date, mode }) {
-  const isOwner = user.role === "owner",
-    fallback = isOwner && !compact ? "dashboard" : "calendar";
-  if (isOwner && /^#report=[a-f0-9]{64}$/.test(hash))
+  if (user.role === "owner" && /^#report=[a-f0-9]{64}$/.test(hash))
     return { page: "monthly", reportId: hash.slice(8), date, mode };
   const params = new URLSearchParams(hash.replace(/^#/, ""));
   const page = canOpenPage(params.get("page"), user)
     ? params.get("page")
-    : fallback;
+    : homePage(user, compact);
   return {
     page,
     reportId: null,

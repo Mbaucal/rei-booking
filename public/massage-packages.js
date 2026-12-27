@@ -1,8 +1,9 @@
 import { mountPackageConfirmation } from "./package-confirmation.js";
+import { starMark } from "./stars.js";
 
 const TOTAL = 10;
 const DEFAULT_NAME = "10-massage package";
-const packageName = (item) => item.name || DEFAULT_NAME;
+export const packageName = (item) => item.name || DEFAULT_NAME;
 const searchKey = (value) =>
   String(value ?? "")
     .normalize("NFKD")
@@ -16,13 +17,13 @@ function matchesSearch(value, query) {
     label.replaceAll("đ", letter).includes(query.replaceAll("đ", letter)),
   );
 }
-const paymentMethods = {
+export const paymentMethods = {
   cash: "Cash",
   card: "Card",
   bank_transfer: "Bank transfer",
   other: "Other",
 };
-const useStates = {
+export const useStates = {
   booked: "Booked · reserved",
   confirmed: "Confirmed · reserved",
   done: "Used",
@@ -47,7 +48,7 @@ const currencyFormat = (digits) =>
   });
 const rsd = currencyFormat(0),
   minorRsd = currencyFormat(2);
-const saleAmount = (cents) =>
+export const saleAmount = (cents) =>
   (cents % 100 ? minorRsd : rsd).format(cents / 100);
 const grantsFor = (people) =>
   Array.from(people, ({ clientId, limit }) => ({ clientId, limit }));
@@ -60,7 +61,7 @@ const uncertain = (error) => !error.status || error.status >= 500;
 const netSale = ({ sale, voided, refundedCents = 0 }) =>
   sale && !voided ? sale.amountCents - refundedCents : 0;
 const massages = (count) => `${count} ${count === 1 ? "massage" : "massages"}`;
-function balanceLabel({ remaining, total, voided, refundedCents }) {
+export function balanceLabel({ remaining, total, voided, refundedCents }) {
   if (voided) return ["Voided", "Not in sales"];
   if (!remaining && refundedCents)
     return ["Refunded", saleAmount(refundedCents)];
@@ -76,6 +77,7 @@ export function renderMassagePackages({
   today,
   isCurrent,
   showDrawer,
+  showStar,
   closeDrawer,
   toast,
   openVouchers,
@@ -151,8 +153,8 @@ export function renderMassagePackages({
               : item.refundedCents
                 ? ` · refunded ${saleAmount(item.refundedCents)}`
                 : "";
-            return `<li><button class="package-register-row${item.voided ? " is-voided" : ""}" type="button" data-package-id="${esc(item.id)}" aria-label="Manage package ${esc(item.code)} for ${esc(item.buyerName)} · ${esc(packageName(item))} · ${esc(item.remaining)} of ${esc(item.total)} massages remaining${esc(closed)}">
-                <span class="package-row-identity"><strong>${esc(item.buyerName)}</strong><span data-package-title>${esc(packageName(item))}</span><span class="package-row-id">ID <span>${esc(item.code)}</span></span></span>
+            return `<li><button class="package-register-row${item.voided ? " is-voided" : ""}" type="button" data-package-id="${esc(item.id)}" aria-label="Manage package ${esc(item.code)} for ${esc(item.buyerName)} · ${esc(packageName(item))} · ${esc(item.remaining)} of ${esc(item.total)} massages remaining${esc(closed)}${item.starred ? " · starred" : ""}">
+                <span class="package-row-identity"><strong>${esc(item.buyerName)}${starMark(item)}</strong><span data-package-title>${esc(packageName(item))}</span><span class="package-row-id">ID <span>${esc(item.code)}</span></span></span>
                 <span class="package-row-details"><span>${servicesFor(item).map(esc).join(" · ")}</span>${item.shared.length ? `<span>Shared with ${item.shared.map((person) => `${esc(person.name)} · up to ${esc(person.limit)}`).join(", ")}</span>` : ""}<span class="package-row-payment">${item.sale ? `<span class="package-row-amount">${esc(saleAmount(item.sale.amountCents))}</span> · ${esc(paymentMethods[item.sale.paymentMethod])}` : "Sale —"}${esc(closed)}</span></span>
                 <span class="package-row-balance${item.remaining === 0 ? " is-depleted" : ""}"><strong>${esc(balance)}</strong><span>${esc(note)}</span></span><span class="package-row-chevron" aria-hidden="true"></span>
               </button></li>`;
@@ -390,7 +392,8 @@ export function renderMassagePackages({
       editBase = null,
       editConflicts = {},
       operation = false,
-      visitOpen = false;
+      visitOpen = false,
+      starred = captured?.starred === true;
     const endpoint = existing
       ? "/packages/" + encodeURIComponent(existing.id)
       : "/packages";
@@ -421,6 +424,15 @@ ${
 <div id="package-shared-list" class="cart-items"></div></fieldset>
 </fieldset>${existing ? "" : '<p class="hint" id="package-issue-status" role="status" hidden></p>'}<p id="package-form-error" class="error" role="alert" hidden></p></form>${existing ? correctionsHTML() : ""}`,
     );
+    const star = showStar({
+      starred: existing ? existing.starred : starred,
+      path: existing && endpoint + "/star",
+      onChange: (value) => {
+        starred = value;
+        const saved = packages.find(({ id }) => id === existing?.id);
+        if (saved) rememberPackage({ ...saved, starred });
+      },
+    });
     const form = $("package-form"),
       fields = $("package-form-fields"),
       error = $("package-form-error"),
@@ -433,6 +445,7 @@ ${
           ),
           api,
           isCurrent: current,
+          findBuyer: can("clients"),
         })
       : null;
     $("drawer-footer").innerHTML =
@@ -641,6 +654,7 @@ ${
         grants: grantsConflict ? editBase.grants : grants,
       };
       $("drawer-title").textContent = name;
+      star?.set(item.starred);
       confirmation.update(item);
     }
 
@@ -864,7 +878,7 @@ ${
     if (!existing) {
       const status = $("package-issue-status");
       function issueControls() {
-        fields.disabled = Boolean(pendingIssue);
+        fields.disabled = $("drawer-star").disabled = Boolean(pendingIssue);
         save.disabled =
           Boolean(pendingIssue?.action) ||
           (!pendingIssue && !services.some((service) => service.active));
@@ -931,6 +945,7 @@ ${
               requestId: crypto.randomUUID(),
               amountCents: Math.round(Number(formData.get("amount")) * 100),
               paymentMethod: formData.get("paymentMethod"),
+              ...(starred && { starred }),
             },
             buyer: { id: buyer.id, name: buyer.name },
             shared: [...shared.values()].map((client) => ({ ...client })),
