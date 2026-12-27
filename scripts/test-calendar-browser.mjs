@@ -6716,55 +6716,92 @@ try {
         await page.locator('[data-service="s60"]').waitFor();
         assert.equal(address(), "#page=sales&tab=new-sale");
         await page.reload();
-        await page.locator('[data-service="s60"]').click();
-        await page.locator("#voucher-validity").selectOption("none");
         await page.route("**/api/sales/preview", (route) =>
           route.fulfill({ json: { html: "<p>Fictional gift</p>" } }),
         );
-        await page
-          .getByRole("button", { name: "Preview gift", exact: true })
-          .click();
-        await page.locator("#save-cart-item").click();
         const cart = page.locator(".cart-items article"),
-          asked = [];
-        await cart.waitFor();
-        for (const leave of [
-          () => tab("sales-massage-packages").click(),
-          () => tab("sales-gift-vouchers").click(),
-          () => navigate(page, "clients"),
-        ]) {
-          page.once("dialog", (dialog) => {
-            asked.push(dialog.message());
-            return dialog.dismiss();
+          addGift = async () => {
+            await page.locator('[data-service="s60"]').click();
+            await page.locator("#voucher-validity").selectOption("none");
+            await page
+              .getByRole("button", { name: "Preview gift", exact: true })
+              .click();
+            await page.locator("#save-cart-item").click();
+            await cart.waitFor();
+          },
+          // The address of a link shows for a moment before it is taken back.
+          staysAfter = async (question, leave) => {
+            const asked = page.waitForEvent("dialog").then(async (dialog) => {
+              await dialog.dismiss();
+              return dialog.message();
+            });
+            await leave();
+            assert.equal(await asked, question);
+            assert.equal(
+              await page.evaluate(() => location.hash),
+              "#page=sales&tab=new-sale",
+            );
+            assert.equal(await cart.count(), 1);
+            if (await page.locator("#drawer").isVisible())
+              await page.locator("#drawer-close").click();
+          },
+          refreshAsks = () =>
+            page.evaluate(() => {
+              const leaving = new Event("beforeunload", { cancelable: true });
+              window.dispatchEvent(leaving);
+              return leaving.defaultPrevented;
+            });
+        await addGift();
+        const unsaved = "Leave this unsaved cart?";
+        await staysAfter(unsaved, () => tab("sales-massage-packages").click());
+        await staysAfter(unsaved, () => tab("sales-gift-vouchers").click());
+        await staysAfter(unsaved, () => navigate(page, "clients"));
+        if (await mobileNavigation(page))
+          await staysAfter(unsaved, async () => {
+            await page.locator("#mobile-add").click();
+            await page.locator("#mobile-add-appointment").click();
           });
-          await leave();
-          assert.equal(await cart.count(), 1);
-          assert.equal(address(), "#page=sales&tab=new-sale");
-          if (await page.locator("#drawer").isVisible())
-            await page.locator("#drawer-close").click();
-        }
-        assert.deepEqual(asked, Array(3).fill("Leave this unsaved cart?"));
-        assert.equal(
-          await page.evaluate(() => {
-            const leaving = new Event("beforeunload", { cancelable: true });
-            window.dispatchEvent(leaving);
-            return leaving.defaultPrevented;
-          }),
-          true,
-          "The browser asks before a refresh empties the cart",
+        assert.equal(await refreshAsks(), true, "A refresh empties the cart");
+
+        // While a sale is being saved, its confirmation is not lost either.
+        let saved;
+        const saving = new Promise((resolve) => (saved = resolve));
+        await page.route("**/api/sales/checkout", async (route) => {
+          await saving;
+          await route.fulfill({
+            status: 201,
+            json: {
+              sale: {
+                reference: "Fictional sale",
+                createdAt: "2026-10-14T10:00:00Z",
+                paymentMethod: "cash",
+                totalCents: 470000,
+                netCents: 470000,
+                voidedCents: 0,
+                refundedCents: 0,
+                vouchers: [],
+              },
+            },
+          });
+        });
+        await page.locator("#payment-confirmed").check();
+        await page.locator("#complete-sale").click();
+        await page.locator("#complete-sale:disabled").waitFor();
+        await staysAfter("This sale is still being saved. Leave anyway?", () =>
+          tab("sales-massage-packages").click(),
         );
+        assert.equal(await refreshAsks(), true, "The sale is on its way");
+        saved();
+        await page.getByText("Sale Fictional sale", { exact: true }).waitFor();
+        assert.equal(await refreshAsks(), false, "The sale is saved");
+
+        await page.locator("#back-to-sales").click();
+        await page.locator("#new-sale").click();
+        await addGift();
         page.once("dialog", (dialog) => dialog.accept());
         await tab("sales-massage-packages").click();
         await page.locator("#package-issue").waitFor();
-        assert.equal(
-          await page.evaluate(() => {
-            const leaving = new Event("beforeunload", { cancelable: true });
-            window.dispatchEvent(leaving);
-            return leaving.defaultPrevented;
-          }),
-          false,
-          "Nothing is asked without a cart",
-        );
+        assert.equal(await refreshAsks(), false, "Nothing is left to lose");
 
         // Reports: the period, what is chosen and what the table shows.
         await navigate(page, "reports");

@@ -872,8 +872,15 @@ const changedPermissions = (session) =>
     calendarReschedule?.isActive() ||
     Boolean($("complete-sale"));
 // Gifts in the cart are lost with the page, so leaving them takes a second word.
-const filledCart = () => $("complete-sale")?.disabled === false,
-  leaveCart = () => !filledCart() || window.confirm("Leave this unsaved cart?");
+// So does a sale on its way to the server: its confirmation would be missed.
+const filledCart = () => document.querySelector(".cart-items article"),
+  leaveCart = () =>
+    !filledCart() ||
+    window.confirm(
+      $("complete-sale").disabled
+        ? "This sale is still being saved. Leave anyway?"
+        : "Leave this unsaved cart?",
+    );
 async function refreshSessionContext() {
   if (!state.user || signingOut) return;
   if (sessionRefreshPromise) return sessionRefreshPromise;
@@ -1368,6 +1375,7 @@ function mobileAddMenu() {
     await firstPage;
     if (!current()) return;
     closeDrawer();
+    if (!leaveCart()) return;
     const ready =
         state.page !== "calendar" ? setPage("calendar") : Promise.resolve(),
       version = state.version,
