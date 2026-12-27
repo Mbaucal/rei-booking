@@ -49,6 +49,7 @@ test("real Worker + D1: authenticated booking workflow, privacy and persistence"
       "tag-schema.mjs",
       "client-calendar-context.mjs",
       "client-staff-alert-schema.mjs",
+      "reception-days.mjs",
       "reception-today.mjs",
       "report-data.mjs",
       "treatment-colours.mjs",
@@ -760,7 +761,7 @@ test("real Worker + D1: authenticated booking workflow, privacy and persistence"
     },
   );
   await t.test(
-    "owner and reception correct a closed day with a reason after staff and availability change",
+    "the owner corrects a closed day after staff and availability change",
     async () => {
       const date = "2024-12-14";
       const therapist = await create("/therapists", {
@@ -772,19 +773,17 @@ test("real Worker + D1: authenticated booking workflow, privacy and persistence"
         priceCents: 450000,
         color: "#4f8a78",
       });
-      const correctionReason = "Correct a fictional closed day";
       const { appointment: historical } = await create(
         "/appointments",
         makeBooking({
           date,
           therapistId: therapist.id,
           roomId: "r2",
-          correctionReason,
         }),
       );
       await create(
         "/appointments",
-        makeBooking({ date, start: 720, roomId: "r2", correctionReason }),
+        makeBooking({ date, start: 720, roomId: "r2" }),
       );
       const deactivate = await request(
         "/therapists/" + therapist.id,
@@ -809,23 +808,18 @@ test("real Worker + D1: authenticated booking workflow, privacy and persistence"
       assert.equal(archive.status, 200, JSON.stringify(archive.data));
 
       const path = "/appointments/" + historical.id;
-      for (const session of [owner, reception]) {
-        const unexplained = await request(path, session, "PUT", {
-          ...historical,
-          status: "done",
-        });
-        assert.equal(unexplained.status, 400, JSON.stringify(unexplained.data));
-        assert.match(unexplained.data.error, /reason for correcting/);
-      }
-      const correction = await request(path, reception, "PUT", {
+      const corrected = {
         ...historical,
-        correctionReason,
         start: 780,
         serviceId: archived.id,
         status: "done",
         grossCents: 450000,
         netCents: 400000,
-      });
+      };
+      const refused = await request(path, reception, "PUT", corrected);
+      assert.equal(refused.status, 403, JSON.stringify(refused.data));
+      assert.match(refused.data.error, /only to the owner/);
+      const correction = await request(path, owner, "PUT", corrected);
       assert.equal(correction.status, 200, JSON.stringify(correction.data));
       const saved = correction.data.appointment;
       assert.equal(saved.createdAt, historical.createdAt);
@@ -838,21 +832,16 @@ test("real Worker + D1: authenticated booking workflow, privacy and persistence"
       const overlap = await request(path, owner, "PUT", {
         ...saved,
         start: 720,
-        correctionReason,
       });
       assert.equal(overlap.status, 409, JSON.stringify(overlap.data));
       assert.match(overlap.data.error, /already booked/);
-      const stale = await request(path, owner, "PUT", {
-        ...historical,
-        correctionReason,
-      });
+      const stale = await request(path, owner, "PUT", historical);
       assert.equal(stale.status, 409, JSON.stringify(stale.data));
       const future = await request(path, owner, "PUT", {
         ...saved,
         date: DATE,
         status: "booked",
         serviceId,
-        correctionReason,
       });
       assert.equal(future.status, 409, JSON.stringify(future.data));
       assert.match(future.data.error, /not available/);
@@ -864,9 +853,7 @@ test("real Worker + D1: authenticated booking workflow, privacy and persistence"
           serviceId: archived.id,
           roomId: "r3",
           status: "done",
-          correctionReason,
         }),
-        reception,
       );
       assert.equal(forgotten.appointment.therapistId, therapist.id);
       assert.equal(

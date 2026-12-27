@@ -39,9 +39,7 @@ import {
 import { mountCalendarReschedule } from "./calendar-reschedule.js";
 import {
   appointmentPriceChangeText,
-  calendarCorrectionField,
-  mountCalendarCorrectionField,
-  requiresCalendarCorrection,
+  calendarCorrectionText,
 } from "./calendar-corrections.js";
 import {
   bookingStatusMark,
@@ -74,12 +72,12 @@ import { mountClientHistory } from "./client-history.js";
 import { mountClientBookings } from "./client-bookings.js";
 import {
   bookingStatusChange,
-  bookingStatusFormHTML,
   bookingStatusMessage,
   isReleasedBooking,
   quickBookingStatuses,
   releasedBookings,
   releasedBookingsHTML,
+  restoreBookingFormHTML,
   restoredBookingStatus,
 } from "./booking-status.js";
 import { renderMonthly } from "./monthly.js";
@@ -108,7 +106,7 @@ import {
   rememberRole,
   takeFirstAnswer,
 } from "./first-answers.js";
-import { dateParts, nowMinute, today } from "./salon-clock.js";
+import { dateParts, isPastDay, nowMinute, today } from "./salon-clock.js";
 document.addEventListener(
   "error",
   (event) => {
@@ -234,6 +232,9 @@ let historyPreviewCleanup = null,
 let packageRequests = { issue: null, visits: new Map() };
 const owner = () => state.user?.role === "owner",
   operator = () => ["owner", "reception"].includes(state.user?.role);
+// Reception works with today and later days. Earlier ones stay with the owner.
+const firstOpenDate = () => (state.user?.role === "reception" ? today() : ""),
+  openDate = (date) => (date < firstOpenDate() ? firstOpenDate() : date);
 const therapist = (id) => state.catalogue.therapists.find((t) => t.id === id),
   room = (id) => state.catalogue.rooms.find((r) => r.id === id),
   service = (id) => state.catalogue.services.find((s) => s.id === id);
@@ -471,7 +472,7 @@ function restoreOpenForm(session) {
 let drawerEpoch = 0,
   drawerReturnFocus = null,
   calendarTagRefresh = null,
-  // The day on which the calendar was last drawn; past days need a reason.
+  // The day on which the calendar was last drawn; earlier days follow other rules.
   calendarDrawnOn = null;
 const calendarScope = () => ({
   date: state.date,
@@ -608,7 +609,10 @@ function showCalendarCorrectionSummary(entity, id) {
         const summary = document.createElement("p");
         summary.id = "calendar-correction-summary";
         summary.className = "calendar-correction-summary";
-        summary.textContent = `Corrected by ${correction.actorName}, ${stamp(correction.createdAt)}: ${correction.reason}`;
+        summary.textContent = calendarCorrectionText(
+          correction,
+          stamp(correction.createdAt),
+        );
         $("drawer-content").append(summary);
       }
       if (!priceChanges.length) return;
@@ -1431,8 +1435,17 @@ function renderCalendarShell() {
     $("calendar-scroll").dataset.restoreLeft = String(previousScroll.left);
   }
   const change = (date) => changeCalendarDate(date).catch(showAppError);
+  // A date typed by hand passes through other dates before it is complete, so
+  // an earlier one is taken back only once the field is left.
   $("calendar-date").onchange = () => {
-    if ($("calendar-date").value) change($("calendar-date").value);
+    const { value } = $("calendar-date");
+    if (value && value === openDate(value)) change(value);
+  };
+  $("calendar-date").onblur = () => {
+    const { value } = $("calendar-date");
+    if (value === openDate(value)) return;
+    $("calendar-date").value = state.date;
+    if (value) toast("Earlier days are open only to the owner.");
   };
   $("calendar-today").onclick = () => change(today());
   $("calendar-today-floating").onclick = () => change(today());
@@ -1477,6 +1490,7 @@ function renderCalendarShell() {
       $("calendar-treatment-add").onclick = () =>
         openTreatmentSetup().catch(showAppError);
   }
+  updateClock();
 }
 // The answer often comes back before the eye can see that anything happened.
 async function refreshCalendar(button) {
@@ -1487,7 +1501,8 @@ async function refreshCalendar(button) {
   await noticed;
   button?.removeAttribute("aria-busy");
 }
-async function changeCalendarDate(date) {
+async function changeCalendarDate(chosen) {
+  const date = openDate(chosen);
   if (date !== state.date) {
     disposeCalendarUI();
     state.date = date;
@@ -1503,6 +1518,9 @@ async function loadCalendar({
   routine = false,
 } = {}) {
   if (calendarReschedule?.isActive()) return;
+  // Reception's calendar goes on to the new day after midnight.
+  if (state.date !== openDate(state.date))
+    return changeCalendarDate(state.date);
   const requestEpoch = ++calendarLoadEpoch,
     date = state.date,
     version = state.version;
@@ -1775,7 +1793,7 @@ function renderCalendar() {
   const eligible = (a) =>
     !isImportedAppointment(a) && ["booked", "confirmed"].includes(a.status);
   if (operator()) {
-    const historicalCorrection = requiresCalendarCorrection(today(), date);
+    const historicalCorrection = isPastDay(date);
     const refreshAfterMove = async (response, { kind, id }) => {
       if (!sameCalendar() || calendarReschedule?.isActive()) return;
       try {
@@ -1801,7 +1819,6 @@ function renderCalendar() {
     };
     calendarReschedule = mountCalendarReschedule({
       root: scroll,
-      today,
       getContext: () => ({
         date,
         role: state.user.role,
@@ -1987,6 +2004,11 @@ function updateClock() {
   if ($("calendar-today-floating"))
     $("calendar-today-floating").hidden =
       state.date === today() || !!calendarReschedule?.isActive();
+  if ($("calendar-prev")) {
+    const first = firstOpenDate();
+    if ($("calendar-date").min !== first) $("calendar-date").min = first;
+    $("calendar-prev").disabled = state.date === first;
+  }
   if (!$("now-line")) return;
   const m = nowMinute();
   $("now-line").hidden = state.date !== today() || m < START || m >= END;
@@ -2006,7 +2028,7 @@ async function appointmentDialog(existing = null, defaults = {}) {
   const openingDate = existing?.date || defaults.date || state.date;
   const needsTreatment = !state.catalogue.services.some((s) => s.active);
   const therapistsForDate = (date) => {
-    const historical = requiresCalendarCorrection(today(), date);
+    const historical = isPastDay(date);
     return state.catalogue.therapists.filter(
       (t) =>
         historical ||
@@ -2116,17 +2138,14 @@ async function appointmentDialog(existing = null, defaults = {}) {
         <div class="fields booking-section-fields">
           <label class="wide"><span>Massage</span><select name="serviceId" id="booking-service">${state.catalogue.services
             .filter(
-              (s) =>
-                s.active ||
-                s.id === a.serviceId ||
-                requiresCalendarCorrection(today(), openingDate),
+              (s) => s.active || s.id === a.serviceId || isPastDay(openingDate),
             )
             .map(
               (s) =>
                 `<option value="${esc(s.id)}" ${s.id === a.serviceId ? "selected" : ""}>${esc(s.name)} · ${s.duration} min</option>`,
             )
             .join("")}</select></label>
-          ${input("date", "Date", a.date, "date", "required")}
+          ${input("date", "Date", a.date, "date", `min="${firstOpenDate()}" required`)}
           ${input("start", "Start time", clock(a.start), "time", 'step="300" required')}
           ${input("duration", "Duration (minutes)", a.duration, "number", 'min="5" max="720" step="5" required')}
           <label><span>Status</span><select name="status">${["booked", "confirmed", "done", "cancelled", "no_show"].map((s) => `<option value="${s}" ${s === a.status ? "selected" : ""}>${statusName(s)}</option>`).join("")}</select></label>
@@ -2152,7 +2171,6 @@ async function appointmentDialog(existing = null, defaults = {}) {
           <label class="wide"><span>Appointment note</span><textarea name="note" rows="3" maxlength="2000">${esc(a.note)}</textarea></label>
         </div>
       </section>
-      ${calendarCorrectionField("appointment-correction-reason")}
       ${existing ? `<p class="hint">Booked on ${esc(stamp(a.createdAt))}</p>` : ""}${errorBox()}
     </form>`,
   );
@@ -2199,12 +2217,6 @@ async function appointmentDialog(existing = null, defaults = {}) {
   });
   const updateClientContext = () =>
     setClientContext(selectedTagClient().id || null);
-  form.elements.correctionReason.value = defaults.correctionReason || "";
-  const correctionFields = mountCalendarCorrectionField(
-    form,
-    today,
-    existing?.date,
-  );
   const summaryFields = new Set([
     "date",
     "start",
@@ -2392,7 +2404,6 @@ async function appointmentDialog(existing = null, defaults = {}) {
         grossCents: Math.round(Number(fd.get("grossCents")) * 100),
         netCents: Math.round(Number(fd.get("netCents")) * 100),
         ...(payment ? { payment } : {}),
-        ...correctionFields(fd),
         ...(existing ? { version: existing.version } : {}),
       };
       if (!existing && $("new-client-check").checked)
@@ -2434,15 +2445,12 @@ async function appointmentDialog(existing = null, defaults = {}) {
       if (sessionEpoch !== session || !state.user) return;
       if (saved?.date === state.date) highlightCalendarBooking(saved.id);
       if (existing && !isReleasedBooking(existing) && isReleasedBooking(saved))
-        // On an earlier day it comes back with a written reason instead.
         toast(
           savedMessage(bookingStatusMessage(saved.status, existing), shown),
-          requiresCalendarCorrection(today(), saved.date)
-            ? null
-            : {
-                label: "Undo",
-                run: () => undoBookingStatus(saved, existing.status),
-              },
+          {
+            label: "Undo",
+            run: () => undoBookingStatus(saved, existing.status),
+          },
         );
       else if (saved && state.page === "calendar" && saved.date !== state.date)
         toast(`Appointment saved. ${prettyDate(saved.date)}`, {
@@ -2459,7 +2467,7 @@ async function appointmentDialog(existing = null, defaults = {}) {
       feedback: $("booking-availability"),
       catalogue: state.catalogue,
       defaults,
-      isHistorical: (date) => requiresCalendarCorrection(today(), date),
+      isHistorical: isPastDay,
       loadAppointments: (date) => api(`/appointments?from=${date}&to=${date}`),
       applyResources: (selected) => {
         form.elements.therapistId.value = selected.therapistId;
@@ -2528,10 +2536,6 @@ function calendarBlockDetails(block) {
       edit = $("calendar-block-edit"),
       move = $("calendar-block-reschedule");
     if (!current() || remove.disabled) return;
-    if (requiresCalendarCorrection(today(), block.date)) {
-      removePastCalendarBlock(block);
-      return;
-    }
     if (!confirm("Remove this calendar entry?")) return;
     remove.disabled = edit.disabled = move.disabled = true;
     $("calendar-block-error").hidden = true;
@@ -2545,11 +2549,11 @@ function calendarBlockDetails(block) {
     }
   };
 }
-async function deleteCalendarBlock(block, current, correction = {}) {
+async function deleteCalendarBlock(block, current) {
   const session = sessionEpoch;
   await api("/calendar-blocks/" + encodeURIComponent(block.id), {
     method: "DELETE",
-    body: { version: block.version, ...correction },
+    body: { version: block.version },
   });
   if (!current()) return;
   closeDrawer();
@@ -2560,26 +2564,6 @@ async function deleteCalendarBlock(block, current, correction = {}) {
       showAppError(error);
   }
   if (sessionEpoch === session) toast("Calendar entry removed.");
-}
-function removePastCalendarBlock(block) {
-  showDrawer(
-    "Remove calendar entry",
-    prettyDate(block.date),
-    `<form id="calendar-block-remove-form"><p>Remove ${esc(block.title)} from the calendar?</p>${calendarCorrectionField("block-remove-correction-reason")}${errorBox()}</form>`,
-  );
-  const form = $("calendar-block-remove-form");
-  const correctionFields = mountCalendarCorrectionField(
-    form,
-    today,
-    block.date,
-  );
-  bindForm(
-    form.id,
-    (data, current) =>
-      deleteCalendarBlock(block, current, correctionFields(data)),
-    "Remove calendar entry",
-  );
-  $("form-cancel").onclick = () => calendarBlockDetails(block);
 }
 function calendarBlockDialog(existing = null, defaults = {}) {
   if (!operator()) return;
@@ -2618,7 +2602,7 @@ function calendarBlockDialog(existing = null, defaults = {}) {
   showDrawer(
     existing ? "Edit blocked time" : "Add blocked time",
     prettyDate(b.date),
-    `<form id="calendar-block-form"><div class="fields"><label class="wide"><span>Title</span><input name="title" value="${esc(b.title)}" maxlength="120" required></label>${input("date", "Date", b.date, "date", "required")}${input("start", "Start time", clock(b.start), "time", 'step="300" required')}${input("duration", "Duration (minutes)", b.duration, "number", 'min="5" max="1440" step="5" required')}<label><span>Resource type</span><select name="resourceType" id="block-resource-type">${types.map((t) => `<option value="${t}" ${t === type ? "selected" : ""}>${t === "room" ? "Room" : "Therapist"}</option>`).join("")}</select></label><label class="wide"><span>Resource</span><select name="resourceId" id="block-resource"></select></label><label id="block-table-field"><span>Table</span><select name="bed" id="block-table"></select></label><label class="wide"><span>Note · optional</span><textarea name="note" rows="4" maxlength="2000">${esc(b.note || "")}</textarea></label></div><label class="check"><input name="blocksAvailability" type="checkbox" ${b.blocksAvailability ? "checked" : ""}>Block availability</label><p class="hint" id="block-availability-help">Turn this off for a reminder or call note. Notes stay on the calendar without preventing appointments.</p><p class="hint">Calendar entries can run from 00:00 to 24:00 on one day, in 5-minute steps.</p>${calendarCorrectionField("block-correction-reason")}${errorBox()}</form>`,
+    `<form id="calendar-block-form"><div class="fields"><label class="wide"><span>Title</span><input name="title" value="${esc(b.title)}" maxlength="120" required></label>${input("date", "Date", b.date, "date", `min="${firstOpenDate()}" required`)}${input("start", "Start time", clock(b.start), "time", 'step="300" required')}${input("duration", "Duration (minutes)", b.duration, "number", 'min="5" max="1440" step="5" required')}<label><span>Resource type</span><select name="resourceType" id="block-resource-type">${types.map((t) => `<option value="${t}" ${t === type ? "selected" : ""}>${t === "room" ? "Room" : "Therapist"}</option>`).join("")}</select></label><label class="wide"><span>Resource</span><select name="resourceId" id="block-resource"></select></label><label id="block-table-field"><span>Table</span><select name="bed" id="block-table"></select></label><label class="wide"><span>Note · optional</span><textarea name="note" rows="4" maxlength="2000">${esc(b.note || "")}</textarea></label></div><label class="check"><input name="blocksAvailability" type="checkbox" ${b.blocksAvailability ? "checked" : ""}>Block availability</label><p class="hint" id="block-availability-help">Turn this off for a reminder or call note. Notes stay on the calendar without preventing appointments.</p><p class="hint">Calendar entries can run from 00:00 to 24:00 on one day, in 5-minute steps.</p>${errorBox()}</form>`,
   );
   const form = $("calendar-block-form"),
     epoch = drawerEpoch,
@@ -2632,11 +2616,6 @@ function calendarBlockDialog(existing = null, defaults = {}) {
     sessionEpoch === session &&
     state.page === "calendar" &&
     operator();
-  const correctionFields = mountCalendarCorrectionField(
-    form,
-    today,
-    existing?.date,
-  );
   form.elements.blocksAvailability.setAttribute(
     "aria-describedby",
     "block-availability-help",
@@ -2704,7 +2683,6 @@ function calendarBlockDialog(existing = null, defaults = {}) {
             title: data.get("title").trim(),
             note: data.get("note").trim(),
             blocksAvailability: data.has("blocksAvailability"),
-            ...correctionFields(data),
             ...(existing ? { version: existing.version } : {}),
           },
         },
@@ -2834,7 +2812,7 @@ async function importedAppointmentDialog(a) {
         <h3 id="imported-treatment-heading" class="booking-section-heading">Treatment &amp; time</h3>
         <div class="fields booking-section-fields">
           <label class="wide"><span>Treatment</span><select name="serviceId">${importedAppointmentOptions(treatments, values.serviceId, values.serviceName, values.serviceId ? "Use source treatment" : sourceOption(values.serviceName, "Treatment not recorded"))}</select></label>
-          ${input("date", "Date", values.date, "date", "required")}
+          ${input("date", "Date", values.date, "date", `min="${firstOpenDate()}" required`)}
           ${input("start", "Start time", clock(values.start), "time", 'step="60" required')}
           ${input("duration", "Duration (minutes)", values.duration, "number", 'min="1" max="1440" step="1" required')}
           <label><span>Status</span><select name="status">${opts(statuses, values.status)}</select></label>
@@ -3168,46 +3146,26 @@ function releasedBookingsDrawer() {
         );
     });
 }
-function restoreBookingDialog(a, { afterStatus = null, selected } = {}) {
-  bookingStatusDialog(a, {
-    title: "Restore booking",
-    label: "Restore as",
-    statuses: ["booked", "confirmed", "done"],
-    selected:
-      selected ||
-      restoredBookingStatus(a, { today: today(), minute: nowMinute() }),
-    message: () => "Booking restored.",
-    afterStatus,
-  });
-}
-// The short form for a status that needs a second look: a restored booking, or
-// any change on an earlier day, which is saved with its reason.
-function bookingStatusDialog(
-  a,
-  { title, label, statuses, selected, message, afterStatus = null },
-) {
+function restoreBookingDialog(a, { afterStatus = null } = {}) {
   if (!operator()) return;
   showDrawer(
-    title,
+    "Restore booking",
     prettyDate(a.date),
-    bookingStatusFormHTML(a, {
+    restoreBookingFormHTML(a, {
       esc,
       clock,
       statusName,
       therapistName: (id) => therapist(id)?.name || "Unknown therapist",
       roomName: (id) => room(id)?.name || "Unknown room",
-      label,
-      statuses,
-      selected,
-      reasonField: calendarCorrectionField("booking-status-reason"),
+      selected: restoredBookingStatus(a, {
+        today: today(),
+        minute: nowMinute(),
+      }),
       errorField: errorBox(),
     }),
   );
   const form = $("booking-status-form"),
-    edit = $("booking-status-edit"),
-    correction = mountCalendarCorrectionField(form, today, a.date);
-  // For an earlier day only the reason is left to write.
-  form.elements.correctionReason.focus();
+    edit = $("booking-status-edit");
   // The old time may be taken by now. The full form can move the booking.
   edit.onclick = async () => {
     const epoch = drawerEpoch,
@@ -3216,10 +3174,10 @@ function bookingStatusDialog(
     try {
       const booking = await latestBooking(a);
       if (!current()) return;
-      await appointmentDialog(
-        { ...booking, status: form.elements.status.value },
-        { correctionReason: form.elements.correctionReason.value },
-      );
+      await appointmentDialog({
+        ...booking,
+        status: form.elements.status.value,
+      });
     } catch (error) {
       if (current()) formError(error);
     } finally {
@@ -3229,40 +3187,24 @@ function bookingStatusDialog(
   bindForm(
     "booking-status-form",
     async (fd, current) => {
-      const status = fd.get("status"),
-        extra = correction(fd);
       try {
-        await saveBookingStatus(a, status, extra);
+        await saveBookingStatus(a, fd.get("status"));
       } catch (error) {
         if (current() && error.status === 409) edit.hidden = false;
         throw error;
       }
       if (!current()) return;
-      await bookingStatusSaved(a, message(status), {
+      await bookingStatusSaved(a, "Booking restored.", {
         refresh: afterStatus || closeDrawer,
       });
     },
-    title,
+    "Restore booking",
   );
 }
 async function changeBookingStatus(a, status, options = {}) {
   if (!operator()) return;
-  const { afterStatus = null } = options;
-  if (requiresCalendarCorrection(today(), a.date)) {
-    bookingStatusDialog(a, {
-      title: "Change status",
-      label: "New status",
-      statuses: quickBookingStatuses(a, {
-        today: today(),
-        minute: nowMinute(),
-      }),
-      selected: status,
-      message: (value) => bookingStatusMessage(value, a),
-      afterStatus,
-    });
-    return;
-  }
-  const epoch = drawerEpoch,
+  const { afterStatus = null } = options,
+    epoch = drawerEpoch,
     session = sessionEpoch,
     buttons = [
       ...$("drawer-content").querySelectorAll("[data-booking-status]"),
@@ -3304,10 +3246,10 @@ async function changeBookingStatus(a, status, options = {}) {
     }
   }
 }
-async function saveBookingStatus(a, status, extra) {
+async function saveBookingStatus(a, status) {
   const { appointment } = await api(
     "/appointments/" + encodeURIComponent(a.id),
-    { method: "PUT", body: bookingStatusChange(a, status, extra) },
+    { method: "PUT", body: bookingStatusChange(a, status) },
   );
   return appointment;
 }
@@ -3350,10 +3292,6 @@ async function bookingStatusSaved(
 // One tap takes back a status set by mistake a moment ago.
 async function undoBookingStatus(saved, status, afterStatus = null) {
   if (!operator()) return;
-  if (requiresCalendarCorrection(today(), saved.date)) {
-    restoreBookingDialog(saved, { selected: status });
-    return;
-  }
   const profile =
     $("drawer").open &&
     $("client-native-bookings")?.dataset.clientId === saved.clientId;

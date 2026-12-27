@@ -170,6 +170,26 @@ test("pagination uses supplied whole-history totals, not the current page's rows
   assert.match(last, /id="client-history-next" disabled/);
 });
 
+test("reception's imported history starts today and keeps the numbers of all visits", () => {
+  const html = renderClientHistoryPage(
+    data({
+      from: "2026-10-01",
+      total: 53,
+      visitCount: 23,
+      totalPages: 0,
+      rows: [],
+    }),
+    esc,
+  );
+  assert.match(html, /53 imported records/);
+  assert.match(html, /<strong>23<\/strong> imported visits/);
+  assert.match(html, /The list starts today\. .*only to the owner/);
+  assert.match(html, /No imported appointments for today or later/);
+  assert.match(html, /Page 1 of 1/);
+  assert.match(html, /id="client-history-next" disabled/);
+  assert.doesNotMatch(renderClientHistoryPage(data(), esc), /starts today/);
+});
+
 test("empty history and missing metadata remain explicit without inventing completed visits or amounts", () => {
   const empty = renderClientHistoryPage(
     data({

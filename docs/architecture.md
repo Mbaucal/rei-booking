@@ -10,7 +10,8 @@ The authoritative approved visual reference is `docs/reference/Rei-Booking-v11-P
 
 | Capability                                         | Owner | Reception | Therapist |
 | -------------------------------------------------- | ----- | --------- | --------- |
-| Full salon calendar                                | Yes   | Yes       | Yes       |
+| Full salon calendar, today and later               | Yes   | Yes       | Yes       |
+| Earlier days, and the client visits in them        | Yes   | No        | Read-only |
 | Client identities/contacts/notes                   | Yes   | Yes       | No        |
 | Create/edit appointments and clients               | Yes   | Yes       | No        |
 | Treatment prices, appointment prices and discounts | Yes   | Yes       | No        |
@@ -19,11 +20,13 @@ The authoritative approved visual reference is `docs/reference/Rei-Booking-v11-P
 | Voucher register, design, email and CSV            | Yes   | No        | No        |
 | Massage package register, sales and adjustments    | Yes   | No        | No        |
 | Earnings and bonus reports                         | Yes   | No        | No        |
-| Correction reasons and appointment price history   | Yes   | No        | No        |
+| Who changed an earlier day or a price, and when    | Yes   | No        | No        |
 | Team/private HR and treatment configuration        | Yes   | No        | No        |
 | Account management and audit API                   | Yes   | No        | No        |
 
 Profile creation does not grant access. A therapist account requires a linked active therapist profile. Reception works with prices and vouchers because it sells them; every price change, void and refund records who made it. The owner sees price changes in the appointment details and voucher adjustments in the voucher details.
+
+Reception's days start today in Belgrade. `src/reception-days.mjs` refuses an earlier one with 403 wherever a day is read or written: the calendar, blocked time, imported appointments and voucher use. The client profile lists the visits from today on and counts all of them. The page does not ask for days it may not open. Therapists see every day without client names or prices.
 
 Sessions use 32 random bytes, a database-stored SHA-256 token digest, no fixed end during use (each day of use renews them for 400 days), and HttpOnly/SameSite=Strict cookies with the `__Host-` prefix over HTTPS. Each write checks origin and a session-bound CSRF token. Password changes revoke all sessions. Temporary credentials require replacement before accessing operational endpoints. There is no public signup. Sign-in is rate-limited in D1 by hashed IP and email keys. The API whitelists returned fields; it does not merely hide client data in HTML. The frontend discards responses from a previous session after sign-out/account changes.
 

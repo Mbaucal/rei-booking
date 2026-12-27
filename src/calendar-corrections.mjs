@@ -8,6 +8,12 @@ const entities = {
   block: { table: "calendar_blocks", auditName: "calendar_blocks" },
 };
 
+// The table asks for a text, so a change saved without a reason keeps this one.
+const NO_REASON = "No reason given";
+
+// An earlier day is changed like any other. The change is only marked, so the
+// owner sees who made it and when. Pages opened before release 0.23 still send
+// a reason, which is kept.
 export function calendarCorrection(
   input,
   { sourceDate, destinationDate, time },
@@ -16,9 +22,10 @@ export function calendarCorrection(
   if (![sourceDate, destinationDate].some((date) => date && date < today))
     return null;
   const reason = typeof input === "string" ? input.trim() : "";
+  if (!reason) return { today, reason: NO_REASON };
   const length = [...reason].length;
   if (length < 3 || length > 500 || reason.includes("\0"))
-    fail(400, "Enter a reason for correcting a closed day (3–500 characters).");
+    fail(400, "Leave the reason empty or use 3–500 characters.");
   return { today, reason };
 }
 
@@ -126,7 +133,10 @@ export async function calendarCorrectionResponse(db, user, params) {
     .bind(entities[entity].auditName, id)
     .first();
   return Response.json({
-    correction: row ?? null,
+    correction: row && {
+      ...row,
+      reason: row.reason === NO_REASON ? null : row.reason,
+    },
     ...(entity === "appointment"
       ? { priceChanges: await appointmentPriceChanges(db, id) }
       : {}),

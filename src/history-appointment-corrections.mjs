@@ -11,6 +11,7 @@ import {
   historySalonLabelKey,
   resolveHistoryNetSales,
 } from "./history-salon.mjs";
+import { requireOpenDays } from "./reception-days.mjs";
 import { digest, fail, readJSON, requireRole } from "./security.mjs";
 
 const conflict = "This imported appointment changed. Reopen it before saving.";
@@ -273,6 +274,7 @@ async function saveAppointment(db, user, body, appointment) {
   const { row, values, overrides: previous } = appointment;
   if (body.version !== version(row)) fail(409, conflict);
   const edits = await normalizeChanges(db, body, appointment, user.role);
+  requireOpenDays(user, edits.date);
   if (!Object.keys(edits).length)
     return Response.json({ date: values.date, version: version(row) });
   const overrides = { ...previous, ...edits };
@@ -346,6 +348,7 @@ export async function historyAppointmentCorrectionRoutes(
   await ensureHistorySalonSchema(db);
   const id = text(match[1], 100, "imported appointment");
   const appointment = await readAppointment(db, id, user.role);
+  requireOpenDays(user, appointment.values.date);
   if (request.method === "GET")
     return Response.json({
       version: version(appointment.row),

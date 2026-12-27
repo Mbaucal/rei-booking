@@ -211,7 +211,9 @@ test("a refresh of the calendar waits for only a few database trips", async (t) 
     assert.equal(response.status, 200, `${path}: ${body.slice(0, 200)}`);
     return body;
   };
-  const refresh = `/api/appointments?from=${day}&to=${day}`;
+  // Reception opens only today and the days ahead.
+  const coming = "2035-10-04",
+    refresh = `/api/appointments?from=${coming}&to=${coming}`;
   for (const role of ["owner", "reception"]) {
     await ask(refresh, role);
     for (const [path, started, awake] of [

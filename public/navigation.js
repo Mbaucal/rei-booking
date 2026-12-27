@@ -57,8 +57,11 @@ export function readPageLocation(hash, { role, compact, date, mode }) {
   return {
     page,
     reportId: null,
+    // Earlier days are open only to the owner, so reception starts on today.
     date:
-      page === "calendar" && validDate(params.get("date"))
+      page === "calendar" &&
+      validDate(params.get("date")) &&
+      !(role === "reception" && params.get("date") < date)
         ? params.get("date")
         : date,
     mode:

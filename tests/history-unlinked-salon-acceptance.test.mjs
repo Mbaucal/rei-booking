@@ -552,8 +552,8 @@ test("Unlinked full-report history actually feeds salon proposals and reports wi
     assert.equal(profile.rows[0].sourceStatus, "New");
     const reception = await request("/clients/same-name-client/history", "GET", undefined, 200, "reception");
     assert.equal(reception.total, 1);
-    assert.equal(Object.hasOwn(reception.rows[0], "record"), false);
-    assert.equal(Object.hasOwn(reception.rows[0], "sourceNetSalesMinor"), false);
+    assert.equal(reception.visitCount, 1);
+    assert.deepEqual(reception.rows, []);
     const report = await request("/reports/appointments?preset=custom&from=2026-01-01&to=2026-02-28&source=history");
     assert.equal(report.totals.historicalRows, 52);
     assert.equal(report.totals.historicalVisits, 32);

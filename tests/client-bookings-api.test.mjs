@@ -4,6 +4,7 @@ import { readFile, readdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Miniflare, Log, LogLevel, convertV4MiniflareOptions } from "miniflare";
+import { belgradeToday } from "../src/reports.mjs";
 import { hashPassword } from "../src/security.mjs";
 
 const ORIGIN = "https://client-bookings.example.test";
@@ -202,13 +203,24 @@ test("client native booking pages retain lifetime counts beyond 500 rows and enf
     "ties have stable ID ordering",
   );
 
-  const operational = await request(
-    "/clients/client-a?appointments_page=10",
-    reception,
-  );
+  // Reception reads the bookings from today on, and how many there were before.
+  const operational = await request("/clients/client-a", reception);
   assert.equal(operational.status, 200);
   assert.deepEqual(operational.data.appointmentSummary, summary);
-  assert.equal(operational.data.appointments.length, 6);
+  assert.deepEqual(
+    operational.data.appointments.map((a) => a.id),
+    ["confirmed", "upcoming"],
+  );
+  assert.deepEqual(operational.data.appointmentPagination, {
+    page: 0,
+    pageSize: 50,
+    totalPages: 1,
+    from: belgradeToday(),
+  });
+  assert.equal(
+    (await request("/clients/client-a?appointments_page=1", reception)).status,
+    400,
+  );
   for (const row of operational.data.appointments) {
     assert.equal(row.clientId, "client-a");
     assert.ok(!("grossCents" in row));

@@ -2,6 +2,7 @@ import { voucherChangeError } from "./voucher-changes.mjs";
 import { randomUUID } from "node:crypto";
 import { fail, digest } from "./security.mjs";
 import { characters, integer, text } from "./domain.mjs";
+import { requireOpenDays } from "./reception-days.mjs";
 import { belgradeToday } from "./reports.mjs";
 
 const stmt = (db, sql, ...args) => db.prepare(sql).bind(...args);
@@ -158,6 +159,7 @@ export async function redeemVoucher(db, user, body, reception = false) {
     input.appointmentId,
   );
   if (!appointment) fail(404, "Appointment not found.");
+  requireOpenDays(user, appointment.date);
   if (appointment.version !== input.appointmentVersion)
     fail(409, "This appointment changed. Refresh and review it.");
   const id = randomUUID(),

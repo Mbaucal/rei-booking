@@ -53,6 +53,7 @@ test("Sales Worker + D1: atomic checkout, immutable gifts and independently addr
     convertV4MiniflareOptions({
       modules: [
         "worker.mjs",
+        "reception-days.mjs",
         "reception-today.mjs",
         "massage-packages.mjs",
         "massage-package-schema.mjs",

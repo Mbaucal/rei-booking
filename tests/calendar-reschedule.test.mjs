@@ -23,7 +23,10 @@ import {
   calendarBlockScopeChanged,
   calendarBlockMoveRequiresSave,
 } from "../public/calendar-reschedule.js";
-import { appointmentPriceChangeText } from "../public/calendar-corrections.js";
+import {
+  appointmentPriceChangeText,
+  calendarCorrectionText,
+} from "../public/calendar-corrections.js";
 
 const price = (netCents, extra = {}) => ({
   serviceName: "Thai massage",
@@ -54,6 +57,22 @@ test("price history reads as plain sentences", () => {
   assert.equal(
     text({ from: null, to: price(400000) }),
     "Booked with a discount by Fictional desk, 25 Dec 2026, 14:10: RSD 4,000 (full price RSD 4,700)",
+  );
+});
+
+test("the owner reads who corrected an earlier day, with the reason older entries have", () => {
+  const text = (reason) =>
+    calendarCorrectionText(
+      { actorName: "Fictional desk", reason },
+      "25 Dec 2026, 14:10",
+    );
+  assert.equal(
+    text(null),
+    "Earlier day corrected by Fictional desk, 25 Dec 2026, 14:10.",
+  );
+  assert.equal(
+    text("Fictional late call"),
+    "Corrected by Fictional desk, 25 Dec 2026, 14:10: Fictional late call",
   );
 });
 

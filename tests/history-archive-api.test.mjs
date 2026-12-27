@@ -1225,7 +1225,6 @@ test("Historical archive Worker + D1: explicit confirmation, durable deduplicati
           bed: 0,
           status: "booked",
           clientId,
-          correctionReason: "Fictional past visit",
         },
         201,
       );

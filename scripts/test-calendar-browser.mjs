@@ -162,6 +162,8 @@ function fixture() {
     blocks: [],
     blockWrites: [],
     blockWriteWait: null,
+    // The first day reception may open. The page itself decides what today is.
+    firstOpenDay: undefined,
     photoWrites: [],
     clientPhotos: new Map(),
     writes: [],
@@ -653,9 +655,11 @@ const server = createServer(async (req, res) => {
                 b.start - a.start ||
                 b.id.localeCompare(a.id),
             ),
+          from = f.firstOpenDay,
+          listed = appointments.filter((a) => !from || a.date >= from),
           page = Number(url.searchParams.get("appointments_page") || 0),
           pageSize = 50,
-          totalPages = Math.max(1, Math.ceil(appointments.length / pageSize));
+          totalPages = Math.max(1, Math.ceil(listed.length / pageSize));
         if (!Number.isInteger(page) || page < 0 || page >= totalPages)
           return json({ error: "Fictional appointment page not found" }, 400);
         const response = f.clientProfileResponses.shift();
@@ -664,10 +668,7 @@ const server = createServer(async (req, res) => {
           return json({ error: "Fictional booking-history outage" }, 503);
         return json({
           client,
-          appointments: appointments.slice(
-            page * pageSize,
-            (page + 1) * pageSize,
-          ),
+          appointments: listed.slice(page * pageSize, (page + 1) * pageSize),
           appointmentSummary: {
             total: appointments.length,
             completed: appointments.filter((a) => a.status === "done").length,
@@ -675,7 +676,7 @@ const server = createServer(async (req, res) => {
               .length,
             noShow: appointments.filter((a) => a.status === "no_show").length,
           },
-          appointmentPagination: { page, pageSize, totalPages },
+          appointmentPagination: { page, pageSize, totalPages, from },
         });
       }
       if (
@@ -838,6 +839,11 @@ const server = createServer(async (req, res) => {
       if (url.pathname === "/api/appointments" && req.method === "GET") {
         const from = url.searchParams.get("from"),
           to = url.searchParams.get("to");
+        if (from < f.firstOpenDay)
+          return json(
+            { error: "Earlier days are open only to the owner." },
+            403,
+          );
         const result = structuredClone(
           f.appointments.filter(
             (a) => (!from || a.date >= from) && (!to || a.date <= to),
@@ -981,6 +987,11 @@ const server = createServer(async (req, res) => {
         const body = JSON.parse(raw);
         f.writes.push({ body, method: req.method, path: url.pathname });
         assert.equal(req.headers["x-csrf-token"], "fixture-csrf");
+        if (body.date < f.firstOpenDay)
+          return json(
+            { error: "Earlier days are open only to the owner." },
+            403,
+          );
         if (f.writeWait) await f.writeWait.promise;
         if (f.failNextWrite) {
           f.failNextWrite = false;
@@ -2191,17 +2202,9 @@ try {
       await page.locator("#use-this-voucher").click();
       const use = page.locator("#voucher-use");
       await use.getByText(older.serviceName, { exact: true }).waitFor();
-      const day = use.locator('input[type="date"]');
-      assert.equal(await day.inputValue(), date);
-      // A date typed by hand changes several times before it is complete.
-      await day.focus();
-      await day.evaluate((input) => input.dispatchEvent(new Event("change")));
-      assert.equal(
-        await day.evaluate((input) => document.activeElement === input),
-        true,
-        "The date field keeps the cursor",
-      );
-      await use.locator("[data-select]").selectOption(completed.id);
+      // Reception has only today's treatments, so there is no date to choose.
+      await use.getByLabel("Completed today").selectOption(completed.id);
+      assert.equal(await use.locator('input[type="date"]').count(), 0);
       await use.locator('[name="amount"]').fill("1200.50");
       await use.locator('[name="confirmed"]').check();
       await use
@@ -4038,15 +4041,24 @@ try {
       await toast.filter({ hasText: "Change undone." }).waitFor();
       assert.equal(f.appointments[0].status, "done");
 
-      // An earlier day comes back with a written reason, not with one tap.
+      // An earlier day works the same way: one tap, and Undo takes it back.
+      const yesterday = page.locator('[data-appointment="yesterday"]').first(),
+        saved = () => f.appointments.find(({ id }) => id === "yesterday");
       await page.locator("#calendar-prev").click();
-      await page.locator('[data-appointment="yesterday"]').first().click();
+      await yesterday.click();
+      await mark("no_show");
+      await toast.filter({ hasText: "marked as no-show" }).waitFor();
+      await undo.click();
+      await toast.filter({ hasText: "Booking restored." }).waitFor();
+      await yesterday.click();
       await edit.click();
       await control(page, "status").selectOption("cancelled");
-      await control(page, "correctionReason").fill("Fictional late call");
       await page.locator("#form-save").click();
       await toast.filter({ hasText: "Appointment cancelled." }).waitFor();
-      assert.equal(await undo.count(), 0);
+      assert.equal(saved().status, "cancelled");
+      await undo.click();
+      await toast.filter({ hasText: "Booking restored." }).waitFor();
+      assert.equal(saved().status, "booked");
     },
   );
   await scenario(
@@ -7487,29 +7499,225 @@ try {
     },
   );
   await scenario(
-    "a move on an earlier day waits with its reason while another window is open",
+    "the owner types the day of a treatment paid with a voucher",
+    desktop,
+    async ({ page, open }) => {
+      const days = [];
+      await mockEmptyGiftVoucherRegister(page);
+      await page.route("**/api/sales/redemption-appointments?*", (route) => {
+        days.push(new URL(route.request().url()).searchParams.get("date"));
+        return route.fulfill({ json: { appointments: [] } });
+      });
+      await open();
+      await navigate(page, "sales");
+      await page.locator("#redeem-voucher").click();
+      const use = page.locator("#voucher-use"),
+        day = use.getByLabel("Treatment date");
+      await use.getByText("No completed appointments on this date.").waitFor();
+      assert.equal(await day.inputValue(), "2026-09-30");
+      // A date typed by hand changes several times before it is complete.
+      await day.focus();
+      await day.fill("2026-09-20");
+      await use.getByText("No completed appointments on this date.").waitFor();
+      assert.equal(
+        await day.evaluate((input) => document.activeElement === input),
+        true,
+        "The date field keeps the cursor",
+      );
+      assert.equal(days[0], "2026-09-30");
+      assert.equal(days.at(-1), "2026-09-20");
+    },
+  );
+  for (const device of [desktop, phone])
+    await scenario(
+      "reception works from today on, and the calendar follows midnight",
+      device,
+      async ({ page, f }) => {
+        const [yesterday, today] = ["2026-09-29", "2026-09-30"];
+        f.role = "reception";
+        f.firstOpenDay = today;
+        f.appointments = [
+          { ...booking("missed", "tA", "r1", 0, 600, 60, "2026-08-04") },
+          booking("yesterday", "tA", "r1", 0, 600, 60, yesterday),
+          booking("today", "tA", "r1", 0, 720, 60, today),
+          booking("tomorrow", "tB", "r2", 0, 840, 60),
+        ];
+        f.appointments[0].status = "no_show";
+        f.appointments[1].status = "done";
+        const day = page.locator("#calendar-date"),
+          back = page.locator("#calendar-prev"),
+          card = (id) => page.locator(`[data-appointment="${id}"]`).first(),
+          toast = page.locator("#toast"),
+          refusal = "Earlier days are open only to the owner.";
+
+        // An old link opens today.
+        await page.goto(origin + `#page=calendar&date=${yesterday}&mode=all`);
+        await card("today").waitFor();
+        assert.equal(await day.inputValue(), today);
+        assert.match(page.url(), new RegExp(`date=${today}`));
+        assert.equal(await back.isDisabled(), true);
+        await page.locator("#calendar-next").click();
+        await card("tomorrow").waitFor();
+        await back.click();
+        await card("today").waitFor();
+        assert.equal(await back.isDisabled(), true);
+
+        // Typed by hand, an earlier day changes nothing and says why.
+        await day.fill(yesterday);
+        await day.blur();
+        await toast.filter({ hasText: refusal }).waitFor();
+        assert.equal(await day.inputValue(), today);
+        assert.equal(await card("today").isVisible(), true);
+
+        // Neither does a new booking.
+        await openAdd(page, "appointment");
+        await stateIs(page, "available");
+        await control(page, "date").fill(yesterday);
+        await stateIs(page, "warning");
+        await page
+          .locator("#booking-availability")
+          .filter({ hasText: refusal })
+          .waitFor();
+        await page.locator("#form-save").click();
+        await control(page, "date").fill(today);
+        await stateIs(page, "available");
+        assert.deepEqual(f.writes, []);
+        page.once("dialog", (dialog) => dialog.accept());
+        await page.locator("#drawer-close").click();
+        await page.locator("#drawer").waitFor({ state: "hidden" });
+
+        // The client's card counts every visit and lists those still open.
+        await navigate(page, "clients");
+        await page.locator('[data-profile="c1"]').click();
+        const visits = page.locator("#client-native-bookings");
+        await visits.locator("[data-client-booking]").first().waitFor();
+        assert.deepEqual(
+          await visits
+            .locator("[data-client-booking]")
+            .evaluateAll((rows) =>
+              rows.map((row) => row.dataset.clientBooking),
+            ),
+          ["tomorrow", "today"],
+        );
+        const text = await visits.innerText();
+        assert.match(text, /1 completed visit\b/);
+        assert.match(text, /4 bookings · 0 cancelled · 1 no-show\b/);
+        assert.match(text, /The list starts today\./);
+        await capture(page, `${device.name}-reception-client`);
+        await page.locator("#drawer-close").click();
+        await navigate(page, "calendar");
+        await card("today").waitFor();
+
+        // At midnight in Belgrade the finished day closes by itself. A form left
+        // open keeps what was typed, and its old date is refused.
+        await openAdd(page, "appointment");
+        await stateIs(page, "available");
+        await control(page, "note").fill("Fictional call back");
+        f.firstOpenDay = date;
+        await page.clock.setFixedTime(new Date("2026-09-30T22:00:20Z"));
+        await page.evaluate(() => dispatchEvent(new Event("focus")));
+        await card("tomorrow").waitFor();
+        assert.equal(await day.inputValue(), date);
+        assert.equal(await back.isDisabled(), true);
+        assert.equal(await page.locator("#app-error").isVisible(), false);
+        await page.locator("#form-save").click();
+        await page
+          .locator("#drawer [role=alert]")
+          .filter({ hasText: refusal })
+          .waitFor();
+        assert.equal(
+          await control(page, "note").inputValue(),
+          "Fictional call back",
+        );
+        await control(page, "date").fill(date);
+        await stateIs(page, "available");
+        await page.locator("#form-save").click();
+        await toast.filter({ hasText: "Appointment saved." }).waitFor();
+        assert.deepEqual(
+          f.writes.map(({ body }) => body.date),
+          [today, date],
+        );
+        const asked = f.requests
+          .filter(
+            ({ path, method }) =>
+              path === "/api/appointments" && method === "GET",
+          )
+          .map(({ query }) => new URLSearchParams(query).get("from"));
+        assert.ok(asked.length >= 5);
+        assert.ok(
+          asked.every((from) => from >= today),
+          "No earlier day is asked for: " + asked.join(", "),
+        );
+      },
+    );
+  await scenario(
+    "the owner adds, moves and clears an earlier day without being asked why",
     desktop,
     async ({ page, f, open }) => {
-      f.appointments = [
-        booking("yesterday", "tA", "r1", 0, 600, 60, "2026-09-30"),
+      const earlier = "2026-09-30";
+      f.appointments = [booking("yesterday", "tA", "r1", 0, 600, 60, earlier)];
+      f.blocks = [
+        calendarBlock("earlier-note", { date: earlier, start: 900, bed: 0 }),
       ];
       await page.clock.setFixedTime(new Date(date + "T10:30:00Z"));
       await open();
       await page.locator("#calendar-prev").click();
-      await page.locator('[data-appointment="yesterday"]').first().click();
+      await selectMode(page, "rooms");
+      const card = page.locator('[data-appointment="yesterday"]'),
+        bar = page.locator("#calendar-reschedule-bar"),
+        fields = "textarea,input,select";
+
+      // The move bar still waits for Save while another window is open.
+      await card.click();
       await page.locator("#appointment-summary-reschedule").click();
       await shiftKeyboardDraft(page, "ArrowDown");
-      const reason = page.locator("#calendar-reschedule-reason");
-      await reason.fill("Fictional late start");
+      assert.equal(await bar.locator(fields).count(), 0);
       await page.evaluate(() => window.dispatchEvent(new Event("blur")));
-      assert.equal(await reason.inputValue(), "Fictional late start");
       await page.locator("#calendar-reschedule-save").click();
-      await page
-        .locator("#calendar-reschedule-bar")
-        .waitFor({ state: "detached" });
-      assert.equal(f.writes.length, 1);
+      await bar.waitFor({ state: "detached" });
       assert.equal(f.writes[0].body.start, 605);
-      assert.equal(f.writes[0].body.correctionReason, "Fictional late start");
+
+      // A drag is saved where it is dropped.
+      await page.mouse.move(0, 0);
+      const grip = await bodyPoint(card);
+      await page.mouse.move(grip.x, grip.y);
+      await page.mouse.down();
+      await page.mouse.move(grip.x, grip.y + (await pixels(page, 30)), {
+        steps: 5,
+      });
+      const moved = page.waitForResponse(
+        (response) => response.request().method() === "PUT",
+      );
+      await page.mouse.up();
+      await moved;
+      await bar.waitFor({ state: "detached" });
+      assert.equal(f.writes[1].body.start, 635);
+
+      // A visit nobody entered on time.
+      await openAdd(page, "appointment");
+      await control(page, "start").fill("13:00");
+      await control(page, "status").selectOption("done");
+      await page.locator("#form-save").click();
+      await page
+        .locator("#toast")
+        .filter({ hasText: "Appointment saved." })
+        .waitFor();
+      assert.equal(f.writes[2].method, "POST");
+      assert.equal(f.writes[2].body.date, earlier);
+      assert.equal(f.writes[2].body.status, "done");
+
+      // Blocked time goes after the same question as on any other day.
+      await page.locator('[data-calendar-block="earlier-note"]').click();
+      page.once("dialog", (dialog) => dialog.accept());
+      await page.locator("#calendar-block-remove").click();
+      await page
+        .locator("#toast")
+        .filter({ hasText: "Calendar entry removed." })
+        .waitFor();
+      assert.deepEqual(f.blockWrites[0].body, { version: 1 });
+      assert.equal(f.blocks.length, 0);
+      for (const { body } of f.writes)
+        assert.equal("correctionReason" in body, false);
     },
   );
   await scenario(
@@ -9119,7 +9327,10 @@ try {
       device,
       async ({ page, f, open }) => {
         f.role = role;
-        await page.clock.setFixedTime(new Date("2026-10-02T12:00:00Z"));
+        // Reception's booking is still to come, the owner's is a day old.
+        const earlier = role === "owner";
+        if (earlier)
+          await page.clock.setFixedTime(new Date("2026-10-02T12:00:00Z"));
         f.catalogue.services.forEach((service) => (service.active = false));
         f.catalogue.therapists[1].active = false;
         f.appointments = [booking("archived-treatment-booking", "tA", "r1", 0)];
@@ -9141,11 +9352,11 @@ try {
           "Archived treatment setup must not block editing the existing booking",
         );
         assert.equal(await control(page, "serviceId").inputValue(), "s60");
-        // An earlier day is corrected with what the salon offered then, by
-        // reception as well as the owner, and always with a written reason.
-        await control(page, "serviceId").selectOption("s90");
-        await control(page, "therapistId").selectOption("tB");
-        await control(page, "correctionReason").fill("Fictional wrong entry");
+        // An earlier day is corrected with what the salon offered then.
+        if (earlier) {
+          await control(page, "serviceId").selectOption("s90");
+          await control(page, "therapistId").selectOption("tB");
+        }
         await control(page, "status").selectOption("confirmed");
         await control(page, "note").fill("Fictional corrected note");
         await control(page, "grossCents").fill("5000");
@@ -9160,9 +9371,8 @@ try {
         const [{ body, method, path }] = f.writes;
         assert.equal(method, "PUT");
         assert.equal(path, "/api/appointments/archived-treatment-booking");
-        assert.equal(body.serviceId, "s90");
-        assert.equal(body.therapistId, "tB");
-        assert.equal(body.correctionReason, "Fictional wrong entry");
+        assert.equal(body.serviceId, earlier ? "s90" : "s60");
+        assert.equal(body.therapistId, earlier ? "tB" : "tA");
         assert.equal(body.status, "confirmed");
         assert.equal(body.note, "Fictional corrected note");
         assert.equal(body.version, 1);

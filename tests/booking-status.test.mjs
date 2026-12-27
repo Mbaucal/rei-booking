@@ -2,12 +2,12 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   bookingStatusChange,
-  bookingStatusFormHTML,
   bookingStatusMessage,
   isReleasedBooking,
   quickBookingStatuses,
   releasedBookings,
   releasedBookingsHTML,
+  restoreBookingFormHTML,
   restoredBookingStatus,
 } from "../public/booking-status.js";
 import { appointmentDetailsHTML } from "../public/appointment-preview.js";
@@ -145,33 +145,24 @@ test("a status change keeps every other detail and leaves the payment alone", ()
     payment: { method: "package", packageId: "p1", applied: false },
   });
   const before = structuredClone(saved);
-  const body = bookingStatusChange(saved, "booked", {
-    correctionReason: "Marked by mistake",
-  });
+  const body = bookingStatusChange(saved, "booked");
   const { payment, ...rest } = before;
-  assert.deepEqual(body, {
-    ...rest,
-    status: "booked",
-    correctionReason: "Marked by mistake",
-  });
+  assert.deepEqual(body, { ...rest, status: "booked" });
   assert.deepEqual(saved, before);
 });
 
 test("the restore form names the booking and says when a package is used again", () => {
   const form = (changes) =>
-    bookingStatusFormHTML(booking("a", changes), {
+    restoreBookingFormHTML(booking("a", changes), {
       ...display,
-      label: "Restore as",
-      statuses: ["booked", "confirmed", "done"],
       selected: "done",
-      reasonField: "<reason-field></reason-field>",
       errorField: "<error-field></error-field>",
     });
   const html = form({ clientName: "<b>Client</b>" });
   assert.match(html, /&lt;b>Client/);
   assert.match(html, /10:00–11:00 · Fictional therapist · Room 1 · Table 1/);
   assert.match(html, /<option value="done" selected>Completed/);
-  assert.match(html, /<reason-field>[\s\S]*<error-field>/);
+  assert.match(html, /<error-field>/);
   assert.match(html, /id="booking-status-edit" hidden/);
   assert.doesNotMatch(html, /Restoring uses one massage/);
   const payment = { method: "package", name: "Ten massages" };
@@ -179,14 +170,10 @@ test("the restore form names the booking and says when a package is used again",
     form({ payment: { ...payment, applied: false } }),
     /Paid with Ten massages\. Restoring uses one massage from it again\./,
   );
-  assert.match(
-    form({ status: "booked", payment: { ...payment, applied: true } }),
-    /A cancelled booking returns its massage to the package; a no-show keeps it used\./,
-  );
   // A no-show keeps its massage, so restoring it uses nothing more.
-  assert.doesNotMatch(
+  assert.match(
     form({ status: "no_show", payment: { ...payment, applied: true } }),
-    /Restoring uses one massage/,
+    /Its massage is already used, so restoring does not take another\./,
   );
 });
 

@@ -14,12 +14,6 @@ import {
   calendarBlockLabel,
 } from "./calendar-blocks.js";
 import { isAppointmentTagPress } from "./calendar-event.js";
-import {
-  calendarCorrectionField,
-  calendarCorrectionReason,
-  requiresCalendarCorrection,
-  showCalendarCorrectionField,
-} from "./calendar-corrections.js";
 
 export const MOVE_THRESHOLD = 5;
 export const TOUCH_TOLERANCE = 8;
@@ -254,7 +248,6 @@ export function createCalendarMoveSaver({
 
 export function mountCalendarReschedule({
   root,
-  today = () => "",
   getContext,
   isCurrent,
   onSave,
@@ -389,17 +382,7 @@ export function mountCalendarReschedule({
     draft.bar.setAttribute("aria-busy", String(busy));
     for (const control of draft.bar.querySelectorAll("button"))
       control.disabled = busy;
-    draft.reason.disabled = busy;
     draft.save.textContent = busy ? "Saving…" : "Save";
-  }
-  function correctionRequired() {
-    const required = requiresCalendarCorrection(
-      today(),
-      draft.original.date,
-      draft.candidate.date,
-    );
-    showCalendarCorrectionField(draft.reason, required);
-    return required;
   }
   function shift(delta) {
     if (!draft || saving || !current()) return;
@@ -616,13 +599,7 @@ export function mountCalendarReschedule({
       () => void commit(),
     );
     save.classList.add("primary");
-    bar.append(time, resource);
-    bar.insertAdjacentHTML(
-      "beforeend",
-      calendarCorrectionField("calendar-reschedule-reason"),
-    );
-    const reason = bar.querySelector("textarea");
-    bar.append(error, cancelButton, save);
+    bar.append(time, resource, error, cancelButton, save);
     const writeState = { started: false, response: null };
     const saver = createCalendarMoveSaver({
       kind,
@@ -646,7 +623,6 @@ export function mountCalendarReschedule({
       time,
       resource,
       error,
-      reason,
       save,
       saver,
       writeState,
@@ -662,7 +638,6 @@ export function mountCalendarReschedule({
     redraw();
     suppressClick();
     if (focus) {
-      correctionRequired();
       draft.previews[0]?.scrollIntoView({
         block: "nearest",
         inline: "nearest",
@@ -675,29 +650,14 @@ export function mountCalendarReschedule({
     if (!draft || saving || pendingCommit || !current()) return;
     flushMoves();
     const selected = draft;
-    const requiresReason = correctionRequired();
-    let candidate = selected.candidate;
-    if (
-      requiresReason &&
-      !sameCalendarPosition(selected.original, candidate, selected.kind)
-    ) {
-      try {
-        candidate = {
-          ...candidate,
-          correctionReason: calendarCorrectionReason(selected.reason.value),
-        };
-      } catch (error) {
-        selected.error.textContent = error.message;
-        selected.error.hidden = false;
-        selected.reason.focus({ preventScroll: true });
-        return;
-      }
-    }
     pendingCommit = true;
     selected.error.hidden = true;
     setBusy(true);
     try {
-      const result = await selected.saver.save(selected.original, candidate);
+      const result = await selected.saver.save(
+        selected.original,
+        selected.candidate,
+      );
       pendingCommit = false;
       if (!current()) return;
       if (draft !== selected) {
@@ -898,7 +858,6 @@ export function mountCalendarReschedule({
     const droppedInside = ended.moved && flushMoves(event);
     releaseGesture();
     if (ended.moved || ended.selectedOnly) suppressClick();
-    const requiresReason = draft && correctionRequired();
     if (ended.moved && draft && !draft.touch && current()) {
       if (droppedInside) {
         if (draft.kind === "block")
@@ -907,7 +866,7 @@ export function mountCalendarReschedule({
             draft.candidate,
             draft.requiresConfirmation,
           );
-        if (requiresReason || draft.requiresConfirmation)
+        if (draft.requiresConfirmation)
           draft.save.focus({ preventScroll: true });
         else void commit();
       } else cancel();
@@ -919,8 +878,7 @@ export function mountCalendarReschedule({
       cancel();
     }
   });
-  // Leaving the window ends a drag. A move that waits for its reason or for Save
-  // stays as it is, with everything already typed.
+  // Leaving the window ends a drag. A move that waits for Save stays as it is.
   const leave = () => {
     if (!draft || gesture || saving) cancel();
   };

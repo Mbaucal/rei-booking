@@ -17,6 +17,8 @@ export const today = () => {
   const p = dateParts();
   return `${p.year}-${p.month}-${p.day}`;
 };
+// Earlier days keep the staff and treatments they had.
+export const isPastDay = (date) => !!date && date < today();
 export const nowMinute = () => {
   const { hour, minute } = dateParts();
   return Number(hour) * 60 + Number(minute);

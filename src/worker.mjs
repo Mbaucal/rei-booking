@@ -1,5 +1,6 @@
 import { reportAccessRoutes, performanceApi } from "./report-access.mjs";
 import { loadPerformanceReport } from "./report-data.mjs";
+import { firstOpenDay, requireOpenDays } from "./reception-days.mjs";
 import { receptionToday } from "./reception-today.mjs";
 import { ensureAccountAccessSchema } from "./account-access-schema.mjs";
 import {
@@ -469,6 +470,7 @@ async function saveAppointment(db, user, body, id) {
   }
   const date = isoDate(body.date),
     today = belgradeToday();
+  requireOpenDays(user, old?.date, date);
   // A closed day keeps the treatments it had, even when they are archived now.
   const closedDay = date < today && (!old || old.date < today);
   const variant = await one(
@@ -681,7 +683,7 @@ async function routes(request, env) {
   if (path === "/api/v1/reports/performance")
     return performanceApi(request, env);
   if (path === "/api/health" && method === "GET")
-    return json({ ok: true, version: "0.22.0", environment: env.APP_ENV });
+    return json({ ok: true, version: "0.23.0", environment: env.APP_ENV });
   if (path === "/api/login" && method === "POST") return login(request, env);
   const tokenHash = sessionTokenHash(request);
   const [principal, savedPreview] = await Promise.all([
@@ -935,28 +937,33 @@ async function routes(request, env) {
     if (!client) fail(404, "Client not found.");
     await ensureMassagePackageSchema(db);
     // The summary covers the whole client history, independently of this page.
-    // One batch gives the summary and rows the same database snapshot.
+    // Reception gets the bookings from today on, and only the numbers of the
+    // earlier ones. One batch gives both the same database snapshot.
+    const from = firstOpenDay(user) ?? undefined;
     const [summaryResult, itemsResult] = await db.batch([
       stmt(
         db,
         `SELECT COUNT(*) AS total,
           COALESCE(SUM(status='done'),0) AS completed,
           COALESCE(SUM(status='cancelled'),0) AS cancelled,
-          COALESCE(SUM(status='no_show'),0) AS noShow
+          COALESCE(SUM(status='no_show'),0) AS noShow,
+          COALESCE(SUM(date>=?),0) AS listed
          FROM appointments WHERE client_id=?`,
+        from ?? "",
         client.id,
       ),
       stmt(
         db,
         APP_SELECT_WITH_PAYMENT +
-          " WHERE a.client_id=? ORDER BY a.date DESC,a.start_minute DESC,a.id DESC LIMIT ? OFFSET ?",
+          " WHERE a.client_id=? AND a.date>=? ORDER BY a.date DESC,a.start_minute DESC,a.id DESC LIMIT ? OFFSET ?",
         client.id,
+        from ?? "",
         pageSize,
         page * pageSize,
       ),
     ]);
-    const appointmentSummary = summaryResult.results[0],
-      totalPages = Math.max(1, Math.ceil(appointmentSummary.total / pageSize));
+    const { listed, ...appointmentSummary } = summaryResult.results[0],
+      totalPages = Math.max(1, Math.ceil(listed / pageSize));
     if (page >= totalPages) fail(400, "This appointment page does not exist.");
     return json({
       client: (await addPhotoMetadata(db, "clients", [client]))[0],
@@ -964,7 +971,7 @@ async function routes(request, env) {
         projectAppointment(a, user.role),
       ),
       appointmentSummary,
-      appointmentPagination: { page, pageSize, totalPages },
+      appointmentPagination: { page, pageSize, totalPages, from },
     });
   }
   if (path === "/api/appointments" && method === "GET") {
@@ -972,6 +979,7 @@ async function routes(request, env) {
       to = isoDate(url.searchParams.get("to") || from);
     if (from > to || (Date.parse(to) - Date.parse(from)) / 86400000 > 30)
       fail(400, "Choose a range of up to 31 days.");
+    requireOpenDays(user, from);
     const operator = user.role === "owner" || user.role === "reception";
     if (operator) {
       await ensureTagSchema(db);
