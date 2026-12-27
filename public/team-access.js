@@ -8,7 +8,7 @@ const roleDescriptions = {
   therapist:
     "View the whole salon calendar, rooms, treatments and requests. No client names, notes or financial information.",
   reception:
-    "Manage bookings from today on, with their prices, blocked time, clients and gift vouchers. No earlier days, bonuses, package sales, financial reports or account management.",
+    "Manage bookings from today on, with their prices, blocked time and clients. Sell and manage gift vouchers and massage packages, and view the treatment prices. No earlier days, sales totals, reports, bonuses or account management.",
   owner:
     "Full access, including reports, financial information and account management.",
 };

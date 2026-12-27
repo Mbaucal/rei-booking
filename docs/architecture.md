@@ -15,18 +15,21 @@ The authoritative approved visual reference is `docs/reference/Rei-Booking-v11-P
 | Client identities/contacts/notes                   | Yes   | Yes       | No        |
 | Create/edit appointments and clients               | Yes   | Yes       | No        |
 | Treatment prices, appointment prices and discounts | Yes   | Yes       | No        |
+| Treatment list with durations and prices           | Yes   | Read-only | No        |
 | Sell, use, void and refund gift vouchers           | Yes   | Yes       | No        |
-| Today's sales and completed treatment totals       | Yes   | Yes       | No        |
-| Voucher register, design, email and CSV            | Yes   | No        | No        |
-| Massage package register, sales and adjustments    | Yes   | No        | No        |
-| Earnings and bonus reports                         | Yes   | No        | No        |
+| Voucher design and gift emails                     | Yes   | Yes       | No        |
+| Massage packages in use: sales, visits and refunds | Yes   | Yes       | No        |
+| Sales of other days, finished packages and CSV     | Yes   | No        | No        |
+| Sales totals, earnings and bonus reports           | Yes   | No        | No        |
 | Who changed an earlier day or a price, and when    | Yes   | No        | No        |
 | Team/private HR and treatment configuration        | Yes   | No        | No        |
 | Account management and audit API                   | Yes   | No        | No        |
 
-Profile creation does not grant access. A therapist account requires a linked active therapist profile. Reception works with prices and vouchers because it sells them; every price change, void and refund records who made it. The owner sees price changes in the appointment details and voucher adjustments in the voucher details.
+Profile creation does not grant access. A therapist account requires a linked active therapist profile. Reception works with prices, vouchers and packages because it sells them; every price change, void and refund records who made it. The owner sees price changes in the appointment details, and voucher and package adjustments in their own details.
 
-Reception's days start today in Belgrade. `src/reception-days.mjs` refuses an earlier one with 403 wherever a day is read or written: the calendar, blocked time, imported appointments and voucher use. The client profile lists the visits from today on and counts all of them. The page does not ask for days it may not open. Therapists see every day without client names or prices.
+Reception's days start today in Belgrade. `src/reception-days.mjs` refuses an earlier one with 403 wherever a day is read or written: the calendar, blocked time, imported appointments, voucher use and package visits. The client profile lists the visits from today on and counts all of them. The page does not ask for days it may not open. Therapists see every day without client names or prices.
+
+Sales follow the same line. Reception lists the vouchers sold today and finds every voucher that still has value; one that was used up or closed on an earlier day answers only to its complete code. It lists the packages in use: with massages left, booked from today on, or sold, used or closed today. A package counts its earlier visits without their dates. No answer for reception holds a sum over several sales.
 
 Sessions use 32 random bytes, a database-stored SHA-256 token digest, no fixed end during use (each day of use renews them for 400 days), and HttpOnly/SameSite=Strict cookies with the `__Host-` prefix over HTTPS. Each write checks origin and a session-bound CSRF token. Password changes revoke all sessions. Temporary credentials require replacement before accessing operational endpoints. There is no public signup. Sign-in is rate-limited in D1 by hashed IP and email keys. The API whitelists returned fields; it does not merely hide client data in HTML. The frontend discards responses from a previous session after sign-out/account changes.
 

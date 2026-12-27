@@ -18,10 +18,14 @@ const statusLabel = (v) =>
 export const voucherUsable = (v) =>
   ["issued", "partially_redeemed", "expired"].includes(v.status);
 
-export function voucherEndpoint(id, code, action = "") {
-  const query = code ? "?" + new URLSearchParams({ code }) : "";
-  return `/sales/vouchers/${encodeURIComponent(id)}${action}${query}`;
-}
+const saleEndpoint =
+  (kind) =>
+  (id, code, action = "") => {
+    const query = code ? "?" + new URLSearchParams({ code }) : "";
+    return `/sales/${kind}/${encodeURIComponent(id)}${action}${query}`;
+  };
+export const voucherEndpoint = saleEndpoint("vouchers");
+export const deliveryEndpoint = saleEndpoint("deliveries");
 
 export function redemptionHistoryHTML({ esc: e, money, stamp }, records) {
   const actor = (name) => (name ? ` by ${e(name)}` : "");

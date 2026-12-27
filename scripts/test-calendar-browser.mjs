@@ -173,7 +173,6 @@ function fixture() {
     reportWait: null,
     reportFailure: false,
     reportHistory: null,
-    todayReport: null,
     voucherReport: null,
     reportCredentials: [],
     reportCredentialWrites: [],
@@ -812,11 +811,6 @@ const server = createServer(async (req, res) => {
           comparison: null,
           totals: { revenueCents: 0, completed: 0, totalMinutes: 0 },
         });
-      if (url.pathname === "/api/reports/today" && req.method === "GET") {
-        if (url.search)
-          return json({ error: "Today's report takes no date filter" }, 400);
-        return json(f.todayReport);
-      }
       if (url.pathname === "/api/reports/vouchers" && req.method === "GET")
         return json(
           f.voucherReport ?? {
@@ -2028,7 +2022,7 @@ async function mockEmptyGiftVoucherRegister(page) {
 
 try {
   await scenario(
-    "Reception sells and redeems vouchers on the phone with exact-code lookup",
+    "Reception sells, finds, sends and uses vouchers on the phone without totals or other days",
     phone,
     async ({ page, f, open }) => {
       f.role = "reception";
@@ -2042,7 +2036,6 @@ try {
         serviceId: "s60",
         duration: 60,
         priceCents: 470000,
-        netSaleCents: 470000,
         remainingCents: 470000,
         usedCents: 0,
         status: "issued",
@@ -2056,6 +2049,7 @@ try {
         code: "R-00042",
         kind: "amount",
         serviceName: "Fictional older gift",
+        buyerName: "Fictional older buyer",
         issuedAt: "2026-09-20T10:00:00Z",
         soldAt: "2026-09-20T10:00:00Z",
       };
@@ -2068,33 +2062,50 @@ try {
       };
       f.appointments = [completed];
       const preview = { html: "<p>Fictional gift preview</p>" };
+      const design = {
+        title: "QA Gift",
+        theme: "ivory",
+        layout: "classic",
+        terms: "",
+        showPrice: false,
+      };
       const requests = [],
         checkouts = [],
+        designs = [],
+        emails = [],
         redemptions = [];
       await page.route("**/api/sales/**", (route) => {
         const request = route.request();
         const url = new URL(request.url());
         const path = url.pathname;
-        requests.push({ path, params: Object.fromEntries(url.searchParams) });
+        const params = Object.fromEntries(url.searchParams);
+        requests.push({ path, params });
         const respond = (json, status = 200) => route.fulfill({ json, status });
-        if (path.endsWith("/checkout-options"))
+        const found = params.code === older.code;
+        if (path.endsWith("/settings")) {
+          if (request.method() === "PUT") designs.push(request.postDataJSON());
           return respond({
-            design: {
-              title: "QA Gift",
-              theme: "ivory",
-              layout: "classic",
-              showPrice: false,
-            },
+            design: designs.at(-1)?.design || design,
+            version: 3 + designs.length,
+            emailReady: true,
           });
-        if (path.endsWith("/vouchers"))
+        }
+        if (path.endsWith("/vouchers")) {
+          const q = (params.q || "").toLowerCase();
+          const vouchers = q
+            ? [issued, older].filter((v) =>
+                [v.code, v.buyerName].some((value) =>
+                  value?.toLowerCase().includes(q),
+                ),
+              )
+            : checkouts.map(() => issued);
           return respond({
-            count: checkouts.length,
-            totalCents: checkouts.length * 470000,
-            originalCents: checkouts.length * 470000,
-            voidedCents: 0,
-            refundedCents: 0,
-            vouchers: checkouts.length ? [issued] : [],
+            count: vouchers.length,
+            page: 0,
+            view: "net",
+            vouchers,
           });
+        }
         if (path.endsWith("/preview")) return respond(preview);
         if (path.endsWith("/checkout")) {
           checkouts.push(request.postDataJSON());
@@ -2115,11 +2126,11 @@ try {
           );
         }
         if (path.endsWith("/voucher-lookup"))
-          return url.searchParams.get("code") === older.code
+          return found
             ? respond({ voucher: older })
             : respond({ error: "No voucher matches that code." }, 404);
         if (path.endsWith("/redemption-appointments"))
-          return url.searchParams.get("date") === date
+          return params.date === date
             ? respond({ appointments: [completed] })
             : respond(
                 { error: "Only today's appointments are available." },
@@ -2131,28 +2142,56 @@ try {
           redemptions.push(request.postDataJSON());
           return respond({ ok: true }, 201);
         }
-        if (
-          path.endsWith("/vouchers/" + older.id) &&
-          url.searchParams.get("code") === older.code
-        )
+        const delivery = {
+          id: "older-delivery",
+          recipient: emails[0]?.recipientEmail,
+          subject: emails[0]?.subject,
+          status: "prepared",
+          updatedAt: issuedAt,
+          canSend: true,
+        };
+        if (path.endsWith(`/vouchers/${older.id}/email-preview`) && found) {
+          emails.push(request.postDataJSON());
+          return respond({
+            delivery: {
+              ...delivery,
+              recipient: emails[0].recipientEmail,
+              subject: emails[0].subject,
+            },
+            preview,
+            from: "Fictional salon <salon@example.test>",
+          });
+        }
+        if (path.endsWith(`/deliveries/${delivery.id}/send`) && found)
+          return respond({ delivery: { ...delivery, status: "accepted" } });
+        if (path.endsWith("/vouchers/" + older.id) && found)
           return respond({
             voucher: older,
             preview,
             redemptions: [],
-            deliveries: [],
+            deliveries: emails.length ? [delivery] : [],
           });
         return respond({ error: "Owner access required" }, 403);
       });
 
       await open();
       await navigate(page, "sales");
-      await page.locator("#new-sale").click();
+      const content = page.locator("#page-content");
+      await content.getByText("No voucher sales today").waitFor();
+      for (const id of [
+        "sales-massage-packages",
+        "redeem-voucher",
+        "voucher-design",
+        "new-sale",
+      ])
+        assert.equal(await page.locator("#" + id).isVisible(), true, id);
       assert.equal(
-        await page
-          .locator("#voucher-design,#voucher-export,#sales-massage-packages")
+        await content
+          .locator('#voucher-export,#voucher-more,input[type="date"],select')
           .count(),
         0,
       );
+      await page.locator("#new-sale").click();
       await page.locator('[data-service="s60"]').click();
       await page.locator("#voucher-validity").selectOption("none");
       await page
@@ -2168,37 +2207,58 @@ try {
       assert.equal(checkouts[0].items[0].serviceId, "s60");
 
       await page.locator("#back-to-sales").click();
-      await page
-        .getByRole("button", { name: issued.code, exact: true })
-        .waitFor();
+      const listed = (v) =>
+        page.getByRole("button", { name: v.code, exact: true });
+      await listed(issued).waitFor();
+      assert.equal(await listed(older).count(), 0);
       assert.equal(
-        await page.getByText(older.code, { exact: true }).count(),
-        0,
+        await page.locator("#voucher-count").textContent(),
+        "1 voucher",
       );
-      assert.equal(
-        await page.locator('#page-content input[type="date"]').count(),
-        0,
-      );
-      const lookup = page.locator("#voucher-exact-lookup");
-      const code = lookup.getByLabel("Voucher code", { exact: true });
-      const find = lookup.getByRole("button", {
-        name: "Find voucher",
-        exact: true,
-      });
-      await code.fill("R-000");
-      await find.click();
-      await page
-        .getByText("No voucher matches that code.", { exact: true })
-        .waitFor();
-      await code.fill(older.code);
-      await find.click();
+      assert.doesNotMatch(await content.innerText(), /net sale|undefined|NaN/i);
+      await noPageOverflow(page, "Reception's vouchers");
+
+      const search = page.locator('#voucher-filters [name="q"]');
+      const find = async (q) => {
+        await search.fill(q);
+        await page.getByRole("button", { name: "Search", exact: true }).click();
+        await page.locator("#voucher-search-clear").waitFor();
+      };
+      await find("nobody");
+      await content.getByText("No vouchers found", { exact: true }).waitFor();
+      await find("older");
+      await listed(older).waitFor();
+      assert.equal(await listed(issued).count(), 0);
+      await capture(page, "phone-reception-voucher-search");
+      await page.locator("#voucher-search-clear").click();
+      await content.getByText("Today’s voucher sales").waitFor();
+      await listed(issued).waitFor();
+      assert.equal(await page.locator("#voucher-search-clear").count(), 0);
+      // The complete code opens its voucher without another tap.
+      await find(older.code.toLowerCase());
       await page.locator("#use-this-voucher").waitFor();
-      assert.equal(
-        await page.locator("#open-voucher-sale,#voucher-email-form").count(),
-        0,
-      );
+      assert.equal(await page.locator("#open-voucher-sale").count(), 0);
       assert.equal(await page.locator("#void-voucher").isVisible(), true);
       assert.equal(await page.locator("#refund-voucher").isVisible(), true);
+
+      const email = page.locator("#voucher-email-form");
+      await email.locator('[name="recipientEmail"]').fill("gift@example.test");
+      await email.getByRole("button", { name: "Review email" }).click();
+      await page.locator("#send-voucher-email").click();
+      await page
+        .locator("#delivery-status")
+        .filter({ hasText: /accepted/i })
+        .waitFor();
+      assert.deepEqual(
+        emails.map(({ recipientEmail }) => recipientEmail),
+        ["gift@example.test"],
+      );
+      await page.locator("#back-to-voucher").click();
+      await page
+        .locator("#delivery-history")
+        .getByText("gift@example.test", { exact: true })
+        .waitFor();
+
       await page.locator("#use-this-voucher").click();
       const use = page.locator("#voucher-use");
       await use.getByText(older.serviceName, { exact: true }).waitFor();
@@ -2219,25 +2279,234 @@ try {
       assert.equal(redemptions[0].voucherCode, older.code);
       assert.equal(redemptions[0].appointmentId, completed.id);
       assert.equal(redemptions[0].appliedCents, 120050);
-      assert.ok(
-        requests.some(({ path }) => path.endsWith("/checkout-options")),
-      );
-      assert.ok(
-        requests.every(({ path }) => !/settings|exports?|emails?/.test(path)),
-      );
+
+      await page.locator("#drawer-close").click();
+      await page.locator("#voucher-design").click();
+      await page.locator('#design-form [name="title"]').fill("QA Winter Gift");
+      await page
+        .getByRole("button", { name: "Save default design", exact: true })
+        .click();
+      await page
+        .locator("#toast")
+        .filter({ hasText: "Default voucher design saved." })
+        .waitFor();
+      assert.equal(designs.length, 1);
+      assert.equal(designs[0].version, 3);
+      assert.equal(designs[0].design.title, "QA Winter Gift");
+
+      const asked = (end) => requests.filter(({ path }) => path.endsWith(end));
+      for (const { params } of asked("/vouchers"))
+        assert.deepEqual(Object.keys(params).sort(), ["page", "q"]);
       assert.ok(
         requests
-          .filter(({ path }) => path.endsWith("/vouchers/" + older.id))
+          .filter(({ path }) => /old-gift|older-delivery/.test(path))
           .every(({ params }) => params.code === older.code),
       );
-      const dates = requests.filter(({ path }) =>
-        path.endsWith("/redemption-appointments"),
-      );
+      const dates = asked("/redemption-appointments");
       assert.ok(
         dates.length > 0 && dates.every(({ params }) => params.date === date),
       );
+      assert.equal(asked(".csv").length, 0);
     },
   );
+  for (const device of [desktop, phone])
+    await scenario(
+      "Reception works with packages in use, without totals or the dates of earlier visits",
+      device,
+      async ({ page, f, open }) => {
+        f.role = "reception";
+        const now = "2026-10-01";
+        await page.clock.setFixedTime(new Date(now + "T12:00:00Z"));
+        const [buyer] = f.clients;
+        const visit = (id, day, status) => ({
+          id,
+          clientId: buyer.id,
+          clientName: buyer.name,
+          date: day,
+          source: status === "recorded" ? "manual" : "appointment",
+          status,
+          consumesUse: true,
+        });
+        let saved = {
+          id: "p-desk",
+          code: "PKG-QA-DESK-1",
+          name: "Fictional desk package",
+          buyerClientId: buyer.id,
+          buyerName: buyer.name,
+          total: 10,
+          remaining: 6,
+          serviceIds: ["s60"],
+          services: [{ id: "s60", duration: 60 }],
+          shared: [],
+          sale: {
+            amountCents: 3900000,
+            paymentMethod: "cash",
+            date: "2026-09-02",
+          },
+          voided: false,
+          refundedCents: 0,
+          closedUnits: 0,
+          version: 1,
+          uses: [visit("visit-ahead", "2026-10-07", "booked")],
+          earlierUses: 3,
+          changes: [],
+        };
+        let packages = [];
+        const writes = [];
+        await mockEmptyGiftVoucherRegister(page);
+        await page.route(/\/api\/packages(?:\/.*)?$/, (route) => {
+          const request = route.request(),
+            parts = new URL(request.url()).pathname.split("/");
+          const answer = (status = 200) =>
+            route.fulfill({ status, json: { package: saved } });
+          if (request.method() === "GET") {
+            if (parts[3]) return answer();
+            return route.fulfill({
+              json: {
+                packages: packages.map(
+                  ({ uses, earlierUses, changes, ...item }) => item,
+                ),
+              },
+            });
+          }
+          const body =
+            request.method() === "DELETE" ? null : request.postDataJSON();
+          writes.push([request.method(), parts.slice(4).join("/"), body]);
+          if (parts[4] === "uses")
+            saved = body
+              ? {
+                  ...saved,
+                  remaining: 5,
+                  uses: [
+                    visit("visit-today", body.date, "recorded"),
+                    ...saved.uses,
+                  ],
+                }
+              : {
+                  ...saved,
+                  remaining: 6,
+                  uses: saved.uses.filter(({ id }) => id !== parts[5]),
+                };
+          else
+            saved = {
+              ...saved,
+              remaining: 0,
+              closedUnits: 6,
+              refundedCents: body.amountCents,
+              changes: [
+                {
+                  id: "change",
+                  kind: "refund",
+                  units: 6,
+                  amountCents: body.amountCents,
+                  paymentMethod: body.paymentMethod,
+                  reason: body.reason,
+                  createdAt: now + "T12:00:00Z",
+                },
+              ],
+            };
+          return answer(201);
+        });
+
+        await open();
+        await navigate(page, "sales");
+        await page.locator("#sales-massage-packages").click();
+        const content = page.locator("#page-content"),
+          drawer = page.locator("#drawer");
+        await content
+          .getByText("No packages in use", { exact: true })
+          .waitFor();
+        assert.match(await content.innerText(), /only to the owner/);
+        packages = [saved];
+        await page.locator("#package-refresh").click();
+        await page.locator('[data-package-id="p-desk"]').waitFor();
+        assert.equal(await page.locator("#package-issue").isVisible(), true);
+        assert.equal(
+          await page.locator("#package-sales-total").isVisible(),
+          false,
+        );
+        assert.doesNotMatch(
+          await content.innerText(),
+          /recorded package sales/i,
+        );
+        await noPageOverflow(page, "Reception's packages");
+        await page.locator('[data-package-id="p-desk"]').click();
+        const slot = (number) =>
+          drawer.locator(`[data-package-use-slot="${number}"]`);
+        await slot(10).waitFor();
+        for (const number of [1, 2, 3]) {
+          assert.match(
+            await slot(number).innerText(),
+            /Used on an earlier day/,
+          );
+          assert.equal(await slot(number).locator("input").isDisabled(), true);
+        }
+        assert.match(await slot(4).innerText(), /7 Oct 2026/);
+        await capture(page, `${device.name}-reception-package`);
+
+        // Today's visit needs no date, and can be taken back.
+        await page.locator("#package-record-use").click();
+        const form = page.locator("#package-use-form");
+        assert.equal(await form.locator('input[type="date"]').count(), 0);
+        assert.match(await form.innerText(), /Record today’s visit/);
+        await page.locator("#package-use-submit").click();
+        await drawer.getByText("Manual visit recorded.").waitFor();
+        assert.match(await slot(4).innerText(), /1 Oct 2026/);
+        assert.equal(await slot(5).getAttribute("data-state"), "reserved");
+        await drawer
+          .locator('[data-package-reverse-use="visit-today"]')
+          .click();
+        await drawer.getByText("Manual visit unchecked.").waitFor();
+
+        await page.locator("#package-refund").click();
+        await page
+          .locator('#package-change-form [name="reason"]')
+          .fill("Fictional refund at the desk");
+        await page.locator('#package-change-form [name="confirmed"]').check();
+        await page.locator("#package-change-save").click();
+        const change = drawer.locator("#package-change-list li");
+        await change.waitFor();
+        assert.match(await change.innerText(), /Refunded RSD\s*23,400 · Cash/);
+        assert.doesNotMatch(await change.innerText(), /undefined|null/);
+        assert.deepEqual(
+          writes.map(([method, path, body]) => [
+            method,
+            path,
+            body?.date ?? body?.amountCents ?? null,
+          ]),
+          [
+            ["POST", "uses", now],
+            ["DELETE", "uses/visit-today", null],
+            ["POST", "changes", 2340000],
+          ],
+        );
+
+        // The owner's View as member opens the same page and refuses changes
+        // for good, without offering to send them again.
+        const member = accessAccount(f, { role: "reception" });
+        f.role = "owner";
+        f.preview = {
+          targetId: member.id,
+          targetName: member.name,
+          role: member.role,
+          version: member.version,
+        };
+        saved = packages[0];
+        await page.reload();
+        await page.locator("#account-preview-banner").waitFor();
+        await page.locator("#sales-massage-packages").click();
+        await page.locator('[data-package-id="p-desk"]').click();
+        await page.locator("#package-record-use").click();
+        await page.locator("#package-use-submit").click();
+        const refusal = page.locator("#package-usage-error");
+        await refusal.waitFor();
+        assert.equal(
+          await refusal.innerText(),
+          "Preview is read-only. Return to Owner to make changes.",
+        );
+        assert.equal(writes.length, 3);
+      },
+    );
   for (const device of [desktop, phone]) {
     await scenario(
       "package register finds clients and opens each package's own visits",
@@ -4634,7 +4903,7 @@ try {
           "Malformed dates never reach the booking API",
         );
         for (const [index, role, hash] of [
-          [0, "reception", "#page=services"],
+          [0, "reception", "#page=reports"],
           [1, "therapist", "#page=clients"],
           [2, "reception", "#report=" + "b".repeat(64)],
           [3, "reception", "#page=report-imports"],
@@ -4666,58 +4935,56 @@ try {
       },
     );
     await scenario(
-      "Reception opens and refreshes today's amounts without historical controls",
+      "Reception reads the treatments with their prices and has no Reports page",
       device,
       async ({ page, f, open }) => {
         f.role = "reception";
-        f.todayReport = {
-          date,
-          timeZone: "Europe/Belgrade",
-          salesCents: 1500000,
-          treatmentCents: 385050,
-        };
-        await page.clock.setFixedTime(new Date("2026-09-30T22:30:00Z"));
+        f.catalogue.services.push({
+          id: "s-old",
+          name: "QA Withdrawn Massage",
+          duration: 45,
+          priceCents: 300000,
+          color: "#836da4",
+          active: false,
+        });
         await open();
-        await navigate(page, "reports");
-        const report = page.locator("#page-content");
-        await report
-          .getByText("Voucher and package sales", { exact: true })
-          .waitFor();
-        await report
-          .getByText("Completed treatment revenue", { exact: true })
-          .waitFor();
-        assert.match(await report.innerText(), /RSD\s*15,000/);
-        assert.match(await report.innerText(), /RSD\s*3,850\.50/);
-        assert.match(await report.innerText(), /1 Oct(?:ober)? 2026/);
-        assert.equal(await report.locator('input[type="date"]').count(), 0);
+        await navigate(page, "services");
+        const content = page.locator("#page-content");
+        await content.locator(".list-table tbody tr").first().waitFor();
+        const text = await content.innerText();
+        assert.match(text, /QA Massage/);
+        assert.match(text, /60 min[\s·]*RSD\s*4,700/);
+        assert.match(text, /90 min[\s·]*RSD\s*5,900/);
+        assert.doesNotMatch(text, /Withdrawn|Active|Inactive/);
         assert.equal(
-          await report
-            .getByRole("button", {
-              name: /imports|export|bonuses|detailed|compare|monthly/i,
-            })
-            .count(),
+          await content.locator("button,input,select,[data-service]").count(),
           0,
         );
-        f.todayReport.treatmentCents = 420000;
-        await report.getByRole("button", { name: /refresh/i }).click();
-        await report.getByText(/RSD\s*4,200/).waitFor();
+        await noPageOverflow(page, "Reception's treatments");
+        await capture(page, `${device.name}-reception-treatments`);
+        f.catalogue.services = [];
+        await page.reload();
+        await content.getByText("No treatments yet", { exact: true }).waitFor();
 
-        await page.goto(
-          origin +
-            "?qa-saved-report#page=reports&from=2026-09-01&to=2026-09-30",
+        const pages = device.mobile
+          ? "#drawer [data-mobile-page]"
+          : "nav [data-page]";
+        if (device.mobile) await page.locator("#mobile-more").click();
+        assert.deepEqual(
+          await page
+            .locator(pages)
+            .evaluateAll((all) =>
+              all
+                .filter((el) => el.offsetParent)
+                .map((el) => el.dataset.mobilePage || el.dataset.page),
+            ),
+          ["calendar", "clients", "services", "sales"],
         );
-        await report.getByText(/RSD\s*4,200/).waitFor();
-        const reads = f.requests.filter(({ path }) =>
-          path.startsWith("/api/reports"),
+        assert.equal(
+          f.requests.some(({ path }) => path.startsWith("/api/reports")),
+          false,
         );
-        assert.ok(reads.length >= 3);
-        for (const read of reads)
-          assert.deepEqual(read, {
-            path: "/api/reports/today",
-            query: "",
-            method: "GET",
-          });
-        await capture(page, `${device.name}-reception-today-report`);
+        assert.equal(f.serviceWrites.length, 0);
       },
     );
     await scenario(
@@ -9738,7 +10005,7 @@ try {
                 "users",
               ]
             : role === "reception"
-              ? ["calendar", "clients", "sales", "reports"]
+              ? ["calendar", "clients", "services", "sales"]
               : ["calendar"];
         assert.deepEqual(routes, expected.sort());
         assert.doesNotMatch(

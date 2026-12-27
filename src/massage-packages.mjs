@@ -1,7 +1,8 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { characters, integer, isoDate, text } from "./domain.mjs";
 import { ensureMassagePackageSchema } from "./massage-package-schema.mjs";
-import { belgradeToday } from "./reports.mjs";
+import { firstOpenDay, requireOpenDays } from "./reception-days.mjs";
+import { belgradeMidnight, belgradeToday } from "./reports.mjs";
 import { digest, HttpError, fail, readJSON, requireRole } from "./security.mjs";
 
 export { ensureMassagePackageSchema };
@@ -69,8 +70,40 @@ function packageView(row) {
     closedUnits: row.closed_units,
   };
 }
-async function readPackage(db, id, includeUses = true) {
-  const query = db.prepare(packageSelect + " WHERE p.id=?").bind(id);
+// Reception works with the packages still in use: massages left, booked from
+// today on, or sold or closed today. Finished ones are history, for the owner.
+function packageScope(user) {
+  const first = firstOpenDay(user);
+  if (!first) return { where: "1", values: [] };
+  const start = belgradeMidnight(first);
+  return {
+    where: `(p.remaining>0 OR p.created_at>=? OR EXISTS (
+  SELECT 1 FROM massage_package_changes c WHERE c.package_id=p.id AND c.created_at>=?
+ ) OR EXISTS (
+  SELECT 1 FROM massage_package_manual_uses m WHERE m.package_id=p.id AND m.used_on>=?
+ ) OR EXISTS (
+  SELECT 1 FROM appointment_package_payments m JOIN appointments a ON a.id=m.appointment_id
+  WHERE m.package_id=p.id AND m.units=1 AND a.date>=?
+ ))`,
+    values: [start, start, first, first],
+  };
+}
+// Earlier visits are counted for reception, without their dates and names.
+function packageRecord(user, uses, changes) {
+  const first = firstOpenDay(user);
+  if (!first) return { uses, changes };
+  return {
+    uses: uses.filter((use) => use.date >= first),
+    earlierUses: uses.filter((use) => use.consumesUse && use.date < first)
+      .length,
+    changes: changes.map(({ actorName, ...change }) => change),
+  };
+}
+async function readPackage(db, user, id, includeUses = true) {
+  const scope = packageScope(user);
+  const query = db
+    .prepare(packageSelect + " WHERE p.id=? AND " + scope.where)
+    .bind(id, ...scope.values);
   const [packageResult, usesResult, changesResult] = await db.batch([
     query,
     ...(includeUses
@@ -81,17 +114,24 @@ async function readPackage(db, id, includeUses = true) {
       : []),
   ]);
   const row = packageResult.results[0];
-  if (!row) fail(404, "Massage package not found.");
+  if (!row)
+    fail(
+      404,
+      firstOpenDay(user)
+        ? "This package is no longer in use. Only the owner can open it."
+        : "Massage package not found.",
+    );
   return {
     ...packageView(row),
     ...(usesResult
-      ? {
-          uses: usesResult.results.map((use) => ({
+      ? packageRecord(
+          user,
+          usesResult.results.map((use) => ({
             ...use,
             consumesUse: Boolean(use.consumesUse),
           })),
-          changes: changesResult.results,
-        }
+          changesResult.results,
+        )
       : {}),
   };
 }
@@ -227,7 +267,7 @@ async function issuePackage(db, user, input) {
   };
   const existing = await replay();
   if (existing)
-    return Response.json({ package: await readPackage(db, existing.id) });
+    return Response.json({ package: await readPackage(db, user, existing.id) });
 
   const id = randomUUID(),
     code = "PKG-" + randomBytes(12).toString("hex").toUpperCase(),
@@ -286,15 +326,19 @@ async function issuePackage(db, user, input) {
     ]);
   } catch (error) {
     const won = await replay();
-    if (won) return Response.json({ package: await readPackage(db, won.id) });
+    if (won)
+      return Response.json({ package: await readPackage(db, user, won.id) });
     catalogueWriteError(error);
   }
-  return Response.json({ package: await readPackage(db, id) }, { status: 201 });
+  return Response.json(
+    { package: await readPackage(db, user, id) },
+    { status: 201 },
+  );
 }
 async function editPackage(db, user, id, input) {
   if (!Object.hasOwn(input, "name") && !Object.hasOwn(input, "shared"))
     fail(400, "Enter a package name or select clients to share it with.");
-  const previous = await readPackage(db, id, false),
+  const previous = await readPackage(db, user, id, false),
     shared = Object.hasOwn(input, "shared")
       ? sharedClients(input.shared, previous.buyerClientId)
       : null,
@@ -306,7 +350,7 @@ async function editPackage(db, user, id, input) {
     fail(409, "This package changed. Refresh and review it.");
   const renamed = name !== previous.name;
   if (!renamed && shared === null)
-    return Response.json({ package: await readPackage(db, id) });
+    return Response.json({ package: await readPackage(db, user, id) });
 
   const mutationId = randomUUID(),
     now = new Date().toISOString(),
@@ -374,7 +418,7 @@ async function editPackage(db, user, id, input) {
   }
   if (!results[0].results[0])
     fail(409, "This package changed. Refresh and review it.");
-  return Response.json({ package: await readPackage(db, id) });
+  return Response.json({ package: await readPackage(db, user, id) });
 }
 
 async function recordManualUse(db, user, packageId, body) {
@@ -384,6 +428,7 @@ async function recordManualUse(db, user, packageId, body) {
     now = new Date();
   if (date > belgradeToday(now))
     fail(400, "Choose today or an earlier date for a used massage.");
+  requireOpenDays(user, date);
   const saved = await db
     .prepare(
       `INSERT INTO massage_package_manual_uses(id,package_id,client_id,used_on,request_id,created_by,created_at)
@@ -405,7 +450,7 @@ async function recordManualUse(db, user, packageId, body) {
     .first();
   if (saved)
     return Response.json(
-      { package: await readPackage(db, packageId) },
+      { package: await readPackage(db, user, packageId) },
       { status: 201 },
     );
   const previous = await db
@@ -417,10 +462,19 @@ async function recordManualUse(db, user, packageId, body) {
   if (!previous) fail(404, "Massage package not found.");
   if (previous.client_id !== clientId || previous.used_on !== date)
     fail(409, "This usage request was already saved with different details.");
-  return Response.json({ package: await readPackage(db, packageId) });
+  return Response.json({ package: await readPackage(db, user, packageId) });
 }
 
 async function reverseManualUse(db, user, packageId, useId) {
+  if (firstOpenDay(user)) {
+    const use = await db
+      .prepare(
+        "SELECT used_on FROM massage_package_manual_uses WHERE id=? AND package_id=?",
+      )
+      .bind(useId, packageId)
+      .first();
+    requireOpenDays(user, use?.used_on);
+  }
   const reversed = await db
     .prepare(
       `INSERT INTO massage_package_manual_reversals(use_id,reversed_by,reversed_at)
@@ -442,7 +496,7 @@ async function reverseManualUse(db, user, packageId, useId) {
     if (use.source === "appointment")
       fail(409, "Change the payment on the appointment to return this use.");
   }
-  return Response.json({ package: await readPackage(db, packageId) });
+  return Response.json({ package: await readPackage(db, user, packageId) });
 }
 
 // Closes the massages that are left. Money moves outside the app; a refund only
@@ -500,7 +554,10 @@ async function closePackage(db, user, packageId, input) {
     return saved;
   };
   const response = async (status) =>
-    Response.json({ package: await readPackage(db, packageId) }, { status });
+    Response.json(
+      { package: await readPackage(db, user, packageId) },
+      { status },
+    );
   if (await replay()) return response(200);
   let saved;
   try {
@@ -537,8 +594,8 @@ export async function massagePackageRoutes(request, db, user) {
   const { pathname, searchParams } = new URL(request.url);
   if (!(pathname === "/api/packages" || pathname.startsWith("/api/packages/")))
     return null;
+  requireRole(user, "owner", "reception");
   if (pathname === "/api/packages/eligible" && request.method === "GET") {
-    requireRole(user, "owner", "reception");
     const clientId = text(searchParams.get("clientId"), 100, "client"),
       serviceId = text(searchParams.get("serviceId"), 100, "treatment"),
       duration = integer(
@@ -565,7 +622,6 @@ export async function massagePackageRoutes(request, db, user) {
       .all();
     return Response.json({ packages: results });
   }
-  requireRole(user, "owner");
   const match = pathname.match(/^\/api\/packages\/([^/]+)$/);
   const usage = pathname.match(
     /^\/api\/packages\/([^/]+)\/uses(?:\/([^/]+))?$/,
@@ -573,8 +629,12 @@ export async function massagePackageRoutes(request, db, user) {
   const change = pathname.match(/^\/api\/packages\/([^/]+)\/changes$/);
   if (pathname === "/api/packages" && request.method === "GET") {
     await ensureMassagePackageSchema(db);
+    const scope = packageScope(user);
     const { results } = await db
-      .prepare(packageSelect + " ORDER BY p.created_at DESC,p.id")
+      .prepare(
+        packageSelect + ` WHERE ${scope.where} ORDER BY p.created_at DESC,p.id`,
+      )
+      .bind(...scope.values)
       .all();
     return Response.json({ packages: results.map(packageView) });
   }
@@ -584,7 +644,7 @@ export async function massagePackageRoutes(request, db, user) {
   }
   if (match && request.method === "GET") {
     await ensureMassagePackageSchema(db);
-    return Response.json({ package: await readPackage(db, match[1]) });
+    return Response.json({ package: await readPackage(db, user, match[1]) });
   }
   if (match && request.method === "PUT") {
     await ensureMassagePackageSchema(db);

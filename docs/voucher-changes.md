@@ -2,7 +2,7 @@
 
 ## Updating a voucher
 
-Open **Sales → Gift vouchers** and select the voucher. Reception can use today's register or enter the full code of an existing Rei voucher in **Find voucher**. The owner can search the full register. Available actions depend on the voucher's balance and status.
+Open **Sales → Gift vouchers** and select the voucher. Reception can use today's register or search by code, buyer or recipient for a voucher that can still be used; one used up or closed on an earlier day needs its full code. The owner can search the full register. Available actions depend on the voucher's balance and status.
 
 - **Void erroneous voucher** for an incorrect or duplicate entry with no separate payment to return. Only an unused voucher qualifies. Give a reason and confirm; its code becomes invalid and its net sale is zero.
 - **Record refund** after returning the money outside this application. Select how it was returned, optionally record a reference, give a reason and confirm. The entire remaining balance is closed. An amount voucher that was partly used keeps its used value in net sales. This button records a refund; it does not send money or operate a card terminal.
@@ -14,7 +14,7 @@ To change the treatment or monetary value, void an erroneous sale or record a re
 
 **Net sales** is the owner's default register and CSV view. It omits codes with zero net sale value: voided, fully refunded and replaced codes. Partially refunded vouchers remain at their used value. The owner's **All records** view shows the complete issued-code history, including original and replacement links, reasons, actor, time and recorded refund method/reference. Closing a voucher is an adjustment, not a destructive deletion of its sale.
 
-Reception's register is limited to the current Belgrade sale date. A full-code lookup can open an older voucher and its eligible actions. Sale details for earlier dates and CSV export are available to the owner.
+Reception's register is limited to the current Belgrade sale date, and its search to vouchers that still have value or were sold, used or closed today. A full code opens any voucher and its eligible actions. Totals, sale details for earlier dates and CSV export are available to the owner.
 
 For a complete sale or unfiltered sale-date cohort: original voucher value − voids − refunds = net sales. Replacement chains contribute original value once through their final code. Code/recipient searches intentionally narrow totals to only the matching rows. The original payment is retained in sale details alongside the adjusted net total.
 
@@ -37,6 +37,6 @@ With fictional test data, open Sales on laptop/tablet/mobile and check:
 3. Correct a name/design: preview, issue, then verify the new code, unchanged sale total and linked old code marked Replaced.
 4. Repeat a save after an interrupted response; the action must not duplicate. Attempt simultaneous use/cancellation from two sessions; only one can succeed.
 5. Reopen closed codes and confirm print invalidation, disabled email/use and preserved history.
-6. As reception, find an older voucher by its complete code, issue an eligible correction and open the new code. Check that reception still sees only today's sales in the register.
+6. As reception, find an older unused voucher by the recipient's name, issue an eligible correction and open the new code. Check that the register without a search still lists only today's sales, and that no total is shown.
 
 Automated Worker/D1 checks cover eligibility, permissions, repeated migrations, concurrent actions, idempotency, CSV/totals, email suppression and immutable history. Hosted visual/device acceptance remains pending.

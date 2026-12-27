@@ -1997,11 +1997,6 @@ tr:last-child td {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
-@media (max-width: 700px) {
-  #today-metrics .report-metric {
-    flex-basis: 100%;
-  }
-}
 
 /* Sales: catalogue and cart stack naturally on tablets and phones. */
 .sales-heading,
@@ -2027,15 +2022,13 @@ tr:last-child td {
   gap: 12px;
   align-items: end;
 }
-.voucher-exact-lookup {
-  display: flex;
-  align-items: end;
-  flex-wrap: wrap;
-  gap: 12px;
+/* Reception has one field to search with, next to its button on a phone too. */
+.sales-filters.is-search {
+  grid-template-columns: minmax(0, 420px) auto auto;
+  justify-content: start;
 }
-.voucher-exact-lookup label {
-  flex: 1 1 220px;
-  max-width: 360px;
+.sales-filters.is-search > label:first-child {
+  grid-column: auto;
 }
 .sales-today-heading {
   margin-top: 24px;
@@ -2655,6 +2648,12 @@ tr:last-child td {
   }
   .sales-filters > .more-filters-toggle[aria-expanded="false"] + .btn {
     display: none;
+  }
+  .sales-filters.is-search {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .sales-filters.is-search > .btn[type="submit"] {
+    grid-column: 2;
   }
 }
 @media (max-width: 540px) {
@@ -5379,7 +5378,7 @@ body:has(.is-rescheduling) .calendar-today-floating {
 
 /* Lists on a phone: a name, what describes it on the line below, and the
    button, all in view without scrolling sideways. */
-.list-table tbody tr {
+.list-table:not(.is-read-only) tbody tr {
   cursor: pointer;
 }
 @media (max-width: 700px) {
@@ -5402,6 +5401,9 @@ body:has(.is-rescheduling) .calendar-today-floating {
   .list-table tbody tr:has([data-user-edit]) {
     padding-right: 146px;
   }
+  .list-table.is-read-only tbody tr {
+    padding-right: 14px;
+  }
   .list-table tbody tr:last-child {
     border-bottom: 0;
   }
@@ -5419,7 +5421,8 @@ body:has(.is-rescheduling) .calendar-today-floating {
     font-size: 14px;
     font-weight: 600;
   }
-  .list-table td:nth-child(n + 3):not(:last-child):not(:empty)::before {
+  .list-table td:nth-child(n + 3):not(:last-child):not(:empty)::before,
+  .list-table.is-read-only td:nth-child(n + 3)::before {
     content: " · ";
   }
   .list-table tbody td:nth-child(2):empty + td:nth-child(3)::before {

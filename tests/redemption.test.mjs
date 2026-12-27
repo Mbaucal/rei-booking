@@ -38,7 +38,6 @@ test("Voucher Worker + D1: balances, linked treatments, concurrent use and corre
       modules: [
         "worker.mjs",
         "reception-days.mjs",
-        "reception-today.mjs",
         "massage-packages.mjs",
         "massage-package-schema.mjs",
         "account-access.mjs",
@@ -361,24 +360,27 @@ SELECT ?,sale_id,?,kind,service_name,price_cents,recipient_name,sender_name,mess
     },
   );
   await t.test(
-    "reception applies an older voucher today and can correct a prior use with its exact code",
+    "reception applies an older voucher today; once it is used up earlier, only its exact code opens it",
     async () => {
       const v = await gift();
       const past = "2000-01-02T10:30:00.000Z";
       const older = { id: "older-voucher", code: "R-OLDER" };
+      const spent = { id: "spent-voucher", code: "R-SPENT" };
       await db.batch([
         sql(
           `INSERT INTO sales(id,reference,request_id,request_hash,buyer_name,buyer_email,payment_method,payment_reference,total_cents,created_by,created_at)
-         VALUES('older-sale','OLD-SALE','older-checkout','older-hash','','','cash','',470000,'owner',?)`,
+         VALUES('older-sale','OLD-SALE','older-checkout','older-hash','','','cash','',940000,'owner',?)`,
           past,
         ),
-        sql(
-          `INSERT INTO gift_vouchers(id,sale_id,code,kind,service_name,price_cents,recipient_name,sender_name,message,design_json,issued_at)
-         VALUES(?,'older-sale',?,'amount','Custom amount',470000,'','','',?,?)`,
-          older.id,
-          older.code,
-          JSON.stringify(DEFAULT_DESIGN),
-          past,
+        ...[older, spent].map((voucher) =>
+          sql(
+            `INSERT INTO gift_vouchers(id,sale_id,code,kind,service_name,price_cents,recipient_name,sender_name,message,design_json,issued_at)
+         VALUES(?,'older-sale',?,'amount','Custom amount',470000,'Older guest','','',?,?)`,
+            voucher.id,
+            voucher.code,
+            JSON.stringify(DEFAULT_DESIGN),
+            past,
+          ),
         ),
       ]);
       const today = belgradeToday();
@@ -390,16 +392,7 @@ SELECT ?,sale_id,?,kind,service_name,price_cents,recipient_name,sender_name,mess
         "reception",
       );
       assert.ok(listed.data.appointments.some((entry) => entry.id === a.id));
-      const body = input(older, a);
-      assert.equal((await redeem(body, "reception")).status, 404);
-      assert.equal(
-        (await redeem({ ...body, voucherCode: v.code }, "reception")).status,
-        404,
-      );
-      const applied = await redeem(
-        { ...body, voucherCode: older.code },
-        "reception",
-      );
+      const applied = await redeem(input(older, a), "reception");
       assert.equal(applied.status, 201, JSON.stringify(applied.data));
       assert.equal(applied.data.redemption.createdBy, undefined);
       const todayPath = `/sales/appointments/${a.id}`;
@@ -412,6 +405,45 @@ SELECT ?,sale_id,?,kind,service_name,price_cents,recipient_name,sender_name,mess
           .redemptions[0].createdBy,
         undefined,
       );
+      const open = (id, code = "") =>
+        request(
+          `/sales/vouchers/${id}?code=${code}`,
+          "GET",
+          undefined,
+          "reception",
+        );
+      const found = async () =>
+        (
+          await request(
+            "/sales/vouchers?q=Older+guest",
+            "GET",
+            undefined,
+            "reception",
+          )
+        ).data.vouchers.map(({ id }) => id);
+      const visit = await booking();
+      await sql(
+        `INSERT INTO voucher_redemptions(id,request_id,request_hash,voucher_id,appointment_id,appointment_version,applied_cents,debited_cents,redeemed_on,appointment_json,created_by,created_at)
+         SELECT 'earlier-use','earlier-use','hash',?,?,?,applied_cents,debited_cents,?,json_set(appointment_json,'$.id',?,'$.date',?),'owner',? FROM voucher_redemptions WHERE id=?`,
+        spent.id,
+        visit.id,
+        visit.version,
+        visit.date,
+        visit.id,
+        visit.date,
+        past,
+        applied.data.redemption.id,
+      ).run();
+      // One is used up today and still belongs to today's work, the other is history.
+      assert.deepEqual(await found(), [older.id]);
+      assert.equal((await open(older.id)).data.voucher.status, "redeemed");
+      for (const [code, status] of [
+        ["", 404],
+        [older.code, 404],
+        [spent.code, 200],
+      ])
+        assert.equal((await open(spent.id, code)).status, status, code);
+      assert.equal((await redeem(input(spent, a), "reception")).status, 404);
       const asReception = (id, voucherCode) =>
         request(
           `/sales/redemptions/${id}/reverse`,

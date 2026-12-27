@@ -4,7 +4,7 @@
 
 The owner and reception can issue vouchers from **Sales → Gift vouchers → New sale**. A sale can contain 1–20 independently personalised vouchers. Current active treatment variants supply the exact treatment name, duration and price. Staff can also choose a custom RSD amount.
 
-The owner's register searches voucher code, buyer name or recipient display name and filters by sale date in Europe/Belgrade, with pagination, filtered totals and CSV export. Reception sees **Today’s voucher sales** and can enter a full code in **Find voucher** to open one previously issued Rei voucher. The code opens the voucher and its use records. Original sale details are available to reception for sales made today. Imported Fresha sales are accounting records in the historical report.
+The owner's register searches voucher code, buyer name or recipient display name and filters by sale date in Europe/Belgrade, with pagination, filtered totals and CSV export. Reception sees **Today’s voucher sales** and has the same search, which finds every voucher that can still be used and those sold, used or closed today. A complete code opens its voucher at once, also one that was used up or closed on an earlier day. Reception gets no totals, dates or export, and the original sale only when it was made today. Imported Fresha sales are accounting records in the historical report.
 
 The buyer is optional. Choose an existing client or stage a new client in the cart; a new client, the sale, all vouchers and audit records commit together. Duplicate client contacts reject the entire transaction. The buyer never determines the delivery address automatically. After issuance, **Use buyer’s email** is an explicit optional action in the email form; there are no automatic CC/BCC recipients.
 
@@ -12,13 +12,13 @@ Leave **Voucher code** blank to issue a unique sequential code such as `R-00001`
 
 Each voucher has an immutable copy of its treatment or amount, price, recipient display name, gift sender, message, validity and design. Treatments are checked again by a database trigger during checkout, preventing issuance using a concurrently changed menu. Staff choose the validity for each voucher: 1, 2, 3 or 6 months, 1 year, **No expiry date** or another date. The length is counted from the issue date to the same day number, or to the last day of a shorter month, and the form shows the last valid day before saving.
 
-Design controls cover the ivory or forest brand palette, centred or personal-letter layout, title, terms, message and optional treatment price. The original logo is used. The owner can save defaults for future vouchers. A server-rendered preview is required by the cart interface before adding a voucher. The owner and reception can print or save an issued voucher as PDF through the browser's print dialog.
+Design controls cover the ivory or forest brand palette, centred or personal-letter layout, title, terms, message and optional treatment price. The original logo is used. The owner and reception can save defaults for future vouchers. A server-rendered preview is required by the cart interface before adding a voucher. The owner and reception can print or save an issued voucher as PDF through the browser's print dialog.
 
 ## Payments, retries and reports
 
 Checkout records a payment already received externally (cash, card, bank transfer or other, with an optional reference). It does not charge a card or connect to a payment terminal. Completing a sale issues the vouchers in the same D1 transaction. A unique request ID and normalized payload hash ensure concurrent or interrupted retries return the original sale. A changed payload cannot reuse a completed request ID. A browser network failure freezes the submitted cart and offers **Retry same checkout**.
 
-The Sales register tracks voucher sales. Reception’s **Reports** screen shows today's voucher and package sales and completed treatment revenue as separate totals. The treatment total uses recorded discounted prices and excludes amounts covered by a voucher or package. Package refunds and voids lower the original sale day in the same way as gift vouchers; a refund paid today for an earlier sale is shown separately. Full financial reports, bonuses and exports are available to the owner.
+The Sales register tracks voucher sales. Package refunds and voids lower the original sale day in the same way as gift vouchers. Totals, financial reports, bonuses and exports are available only to the owner.
 
 ## Voucher use
 
@@ -30,7 +30,9 @@ Open a voucher and use **Void erroneous voucher**, **Record refund** or **Correc
 
 ## Massage packages
 
-**Sales → Massage packages** is available to the owner. A package holds 10 massages of the chosen treatment variants, belongs to one client and can be shared with others up to a limit. Bookings paid from a package take a massage when they are saved and return it when they are cancelled; a no-show still uses it. Visits outside linked bookings can be checked off by hand.
+**Sales → Massage packages** is available to the owner and reception. A package holds 10 massages of the chosen treatment variants, belongs to one client and can be shared with others up to a limit. Bookings paid from a package take a massage when they are saved and return it when they are cancelled; a no-show still uses it. Visits outside linked bookings can be checked off by hand.
+
+Reception sees the packages in use: with massages left, booked from today on, or sold, used or closed today. Visits before today are only counted, and a visit is checked off or unchecked for today. Finished packages, the dates of earlier visits, the total of all package sales and the name of whoever voided or refunded a package are open only to the owner.
 
 Open a package and use **Wrong entry or refund** when something has to be corrected:
 
@@ -47,13 +49,13 @@ The recipient can choose Serbian, English or Russian. The PDF uses the chosen la
 
 ## Email delivery
 
-From is fixed to **Rei Thailand Massage <info@reithailandmassage.com>**. The owner enters the recipient and subject, opens **Review email**, then explicitly clicks **Send email**. Preparing or selling a voucher never sends it. The preview is the exact persisted HTML/text payload, with a unique delivery record. The voucher appears in the body of the email. Copy the gift link separately for manual delivery. Printed vouchers are available independently of email setup. Used or closed vouchers cannot prepare or send a new original-entitlement email; historical accepted/delivered records remain available.
+From is fixed to **Rei Thailand Massage <info@reithailandmassage.com>**. The owner or reception enters the recipient and subject, opens **Review email**, then explicitly clicks **Send email**. Preparing or selling a voucher never sends it. The preview is the exact persisted HTML/text payload, with a unique delivery record. The voucher appears in the body of the email. Copy the gift link separately for manual delivery. Printed vouchers are available independently of email setup. Used or closed vouchers cannot prepare or send a new original-entitlement email; historical accepted/delivered records remain available.
 
 Sending requires `EMAIL_ENABLED=true`, the server-only `RESEND_API_KEY` secret and `RESEND_WEBHOOK_SECRET`. See [email setup](email-setup.md). A successful provider API response is **Accepted by email service**, not **Delivered**. Signed Resend callbacks record delivery, delay, failure, bounce, complaint or suppression. Event IDs are deduplicated and late events cannot downgrade a terminal result. Callback-before-API-response races are reconciled after the provider ID is saved. Bounce/complaint/suppression blocks subsequent sends to that recipient.
 
 An atomic database claim prevents concurrent sends. Retries use the exact persisted payload and the same provider idempotency key; a network timeout does not imply failure to send. Retry requests back off and are initiated from the recorded email in the UI. After 23 hours from the first attempt, unresolved deliveries require provider review instead of another send, because Resend retains idempotency keys for 24 hours. There is currently one logical email per voucher/recipient; resending a delivered gift to the same address and editing an already prepared email are not supported. The same original preview remains available in history. Permanent failures require review. No automated queue/cron is enabled.
 
-Email API errors shown to the browser use generic codes; keys, raw provider error bodies and authorization headers are never returned or audited. Webhooks verify raw bytes using the Svix HMAC-SHA256 format, constant-time comparison and a five-minute timestamp tolerance. Only the signed callback route bypasses browser-origin/session/CSRF checks; all owner actions retain them.
+Email API errors shown to the browser use generic codes; keys, raw provider error bodies and authorization headers are never returned or audited. Webhooks verify raw bytes using the Svix HMAC-SHA256 format, constant-time comparison and a five-minute timestamp tolerance. Only the signed callback route bypasses browser-origin/session/CSRF checks; all staff actions retain them.
 
 ## Deliberate remaining scope
 
