@@ -43,7 +43,7 @@ export function renderHistoryLinking({
   };
   root.innerHTML = `<section class="history-preview history-salon history-linking">
     <div class="history-topline"><button class="btn" id="links-back">← Back to history</button><span class="history-badge">Saved visits</span></div>
-    <h2>Link imported clients</h2><p class="history-lead">Choose saved visits and the existing client they belong to. Original report details stay unchanged.</p>
+    <p class="history-lead">Choose saved visits and the existing client they belong to. Original report details stay unchanged.</p>
     <p class="error" id="links-error" role="alert" hidden></p><div id="links-content"><p role="status">Reading saved visits…</p></div>
   </section>`;
   $("links-back").onclick = () => {

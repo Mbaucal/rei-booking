@@ -1,3 +1,4 @@
+import { fitAmounts } from "./display-text.js";
 import {
   HISTORY_PREVIEW_LIMITS,
   parseHistoryCSV,
@@ -68,7 +69,7 @@ const select = (name, label, choices, value) =>
     .join("")}</select></label>`;
 
 function table(title, columns, rows) {
-  return `<div class="table-wrap voucher-sales-table" tabindex="0" role="region" aria-label="${title}"><table><thead><tr>${columns.map((column) => `<th scope="col">${column}</th>`).join("")}</tr></thead><tbody>${rows}</tbody></table></div>`;
+  return `<div class="table-wrap voucher-sales-table" tabindex="0" role="region" aria-label="${title}"><table class="is-figures"><thead><tr>${columns.map((column) => `<th scope="col">${column}</th>`).join("")}</tr></thead><tbody>${rows}</tbody></table></div>`;
 }
 
 function voucherView(root, esc, money) {
@@ -328,6 +329,7 @@ export async function renderVoucherSales({
       : "";
     $("voucher-report-results").innerHTML =
       `${unknown}<section aria-label="Voucher sales by source">${sourceTable}</section><section aria-labelledby="voucher-report-days-title"><h3 id="voucher-report-days-title">Daily voucher sales</h3>${dailyTable}</section>${packageSection}`;
+    root.querySelectorAll(".report-metrics").forEach(fitAmounts);
   }
   async function loadReport() {
     if (!isCurrent() || !filter.reportValidity()) return;
@@ -397,7 +399,7 @@ export function renderVoucherImport({
     esc,
     money,
   );
-  root.innerHTML = `<div class="toolbar"><button class="btn" id="voucher-import-back" type="button">Back to Imports</button></div>
+  root.innerHTML = `<div class="toolbar"><button class="btn" id="voucher-import-back" type="button">← Back to Imports</button></div>
     <section class="report-access-panel voucher-import" id="voucher-import" aria-label="Import historical voucher sales">
       <p class="hint">Use a UTF-8 CSV in RSD with one row per sold voucher. Map a stable sale reference, sale date, and the amount actually paid. For refunds and voids, use 0 when none was recorded and leave unknown amounts blank. Imported rows appear in reports only.</p>
       <form id="voucher-import-file-form" class="report-controls">

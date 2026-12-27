@@ -15,3 +15,11 @@ export function leadingGraphemes(value, count) {
   }
   return prefix;
 }
+
+/** Amounts side by side are equally large, and the longest one has to fit. */
+export function fitAmounts(cards) {
+  const longest = [...cards.querySelectorAll("strong")].map(
+    ({ firstChild }) => firstChild?.textContent.trim().length ?? 0,
+  );
+  cards.style.setProperty("--longest", Math.max(12, ...longest));
+}

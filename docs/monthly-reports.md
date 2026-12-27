@@ -4,7 +4,7 @@ Release 0.7 adds owner-only schedules and a permanent CSV archive under **Report
 
 ## Create a schedule
 
-Choose **New monthly schedule**, or **Save filters as monthly schedule** from a live report. Select the therapist, treatment, appointment status, requested flag, grouping, daily-average denominator and whether to include bonus columns. Name the report and choose a time on the first day of the month. The default is **09:00 Europe/Belgrade**, adjustable in 15-minute steps.
+Choose **New monthly schedule**, or **Save as monthly schedule** from a live report. Select the therapist, treatment, appointment status, requested flag, grouping, daily-average denominator and whether to include bonus columns. Name the report and choose a time on the first day of the month. The default is **09:00 Europe/Belgrade**, adjustable in 15-minute steps.
 
 The first automatic report covers the current calendar month and is due on the first of the next month. **Save a month now** can save the previous completed month immediately. For example, a schedule created in September can save August now; its first automatic report covers September and is due on 1 October. Future and unfinished months cannot be archived.
 

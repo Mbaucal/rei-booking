@@ -43,8 +43,7 @@ export function renderClientTransfer({
     selected = new Set(),
     generation = 0;
   root.innerHTML = `<div class="toolbar"><button class="btn" id="transfer-back">← Back to Imports</button></div>
-    <section class="transfer-card"><p class="eyebrow">CLIENT TRANSFER</p><h2>Import clients</h2>
-    <p>Upload a CSV, match its columns, then review the clients before adding them.</p>
+    <section class="transfer-card"><p>Upload a CSV, match its columns, then review the clients before adding them.</p>
     <p class="hint">Client profiles only. Photos and appointment history are not imported. Existing profiles are never overwritten.</p>
     <form id="transfer-file"><div class="fields">
       <label class="wide"><span>CSV file · UTF-8 · up to 25 MiB / 50,000 clients · no manual splitting</span><input id="transfer-csv" type="file" accept=".csv,.tsv,text/csv,text/tab-separated-values" required></label>

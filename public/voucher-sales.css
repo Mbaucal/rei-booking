@@ -22,28 +22,26 @@
 }
 
 .voucher-sales-table thead th {
+  white-space: normal;
+  vertical-align: bottom;
   position: sticky;
   top: 0;
   z-index: 1;
 }
 
-.voucher-sales-table tbody th {
-  background: var(--panel);
-  font-weight: 500;
-}
-
-.voucher-sales-table td {
-  font-variant-numeric: tabular-nums;
-}
-
 .voucher-import > summary {
   cursor: pointer;
-  font-weight: 650;
+  font-weight: 600;
 }
 
 .voucher-import input[type="file"] {
   width: 100%;
   min-width: 0;
+}
+
+/* The name of the chosen file needs room beside its button. */
+.voucher-import #voucher-import-file-form > label:first-child {
+  grid-column: span 2;
 }
 
 .voucher-import-counts {
@@ -75,7 +73,7 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .voucher-import #voucher-import-file-form > label:first-child {
+  .voucher-import #voucher-import-file-form > label {
     grid-column: 1 / -1;
   }
 }

@@ -1,3 +1,4 @@
+import { writeStep } from "./keep-place.js";
 import { can } from "./permissions.js";
 
 const reportPages = new Set([
@@ -179,10 +180,5 @@ export function pageAddress({ page, date, mode, reportId, view = {} }) {
 
 export function writePageLocation(place, replace = false) {
   const hash = pageAddress(place);
-  if (location.hash !== hash)
-    history[replace ? "replaceState" : "pushState"](
-      null,
-      "",
-      location.pathname + location.search + hash,
-    );
+  if (location.hash !== hash) writeStep(hash, replace);
 }

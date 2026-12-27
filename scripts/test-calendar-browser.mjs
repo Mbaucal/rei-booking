@@ -1793,7 +1793,12 @@ async function denseView(page) {
   await page.locator('[data-appointment="dense-target"]').waitFor();
 }
 async function bodyPoint(locator) {
-  const box = await locator.boundingBox();
+  // The day is drawn again after a save: measure the card that stays.
+  let box = null;
+  for (let tries = 0; !box && tries < 5; tries++) {
+    await locator.waitFor();
+    box = await locator.boundingBox();
+  }
   assert.ok(box, "Appointment is rendered");
   return { x: box.x + Math.min(40, box.width / 2), y: box.y + 24 };
 }
@@ -2847,7 +2852,29 @@ try {
         await capture(page, `${device.name}-reception-working-hours`);
         await form.locator('[name="day-0"]').uncheck();
         await form.locator('[name="start-1"]').fill("11:00");
-        await form.locator('[name="timeOff"]').fill("2026-12-25\n2026-12-26");
+        // Days off are picked, one or several in a row, and taken away again.
+        const daysOff = form.locator("#time-off"),
+          pick = async (from, to = "") => {
+            await daysOff.locator("[data-from]").fill(from);
+            await daysOff.locator("[data-to]").fill(to);
+          },
+          listed = async () =>
+            (await daysOff.locator("[data-days] li").allInnerTexts()).map(
+              (text) => text.replace(/[\s×]+/g, ""),
+            );
+        await daysOff.locator("[data-add]").click();
+        await daysOff.getByText("Choose the first day off.").waitFor();
+        await pick("2030-03-30", "2030-04-01");
+        await daysOff.locator("[data-add]").click();
+        await pick("2030-05-09");
+        await daysOff.locator("[data-add]").click();
+        assert.deepEqual(await listed(), ["30Mar–1Apr2030", "9May2030"]);
+        assert.equal(await daysOff.locator("[data-from]").inputValue(), "");
+        await noPageOverflow(page, "Days off");
+        await daysOff.locator("[data-days] li button").nth(1).click();
+        assert.deepEqual(await listed(), ["30Mar–1Apr2030"]);
+        // What is picked and not yet added is saved as well.
+        await pick("2030-06-14");
         await page.locator("#form-save").click();
         await page
           .locator("#toast")
@@ -2860,7 +2887,11 @@ try {
           [
             "PUT",
             "/api/therapists/tA",
-            { weekly, timeOff: ["2026-12-25", "2026-12-26"], version: 1 },
+            {
+              weekly,
+              timeOff: ["2030-03-30", "2030-03-31", "2030-04-01", "2030-06-14"],
+              version: 1,
+            },
           ],
         ]);
 
@@ -2875,13 +2906,14 @@ try {
         await navigate(page, "reports");
         await page.locator("#report-metrics .report-metric").first().waitFor();
         assert.equal(await count("#report-export"), 1);
-        assert.equal(
-          await count("#report-imports,#report-monthly,#report-access-open"),
-          0,
-        );
+        const reportTabs = () => page.locator("#page-tabs a").allInnerTexts();
+        assert.deepEqual(await reportTabs(), [
+          "Overview",
+          "Voucher and package sales",
+        ]);
         await page.locator("#report-vouchers").click();
         await page.locator("#voucher-report-filter").waitFor();
-        assert.equal(await count("#page-tabs a"), 2);
+        assert.equal((await reportTabs()).length, 2);
         assert.equal(
           f.requests.some(({ path }) =>
             /^\/api\/(users|report-access|history|reports\/(monthly|archive))/.test(
@@ -6644,6 +6676,10 @@ try {
         await page.reload();
         await page.locator("#package-issue").waitFor();
         await open("sales-massage-packages").waitFor();
+        assert.equal(
+          await page.title(),
+          "Massage packages · Sales · Rei Booking",
+        );
         await noPageOverflow(page, "Sales tabs");
         await page.goBack();
         await page.locator("#voucher-filters").waitFor();
@@ -6819,6 +6855,35 @@ try {
         await page.locator("#client-search").fill("Fictional QA");
         await page.locator("#client-results [data-profile]").first().waitFor();
         assert.equal(address(), "#page=clients");
+        assert.equal(await page.title(), "Clients · Rei Booking");
+
+        // A refresh returns to the same place in a long list. Another page
+        // starts at its top.
+        f.clients = Array.from({ length: 60 }, (_, index) => ({
+          ...f.clients[0],
+          id: `long-${index}`,
+          name: `Fictional QA ${index}`,
+        }));
+        const top = () => page.evaluate(() => Math.round(window.scrollY));
+        await page.reload();
+        await page.locator('[data-profile="long-59"]').waitFor();
+        assert.equal(await top(), 0);
+        await page.evaluate(() => window.scrollTo(0, 900));
+        await page.reload();
+        await page.locator('[data-profile="long-59"]').waitFor();
+        await page.waitForFunction(() => Math.round(window.scrollY) === 900);
+        await navigate(page, "reports");
+        await waitForReport(page);
+        assert.equal(await top(), 0);
+        await page.goBack();
+        await page.locator('[data-profile="long-59"]').waitFor();
+        await page.waitForFunction(() => Math.round(window.scrollY) === 900);
+        await page.goForward();
+        await waitForReport(page);
+        assert.equal(await top(), 0);
+        await navigate(page, "clients");
+        await page.locator('[data-profile="long-59"]').waitFor();
+        assert.equal(await top(), 0);
 
         // A tab the account may not open gives way to the one it may.
         f.role = "reception";
@@ -6868,6 +6933,32 @@ try {
           .locator('#app[data-page="monthly"] #monthly-archive')
           .waitFor();
         assert.equal(await page.locator("#back-archive").count(), 0);
+
+        // Opened from the list, a saved report is one step: Back returns there.
+        await page.route("**/api/reports/archive", (route) =>
+          route.fulfill({
+            json: {
+              snapshots: [
+                {
+                  id: reportId,
+                  name: "Fictional saved report",
+                  period: "2026-09",
+                  version: 1,
+                  generated_at: "2026-10-01T08:00:00Z",
+                },
+              ],
+              nextOffset: null,
+            },
+          }),
+        );
+        await page.reload();
+        await page.locator("#monthly-archive [data-snapshot]").click();
+        await page.locator("#back-archive").waitFor();
+        assert.equal(new URL(page.url()).hash, hash);
+        await page.goBack();
+        await page.locator("#monthly-archive [data-snapshot]").waitFor();
+        assert.equal(await page.locator("#back-archive").count(), 0);
+        await noPageOverflow(page, "Saved monthly reports");
         assert.deepEqual(f.writes, []);
       },
     );

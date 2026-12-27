@@ -152,7 +152,14 @@ export function renderMassagePackages({
                 : "";
             return `<li><button class="package-register-row${item.voided ? " is-voided" : ""}" type="button" data-package-id="${esc(item.id)}" aria-label="Manage package ${esc(item.code)} for ${esc(item.buyerName)} · ${esc(packageName(item))} · ${esc(item.remaining)} of ${esc(item.total)} massages remaining${esc(closed)}${item.starred ? " · starred" : ""}">
                 <span class="package-row-identity"><strong>${esc(item.buyerName)}${starMark(item)}</strong><span data-package-title>${esc(packageName(item))}</span><span class="package-row-id">ID <span>${esc(item.code)}</span></span></span>
-                <span class="package-row-details"><span>${servicesFor(item).map(esc).join(" · ")}</span>${item.shared.length ? `<span>Shared with ${item.shared.map((person) => `${esc(person.name)} · up to ${esc(person.limit)}`).join(", ")}</span>` : ""}<span class="package-row-payment">${item.sale ? `<span class="package-row-amount">${esc(saleAmount(item.sale.amountCents))}</span> · ${esc(paymentMethods[item.sale.paymentMethod])}` : "Sale —"}${esc(closed)}</span></span>
+                <span class="package-row-details"><span>${servicesFor(item)
+                  .map(
+                    (name) =>
+                      `<span class="package-row-treatment">${esc(name)}</span>`,
+                  )
+                  .join(
+                    " · ",
+                  )}</span>${item.shared.length ? `<span>Shared with ${item.shared.map((person) => `${esc(person.name)} · up to ${esc(person.limit)}`).join(", ")}</span>` : ""}<span class="package-row-payment">${item.sale ? `<span class="package-row-amount">${esc(saleAmount(item.sale.amountCents))}</span> · ${esc(paymentMethods[item.sale.paymentMethod])}` : "Sale —"}${esc(closed)}</span></span>
                 <span class="package-row-balance${item.remaining === 0 ? " is-depleted" : ""}"><strong>${esc(balance)}</strong><span>${esc(note)}</span></span><span class="package-row-chevron" aria-hidden="true"></span>
               </button></li>`;
           })

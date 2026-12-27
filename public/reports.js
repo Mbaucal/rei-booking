@@ -1,3 +1,4 @@
+import { fitAmounts } from "./display-text.js";
 import { moreFiltersButton, mountMoreFilters } from "./more-filters.js";
 import { renderRecentSales } from "./recent-sales.js";
 import { dateRange, loadedReportQuery } from "./report-dates.js";
@@ -91,7 +92,7 @@ export async function renderReports(ctx, dashboard = false, snapshot = null) {
   let report = null,
     sequence = 0,
     loadedQuery = "";
-  root.innerHTML = `<form id="report-filter"><div class="report-controls">${choose("preset", "Period", { last7: "Last 7 days", last30: "Last 30 days", last_month: "Last month", ...(!dashboard ? { custom: "Custom dates" } : {}) }, form.preset)}${choose("source", "Data source", { all: "All data", native: "Rei bookings", history: "Imported history" }, form.source || "all")}${!dashboard ? `<label data-custom-date><span>From</span><input type="date" name="from" min="2000-01-01" value="${esc(form.from || "")}"></label><label data-custom-date><span>To</span><input type="date" name="to" min="2000-01-01" value="${esc(form.to || "")}"></label><div class="more-filters" id="report-more">${choose("therapist", "Therapist", withChosen(Object.fromEntries([["", "All therapists"], ...catalogue.therapists.map((t) => [t.id, t.name])]), form.therapist), form.therapist)}${choose("service", "Treatment", withChosen(Object.fromEntries([["", "All treatments"], ...catalogue.services.map((s) => [s.id, `${s.name} · ${s.duration} min`])]), form.service), form.service)}${choose("status", "Status", { all: "All statuses", booked: "Booked", confirmed: "Confirmed", done: "Completed", cancelled: "Cancelled", no_show: "No-show" }, form.status)}${choose("requested", "Client request", { all: "All appointments", yes: "Requested", no: "Not requested" }, form.requested)}${choose("group", "Group by", groups, form.group)}${choose("dayBasis", "Average hours per day", { active: "Days with included treatments", calendar: "All calendar days in period" }, form.dayBasis)}</div>${moreFiltersButton("report-more-toggle", "report-more")}` : ""}<button class="btn" type="submit">Refresh</button></div></form><p class="hint report-period" id="report-period"></p><div id="report-history-dates" class="toolbar" hidden></div><p class="error" id="report-error" role="alert" hidden></p><div id="report-metrics" class="report-metrics"></div>${dashboard && voucherNavigation ? '<div id="report-recent-sales"></div>' : ""}${dashboard ? '<div class="toolbar"><button class="btn" id="open-reports">Open detailed reports</button></div>' : `<div class="toolbar report-view">${choose("view", "View", { summary: "Summary", details: "Appointment list" }, form.view)}<label class="check"><input id="report-bonuses" type="checkbox" ${form.bonuses ? "checked" : ""}>Include bonus columns</label>${!snapshot && ctx.openMonthly ? '<button class="btn" type="button" data-schedule>Save filters as monthly schedule</button>' : ""}<button class="btn" id="report-export" disabled>Export CSV</button></div><div id="report-table"></div><p class="hint report-note" id="report-note"></p>`}`;
+  root.innerHTML = `<form id="report-filter"><div class="report-controls">${choose("preset", "Period", { last7: "Last 7 days", last30: "Last 30 days", last_month: "Last month", ...(!dashboard ? { custom: "Custom dates" } : {}) }, form.preset)}${choose("source", "Data source", { all: "All data", native: "Rei bookings", history: "Imported history" }, form.source || "all")}${!dashboard ? `<label data-custom-date><span>From</span><input type="date" name="from" min="2000-01-01" value="${esc(form.from || "")}"></label><label data-custom-date><span>To</span><input type="date" name="to" min="2000-01-01" value="${esc(form.to || "")}"></label><div class="more-filters" id="report-more">${choose("therapist", "Therapist", withChosen(Object.fromEntries([["", "All therapists"], ...catalogue.therapists.map((t) => [t.id, t.name])]), form.therapist), form.therapist)}${choose("service", "Treatment", withChosen(Object.fromEntries([["", "All treatments"], ...catalogue.services.map((s) => [s.id, `${s.name} · ${s.duration} min`])]), form.service), form.service)}${choose("status", "Status", { all: "All statuses", booked: "Booked", confirmed: "Confirmed", done: "Completed", cancelled: "Cancelled", no_show: "No-show" }, form.status)}${choose("requested", "Client request", { all: "All appointments", yes: "Requested", no: "Not requested" }, form.requested)}${choose("group", "Group by", groups, form.group)}${choose("dayBasis", "Average hours per day", { active: "Days with included treatments", calendar: "All calendar days in period" }, form.dayBasis)}</div>${moreFiltersButton("report-more-toggle", "report-more")}` : ""}<button class="btn" type="submit">Refresh</button></div></form><p class="hint report-period" id="report-period"></p><div id="report-history-dates" class="toolbar" hidden></div><p class="error" id="report-error" role="alert" hidden></p><div id="report-metrics" class="report-metrics"></div>${dashboard && voucherNavigation ? '<div id="report-recent-sales"></div>' : ""}${dashboard ? '<div class="toolbar"><button class="btn" id="open-reports">Open detailed reports</button></div>' : `<div class="toolbar report-view">${choose("view", "View", { summary: "Summary", details: "Appointment list" }, form.view)}<label class="check"><input id="report-bonuses" type="checkbox" ${form.bonuses ? "checked" : ""}>Bonus columns</label>${!snapshot && ctx.openMonthly ? '<button class="btn" type="button" data-schedule>Save as monthly schedule</button>' : ""}<button class="btn" id="report-export" disabled>Export CSV</button></div><div id="report-table"></div><p class="hint report-note" id="report-note"></p>`}`;
   const $ = (id) => root.querySelector("#" + id);
   const filter = $("report-filter");
   const vouchers = $("report-recent-sales");
@@ -354,6 +355,7 @@ export async function renderReports(ctx, dashboard = false, snapshot = null) {
             String,
           )
         : "");
+    fitAmounts($("report-metrics"));
     if (imported)
       $("report-period").textContent +=
         ` ${t.unknownRequested || 0} imported requests and ${t.unknownCompletion || 0} source completion states are unknown. Imported dates remain the dates recorded by the source.`;
@@ -370,7 +372,16 @@ export async function renderReports(ctx, dashboard = false, snapshot = null) {
     let heads,
       rows,
       footer = "";
-    const cells = (values) => values.map((v) => `<td>${esc(v)}</td>`).join("");
+    // In the list of appointments only these columns hold figures; in the
+    // summary all but the first do.
+    const figures = new Set();
+    const cells = (values) =>
+      values
+        .map(
+          (v, index) =>
+            `<td${figures.has(index) ? ' class="figure"' : ""}>${esc(v)}</td>`,
+        )
+        .join("");
     const summary = (r) => [
       r.label,
       r.appointments,
@@ -433,6 +444,17 @@ export async function renderReports(ctx, dashboard = false, snapshot = null) {
           : []),
         ...(bonus ? ["Bonus rule", "Earned bonus"] : []),
       ];
+      for (const [index, head] of heads.entries())
+        if (
+          [
+            "Minutes",
+            "Full price",
+            "After discount",
+            "Source net sales",
+            "Earned bonus",
+          ].includes(head)
+        )
+          figures.add(index);
       rows = report.details.map((r) =>
         cells([
           r.rowSource === "history" ? "Imported history" : "Rei booking",
@@ -542,7 +564,7 @@ export async function renderReports(ctx, dashboard = false, snapshot = null) {
       footer = `<tfoot><tr>${cells(summary({ ...t, label: "TOTAL" }))}</tr></tfoot>`;
     }
     $("report-table").innerHTML =
-      `<p class="hint">${report.details.length} records in this report. Scroll the table sideways to see every column.</p><div class="table-wrap report-table" tabindex="0" role="region" aria-label="${details ? "Appointment list" : "Summary report"}"><table><thead><tr>${heads.map((h) => `<th scope="col">${esc(h).replace(/\w+-\w+/g, "<span>$&</span>")}</th>`).join("")}</tr></thead><tbody>${rows.map((r) => `<tr>${r}</tr>`).join("") || `<tr><td colspan="${heads.length}">No appointments match this period and filters.</td></tr>`}</tbody>${footer}</table></div>`;
+      `<p class="hint">${report.details.length} records in this report. Scroll the table sideways to see every column.</p><div class="table-wrap report-table" tabindex="0" role="region" aria-label="${details ? "Appointment list" : "Summary report"}"><table${details ? "" : ' class="is-figures"'}><thead><tr>${heads.map((h, index) => `<th scope="col"${figures.has(index) ? ' class="figure"' : ""}>${esc(h).replace(/\w+-\w+/g, "<span>$&</span>")}</th>`).join("")}</tr></thead><tbody>${rows.map((r) => `<tr>${r}</tr>`).join("") || `<tr><td colspan="${heads.length}">No appointments match this period and filters.</td></tr>`}</tbody>${footer}</table></div>`;
     $("report-export").disabled = false;
   }
   // Stale results go as soon as the filters change, so an export never uses
