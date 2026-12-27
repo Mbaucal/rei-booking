@@ -18,7 +18,9 @@ Release `0.23.0` stops asking for a reason when an earlier day is changed. It ha
 
 Release `0.24.0` opens the treatment list and all of Sales to reception and closes its **Reports** page. It has no migration and changes no stored record. `/api/reports/today` is removed and reception's voucher list no longer carries totals, so a page that reception left open from an earlier release shows `RSD NaN` above the vouchers and an error on **Reports** until it is reloaded. Reload the pages at the desk once after the deployment.
 
-Release `0.25.0` lets the owner choose what each reception account may do. `0038_account_permissions.sql` adds one empty table; it initializes at runtime with the first signed-in request, or can be applied earlier through tracked migrations. Every account keeps the permissions it had until the owner moves a switch. A page that was already open keeps working: it still shows its usual buttons, and the server refuses what the owner has taken away. No password reset, new secret or console SQL is needed.
+Release `0.25.0` lets the owner choose what each account may do, save such a choice under a name, and mark bookings, packages and vouchers with a star for an account that sees nothing else. `0038_account_permissions.sql` and `0039_stars.sql` add empty tables; they initialize at runtime with the first signed-in request and the first screen that shows stars, or can be applied earlier through tracked migrations. Every account keeps the permissions it had until the owner changes them. A page that was already open keeps working: it still shows its usual buttons, and the server refuses what the owner has taken away. No password reset, new secret or console SQL is needed.
+
+**Before going back to a release before `0.25.0`:** disable every account with **Starred only** or with one of the owner's own permissions, and every reception account with a switch turned off. An earlier release does not know these limits and would open the usual reception screens to them. The stars and permissions stay in the database and count again after the next update.
 
 The files of the page (`/`, scripts, styles, images) are now sent with `Cache-Control: no-cache` and an `ETag`: the browser keeps them and asks each time whether they changed, so a release is visible on the next load. Everything under `/api/`, team and client photos and public gift pages stay `no-store`.
 
@@ -142,6 +144,7 @@ No salon production environment or automatic deployment to a production database
 - Therapist sees the whole schedule and requested hearts, without client names, initials, photos, contacts, notes or financial fields. Confirm API responses as well as the visible screen.
 - With the usual permissions, reception can operate bookings, prices, clients, gift vouchers and massage packages from today on, and reads the treatment list. Earlier days, finished packages, sales totals, reports, team and account settings remain inaccessible.
 - Moving a switch in **Accounts → Edit access** changes what the reception account can open on its own device within half a minute, without a new sign-in.
+- An account with **Starred only** opens **Starred** on its own device and finds there exactly the bookings, packages and vouchers with a star. After a star is removed, the record is gone from it within half a minute.
 - Refresh, sign out/in and restart the deployment: records persist. Disabled accounts immediately lose access.
 
 ## Backups and recovery before production

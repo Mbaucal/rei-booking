@@ -300,6 +300,8 @@ export function renderStarred(ctx) {
     shown = null,
     version = 0,
     loading = false,
+    // Reads the open details once more.
+    details = null,
     typing;
 
   root.innerHTML = `<div class="toolbar starred-toolbar"><div class="segments" role="group" aria-label="What has a star">${Object.entries(
@@ -419,7 +421,7 @@ export function renderStarred(ctx) {
     }
   }
 
-  async function open(item) {
+  function open(item) {
     const from = section;
     showDrawer(
       ...view.title(from, item),
@@ -427,21 +429,36 @@ export function renderStarred(ctx) {
     );
     const place = $("starred-details"),
       current = () => isCurrent() && place.isConnected;
-    try {
-      const { item: complete } = await api(
-        `/starred/${from}/${encodeURIComponent(item.id)}`,
-      );
-      if (current()) place.innerHTML = view.details(from, complete);
-    } catch (error) {
+    let drawn = null;
+    details = async (quiet = false) => {
       if (!current()) return;
-      place.innerHTML = `<p class="error" role="alert">${esc(error.message)}</p>`;
-      // Someone has just taken the star away.
-      if (error.status === 404) void load(true);
-    }
+      try {
+        const { item: complete } = await api(
+          `/starred/${from}/${encodeURIComponent(item.id)}`,
+        );
+        const html = view.details(from, complete);
+        if (!current() || html === drawn) return;
+        drawn = html;
+        const [title, kicker] = view.title(from, complete);
+        $("drawer-title").textContent = title;
+        $("drawer-kicker").textContent = kicker;
+        place.innerHTML = html;
+      } catch (error) {
+        // Without its star it is closed here too, also when it is already open.
+        const gone = error.status === 404;
+        if (!current() || (quiet && !gone)) return;
+        drawn = null;
+        place.innerHTML = `<p class="error" role="alert">${esc(error.message)}</p>`;
+        if (!gone) return;
+        details = null;
+        void load(true);
+      }
+    };
+    return details();
   }
 
   return {
     ready: choose(section),
-    refresh: () => (loading ? undefined : load(true)),
+    refresh: () => Promise.all([!loading && load(true), details?.(true)]),
   };
 }

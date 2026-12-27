@@ -240,6 +240,8 @@ test("Stars and the account that sees only them on the real Worker + D1", async 
           buyerClientId: milaId,
           serviceIds: [serviceId],
           shared: [],
+          amountCents: 3900000,
+          paymentMethod: "card",
           requestId: randomUUID(),
           ...extra,
         },
@@ -837,7 +839,11 @@ test("Stars and the account that sees only them on the real Worker + D1", async 
       item.uses.map(({ clientName, date }) => [clientName, date]),
       [[mila.name, today]],
     );
-    assert.ok(item.sale.amountCents > 0);
+    assert.deepEqual(item.sale, {
+      amountCents: 3900000,
+      paymentMethod: "card",
+      date: today,
+    });
 
     const bought = await open("vouchers", used.id);
     assert.equal(bought.code, used.code);
