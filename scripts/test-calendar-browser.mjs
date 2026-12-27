@@ -2384,7 +2384,9 @@ try {
       await page.locator("#sale-payment").selectOption("card");
       await page.locator("#payment-confirmed").check();
       await page.locator("#complete-sale").click();
-      await page.getByText(issued.reference, { exact: true }).waitFor();
+      await page
+        .getByText("Sale " + issued.reference, { exact: true })
+        .waitFor();
       assert.equal(checkouts.length, 1);
       assert.equal(checkouts[0].paymentMethod, "card");
       assert.equal(checkouts[0].items[0].serviceId, "s60");
@@ -2874,12 +2876,12 @@ try {
         await page.locator("#report-metrics .report-metric").first().waitFor();
         assert.equal(await count("#report-export"), 1);
         assert.equal(
-          await count("#report-imports,[data-monthly],#report-access-open"),
+          await count("#report-imports,#report-monthly,#report-access-open"),
           0,
         );
         await page.locator("#report-vouchers").click();
         await page.locator("#voucher-report-filter").waitFor();
-        assert.equal(await count("#voucher-report-imports"), 0);
+        assert.equal(await count("#page-tabs a"), 2);
         assert.equal(
           f.requests.some(({ path }) =>
             /^\/api\/(users|report-access|history|reports\/(monthly|archive))/.test(
@@ -3082,7 +3084,7 @@ try {
       await open();
       await navigate(page, "sales");
       await page.locator('[data-package-id="p-only"]').waitFor();
-      assert.equal(await page.locator("#package-back-vouchers").count(), 0);
+      assert.equal(await page.locator("#page-tabs a").count(), 0);
       assert.match(
         await page.locator("#package-sales-total").innerText(),
         /RSD\s*39,000/,
@@ -3419,7 +3421,7 @@ try {
         await stateIs(page, "available");
         assert.equal(await pressed(), "false");
         await page.locator("#form-save").click();
-        await said("Appointment saved.");
+        await page.locator("#drawer").waitFor({ state: "hidden" });
         assert.equal("starred" in f.writes[1].body, false);
 
         // Without the right to use stars there is none to see.
@@ -3594,7 +3596,7 @@ try {
         await page.locator("#sale-payment").selectOption("cash");
         await page.locator("#payment-confirmed").check();
         await page.locator("#complete-sale").click();
-        await page.getByText("Fictional sale", { exact: true }).waitFor();
+        await page.getByText("Sale Fictional sale", { exact: true }).waitFor();
         assert.deepEqual(
           sold.map((item) => item.starred),
           [true, undefined],
@@ -3814,6 +3816,21 @@ try {
         );
         assert.equal(await drawer.locator("#drawer-star").isVisible(), false);
         await close();
+
+        // A refresh stays with the vouchers and asks for no other list.
+        assertOnlyStarred(f);
+        f.requests.length = 0;
+        assert.equal(new URL(page.url()).hash, "#page=starred&tab=vouchers");
+        await page.reload();
+        await row("v1").waitFor();
+        assert.deepEqual(
+          f.requests
+            .filter(({ path }) => path.startsWith("/api/starred/"))
+            .map(({ path }) => path),
+          ["/api/starred/vouchers"],
+        );
+        await page.goBack();
+        await list.getByText("No package has a star").waitFor();
 
         // A new star comes by itself, and one taken away closes what it opened.
         await section("bookings").click();
@@ -4726,7 +4743,8 @@ try {
           .filter({ hasText: "Sale response interrupted" })
           .waitFor();
         await page.locator("#package-cancel").click();
-        await page.locator("#package-back-vouchers").click();
+        await page.locator("#sales-gift-vouchers").click();
+        await page.locator("#new-sale").waitFor();
         await page.locator("#sales-massage-packages").click();
         await page.locator("#package-issue").click();
         assert.equal(await packageNameInput.inputValue(), packageName);
@@ -6578,6 +6596,241 @@ try {
       },
     );
     await scenario(
+      "a refresh stays in the open tab with its period and choices, and keeps no names",
+      device,
+      async ({ page, f }) => {
+        reportHandoffFixture(f);
+        const none = {
+          count: 0,
+          originalCents: 0,
+          netCents: 0,
+          refundCents: 0,
+          voidCents: 0,
+        };
+        f.voucherReport = {
+          from: date,
+          to: date,
+          totals: none,
+          bySource: { native: none, history: none },
+          days: [],
+        };
+        await page.clock.setFixedTime(new Date("2026-10-14T10:00:00Z"));
+        await mockEmptyGiftVoucherRegister(page);
+        await page.route("**/api/sales/settings", (route) =>
+          route.fulfill({
+            json: { design: { title: "QA Gift", theme: "ivory", terms: "" } },
+          }),
+        );
+        await page.route(/\/api\/packages(?:\?|$)/, (route) =>
+          route.fulfill({ json: { packages: [] } }),
+        );
+        const address = () => new URL(page.url()).hash,
+          tab = (id) => page.locator(`#page-tabs #${id}`),
+          open = (id) => page.locator(`#page-tabs #${id}[aria-current="page"]`),
+          lastQuery = (path) =>
+            Object.fromEntries(
+              new URLSearchParams(
+                f.requests.filter((r) => r.path === path).at(-1).query,
+              ),
+            );
+
+        // Sales: the two tabs, Back and Forward.
+        await page.goto(origin + "#page=sales");
+        await open("sales-gift-vouchers").waitFor();
+        await page.locator("#voucher-filters").waitFor();
+        await tab("sales-massage-packages").click();
+        await page.locator("#package-issue").waitFor();
+        assert.equal(address(), "#page=sales&tab=packages");
+        await page.reload();
+        await page.locator("#package-issue").waitFor();
+        await open("sales-massage-packages").waitFor();
+        await noPageOverflow(page, "Sales tabs");
+        await page.goBack();
+        await page.locator("#voucher-filters").waitFor();
+        await open("sales-gift-vouchers").waitFor();
+        await page.goForward();
+        await page.locator("#package-issue").waitFor();
+
+        // The dates and the kind of list stay; whoever was searched for does not.
+        await tab("sales-gift-vouchers").click();
+        const filters = page.locator("#voucher-filters"),
+          more = page.locator("#voucher-more-toggle");
+        await filters.waitFor();
+        if (await more.isVisible()) await more.click();
+        await filters.locator('[name="q"]').fill("Fictional buyer");
+        await filters.locator('[name="from"]').fill("2026-10-05");
+        await filters.locator('[name="view"]').selectOption("all");
+        await filters.locator('[type="submit"]').click();
+        await page.waitForURL((url) => url.hash.includes("from=2026-10-05"));
+        assert.equal(address(), "#page=sales&from=2026-10-05&view=all");
+        await page.reload();
+        await filters.waitFor();
+        assert.equal(await filters.locator('[name="q"]').inputValue(), "");
+        assert.equal(
+          await filters.locator('[name="from"]').inputValue(),
+          "2026-10-05",
+        );
+        assert.equal(
+          await filters.locator('[name="view"]').inputValue(),
+          "all",
+        );
+
+        // New sale stays open. Gifts in the cart are not lost without a word.
+        await page.locator("#new-sale").click();
+        await page.locator('[data-service="s60"]').waitFor();
+        assert.equal(address(), "#page=sales&tab=new-sale");
+        await page.reload();
+        await page.locator('[data-service="s60"]').click();
+        await page.locator("#voucher-validity").selectOption("none");
+        await page.route("**/api/sales/preview", (route) =>
+          route.fulfill({ json: { html: "<p>Fictional gift</p>" } }),
+        );
+        await page
+          .getByRole("button", { name: "Preview gift", exact: true })
+          .click();
+        await page.locator("#save-cart-item").click();
+        const cart = page.locator(".cart-items article"),
+          asked = [];
+        await cart.waitFor();
+        for (const leave of [
+          () => tab("sales-massage-packages").click(),
+          () => tab("sales-gift-vouchers").click(),
+          () => navigate(page, "clients"),
+        ]) {
+          page.once("dialog", (dialog) => {
+            asked.push(dialog.message());
+            return dialog.dismiss();
+          });
+          await leave();
+          assert.equal(await cart.count(), 1);
+          assert.equal(address(), "#page=sales&tab=new-sale");
+          if (await page.locator("#drawer").isVisible())
+            await page.locator("#drawer-close").click();
+        }
+        assert.deepEqual(asked, Array(3).fill("Leave this unsaved cart?"));
+        assert.equal(
+          await page.evaluate(() => {
+            const leaving = new Event("beforeunload", { cancelable: true });
+            window.dispatchEvent(leaving);
+            return leaving.defaultPrevented;
+          }),
+          true,
+          "The browser asks before a refresh empties the cart",
+        );
+        page.once("dialog", (dialog) => dialog.accept());
+        await tab("sales-massage-packages").click();
+        await page.locator("#package-issue").waitFor();
+        assert.equal(
+          await page.evaluate(() => {
+            const leaving = new Event("beforeunload", { cancelable: true });
+            window.dispatchEvent(leaving);
+            return leaving.defaultPrevented;
+          }),
+          false,
+          "Nothing is asked without a cart",
+        );
+
+        // Reports: the period, what is chosen and what the table shows.
+        await navigate(page, "reports");
+        await waitForReport(page);
+        await open("report-overview").waitFor();
+        assert.equal(address(), "#page=reports");
+        const moreReports = page.locator("#report-more-toggle");
+        if (await moreReports.isVisible()) await moreReports.click();
+        await reportControl(page, "preset").selectOption("last_month");
+        await reportControl(page, "therapist").selectOption("tA");
+        await reportControl(page, "group").selectOption("month");
+        await page.locator('[name="view"]').selectOption("details");
+        await page.locator("#report-bonuses").uncheck();
+        await waitForReport(page);
+        const chosen =
+          "#page=reports&preset=last_month&therapist=tA&group=month&view=details&bonuses=no";
+        assert.deepEqual(
+          [...new URLSearchParams(address().slice(1))].sort(),
+          [...new URLSearchParams(chosen.slice(1))].sort(),
+        );
+        // The dates of a named period are counted by the server.
+        const reported = () => {
+            const { from, to, ...rest } = lastQuery(
+              "/api/reports/appointments",
+            );
+            return rest;
+          },
+          before = reported();
+        await page.reload();
+        await waitForReport(page);
+        assert.deepEqual(reported(), before);
+        assert.equal(
+          await page.locator('[name="view"]').inputValue(),
+          "details",
+        );
+        assert.equal(await page.locator("#report-bonuses").isChecked(), false);
+
+        // The voucher report takes over the period and keeps its own.
+        await tab("report-vouchers").click();
+        const voucherFilter = page.locator("#voucher-report-filter");
+        await voucherFilter.waitFor();
+        assert.equal(address(), "#page=voucher-reports&preset=last_month");
+        await voucherFilter.locator('[name="preset"]').selectOption("custom");
+        await voucherFilter.locator('[name="from"]').fill("2026-10-01");
+        await voucherFilter.locator('[name="to"]').fill("2026-10-07");
+        await voucherFilter.locator('[type="submit"]').click();
+        await page.waitForURL((url) => url.hash.includes("to=2026-10-07"));
+        await page.reload();
+        await voucherFilter.waitFor();
+        await page.locator("#voucher-report-export:enabled").waitFor();
+        assert.equal(lastQuery("/api/reports/vouchers").from, "2026-10-01");
+        assert.equal(lastQuery("/api/reports/vouchers").to, "2026-10-07");
+        for (const [id, selector] of [
+          ["report-monthly", "#monthly-archive"],
+          ["report-access-open", "#report-access-create"],
+          ["report-imports", "#client-import"],
+        ]) {
+          await tab(id).click();
+          await page.locator(selector).waitFor();
+          await page.reload();
+          await page.locator(selector).waitFor();
+          await open(id).waitFor();
+          await noPageOverflow(page, id);
+        }
+
+        // Without a choice of its own the overview keeps the one made before.
+        await tab("report-overview").click();
+        await waitForReport(page);
+        await reportControl(page, "preset").selectOption("last7");
+        await waitForReport(page);
+        await tab("report-imports").click();
+        await page.locator("#client-import").waitFor();
+        await tab("report-overview").click();
+        await waitForReport(page);
+        assert.equal(await reportControl(page, "preset").inputValue(), "last7");
+        assert.equal(address(), "#page=reports&preset=last7");
+
+        // Anything else in an address is left out.
+        await page.goto(
+          origin +
+            "?qa-odd#page=reports&preset=custom&from=2026-10-01&group=price&status=%3Cb%3E&client=Fictional",
+        );
+        await waitForReport(page);
+        assert.equal(address(), "#page=reports");
+
+        // A search for a client is nobody else's business.
+        await navigate(page, "clients");
+        await page.locator("#client-search").fill("Fictional QA");
+        await page.locator("#client-results [data-profile]").first().waitFor();
+        assert.equal(address(), "#page=clients");
+
+        // A tab the account may not open gives way to the one it may.
+        f.role = "reception";
+        f.permissions = { ...receptionPermissions, packages: false };
+        await page.goto(origin + "?qa-desk#page=sales&tab=packages");
+        await page.locator("#voucher-filters").waitFor();
+        assert.equal(await page.locator("#page-tabs a").count(), 0);
+        assert.equal(address(), "#page=sales");
+        assert.equal(await page.locator("#app-error").isVisible(), false);
+      },
+    );
+    await scenario(
       "refresh preserves an owner saved-report deep link and the monthly archive page",
       device,
       async ({ page, f }) => {
@@ -6785,14 +7038,14 @@ try {
           await page.locator("#" + back).click();
           await hub.waitFor();
         }
-        await hub.locator("#imports-back").click();
+        await page.locator("#report-overview").click();
         await page
-          .locator('#app[data-page="reports"] #report-imports')
+          .locator('#app[data-page="reports"] #report-filter')
           .waitFor();
         await page.locator("#report-vouchers").click();
         await page.locator("#voucher-report-filter").waitFor();
         assert.equal(await page.locator("#voucher-import-file").count(), 0);
-        await page.locator("#voucher-report-imports").click();
+        await page.locator("#report-imports").click();
         await hub.waitFor();
         assert.deepEqual(f.writes, []);
       },

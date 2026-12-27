@@ -52,11 +52,11 @@ const role = lastRole();
 if (role) {
   ask("/catalogue");
   // Without the permissions of the account an earlier day waits for the sign-in.
-  const { page, date } = readPageLocation(location.hash, {
+  const { page, date, view } = readPageLocation(location.hash, {
     user: { role },
     compact: mobileCalendarMedia.matches,
     date: today(),
   });
   if (page === "calendar") ask(calendarDayPath(date));
-  if (page === "starred") ask(starredPath("bookings"));
+  if (page === "starred") ask(starredPath(view.tab || "bookings"));
 }

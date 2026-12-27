@@ -176,8 +176,7 @@ export async function renderVoucherSales({
   isCurrent,
   download,
   initialFilters = {},
-  openReports,
-  openImports,
+  keepView,
 }) {
   const { $, safe, amount, count, dateText, show } = voucherView(
     root,
@@ -195,7 +194,6 @@ export async function renderVoucherSales({
     ? requestedSource
     : "all";
   root.innerHTML = `<div class="voucher-sales-view">
-    <div class="toolbar"><button class="btn" id="voucher-report-back" type="button">Back to Reports</button>${openImports ? '<button class="btn" id="voucher-report-imports" type="button">Imports</button>' : ""}</div>
     <form id="voucher-report-filter" class="report-controls">
       ${select("preset", "Period", periods, preset)}
       ${select("source", "Voucher sales source", sources, source)}
@@ -336,6 +334,7 @@ export async function renderVoucherSales({
     const sequence = ++reportSequence;
     resetReport("Loading sales…", true);
     const values = new FormData(filter);
+    keepView(Object.fromEntries(values));
     const query = new URLSearchParams(values).toString();
     try {
       const report = await api(`/reports/vouchers?${query}`);
@@ -354,8 +353,6 @@ export async function renderVoucherSales({
     $("voucher-report-results").setAttribute("aria-busy", false);
   }
 
-  $("voucher-report-back").onclick = () => openReports();
-  if (openImports) $("voucher-report-imports").onclick = () => openImports();
   filter.onchange = () => {
     reportSequence++;
     dateControls();

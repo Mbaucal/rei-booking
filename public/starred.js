@@ -365,12 +365,13 @@ export function renderStarred({
   api,
   esc,
   today,
+  section = "bookings",
+  keepView,
   isCurrent,
   onOpen,
 }) {
   const $ = (id) => document.getElementById(id);
-  let section = "bookings",
-    search = "",
+  let search = "",
     page = 0,
     // The answer on the screen, so that a quiet refresh changes nothing without
     // a reason.
@@ -395,7 +396,10 @@ export function renderStarred({
     field = $("starred-search"),
     buttons = [...root.querySelectorAll("[data-starred-section]")];
   for (const button of buttons)
-    button.onclick = () => choose(button.dataset.starredSection);
+    button.onclick = () => {
+      choose(button.dataset.starredSection);
+      keepView({ tab: section });
+    };
   field.oninput = () => {
     clearTimeout(typing);
     typing = setTimeout(() => {

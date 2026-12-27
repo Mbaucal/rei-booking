@@ -17,17 +17,7 @@ export async function renderMonthly(
   initialFilters = null,
   initialId = null,
 ) {
-  const {
-    root,
-    api,
-    esc,
-    money,
-    stamp,
-    catalogue,
-    isCurrent,
-    download,
-    openReports,
-  } = ctx;
+  const { root, api, esc, money, stamp, catalogue, isCurrent, download } = ctx;
   root.innerHTML =
     '<p>Loading monthly reports…</p><p class="error" id="monthly-error" role="alert" hidden></p>';
   let config,
@@ -97,8 +87,7 @@ export async function renderMonthly(
     config = settings;
     archive = list.snapshots;
     offset = list.nextOffset;
-    root.innerHTML = `<div class="toolbar"><button class="btn" id="live-reports">Live reports</button><button class="btn primary" id="new-monthly">New monthly schedule</button></div><p class="hint">Reports close on the first day of each month, Europe/Belgrade. Saved versions and CSV files keep the values recorded at generation time.</p><p class="error" id="monthly-error" role="alert" hidden></p><section id="monthly-editor"></section><section class="monthly-section"><h2>Monthly schedules</h2><div id="monthly-schedules"></div></section><details class="monthly-section" id="email-options"><summary>Email notifications</summary><p class="hint">${config.emailReady ? "Verify a recipient before selecting it in a schedule. Emails contain a sign-in link, without financial values or client details." : "Sending is not configured yet. Monthly reports still save to the archive. Sender verification and email settings are required before notifications can be enabled."}</p><form id="recipient-form" class="report-controls"><label><span>Notification email</span><input type="email" name="email" value="${esc(config.accountEmail)}" required></label><button class="btn" type="submit" ${config.emailReady ? "" : "disabled"}>Send verification code</button></form><form id="confirm-recipient" class="report-controls"><label><span>Email to verify</span><input type="email" name="email" required></label><label><span>Verification code</span><input name="code" minlength="10" maxlength="10" autocomplete="one-time-code" required></label><button class="btn" type="submit">Verify email</button></form><p class="hint" id="recipient-result" role="status"></p><p class="hint">Verified: ${config.recipients.map((r) => esc(r.email)).join(", ") || "None yet"}</p>${config.verificationJobs.map((j) => `<p class="hint">${esc(j.recipient)}: ${esc(status(j.status))}${j.errorCode ? " (" + esc(j.errorCode) + ")" : ""}</p>`).join("")}</details><section class="monthly-section"><h2>Saved report archive</h2><div id="monthly-archive"></div><button class="btn" id="archive-more" ${offset === null ? "hidden" : ""}>Load older reports</button></section>`;
-    $("#live-reports").onclick = openReports;
+    root.innerHTML = `<div class="toolbar"><p class="hint">Reports close on the first day of each month, Europe/Belgrade. Saved versions and CSV files keep the values recorded at generation time.</p><button class="btn primary" id="new-monthly">New monthly schedule</button></div><p class="error" id="monthly-error" role="alert" hidden></p><section id="monthly-editor"></section><section class="monthly-section"><h2>Monthly schedules</h2><div id="monthly-schedules"></div></section><details class="monthly-section" id="email-options"><summary>Email notifications</summary><p class="hint">${config.emailReady ? "Verify a recipient before selecting it in a schedule. Emails contain a sign-in link, without financial values or client details." : "Sending is not configured yet. Monthly reports still save to the archive. Sender verification and email settings are required before notifications can be enabled."}</p><form id="recipient-form" class="report-controls"><label><span>Notification email</span><input type="email" name="email" value="${esc(config.accountEmail)}" required></label><button class="btn" type="submit" ${config.emailReady ? "" : "disabled"}>Send verification code</button></form><form id="confirm-recipient" class="report-controls"><label><span>Email to verify</span><input type="email" name="email" required></label><label><span>Verification code</span><input name="code" minlength="10" maxlength="10" autocomplete="one-time-code" required></label><button class="btn" type="submit">Verify email</button></form><p class="hint" id="recipient-result" role="status"></p><p class="hint">Verified: ${config.recipients.map((r) => esc(r.email)).join(", ") || "None yet"}</p>${config.verificationJobs.map((j) => `<p class="hint">${esc(j.recipient)}: ${esc(status(j.status))}${j.errorCode ? " (" + esc(j.errorCode) + ")" : ""}</p>`).join("")}</details><section class="monthly-section"><h2>Saved report archive</h2><div id="monthly-archive"></div><button class="btn" id="archive-more" ${offset === null ? "hidden" : ""}>Load older reports</button></section>`;
     $("#new-monthly").onclick = () => editor();
     $("#monthly-schedules").innerHTML =
       config.schedules

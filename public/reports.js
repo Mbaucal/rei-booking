@@ -21,7 +21,7 @@ const groups = {
   therapist_month_treatment: "Therapist + month + treatment",
   therapist_day_treatment: "Therapist + day + treatment",
 };
-let saved = {
+const standard = {
   preset: "last30",
   source: "all",
   therapist: "",
@@ -33,14 +33,22 @@ let saved = {
   view: "summary",
   bonuses: true,
 };
-let dashboardPreset = "last30";
-let dashboardSource = "all";
+// The filters stay as chosen while the app is open. After a refresh, or behind a
+// saved link, the address names those that differ from the standard ones.
+let saved = { ...standard };
+const dashboardStandard = { preset: "last30", source: "all" };
+let dashboardSaved = dashboardStandard;
 const hours = (n) =>
   (n / 60).toLocaleString("en-GB", {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   }) + " h";
 export async function renderReports(ctx, dashboard = false, snapshot = null) {
+  const named = !snapshot && Object.keys(ctx.view || {}).length > 0;
+  if (named && dashboard)
+    dashboardSaved = { ...dashboardStandard, ...ctx.view };
+  else if (named)
+    saved = { ...standard, ...ctx.view, bonuses: ctx.view.bonuses !== "no" };
   if (!dashboard && !snapshot && ctx.initialFilters)
     saved = { ...saved, ...ctx.initialFilters, view: "summary" };
   const viewState = snapshot
@@ -68,26 +76,24 @@ export async function renderReports(ctx, dashboard = false, snapshot = null) {
       .join("")}</select></label>`;
   const form = dashboard
     ? {
-        preset: dashboardPreset,
-        source: dashboardSource,
+        ...dashboardSaved,
         group: "therapist",
         dayBasis: "active",
       }
     : { ...viewState };
   const voucherNavigation =
     !snapshot && typeof ctx.openVoucherReports === "function";
-  const importsNavigation =
-    !dashboard && !snapshot && typeof ctx.openImports === "function";
+  // An imported therapist or treatment is known only once a report names it.
+  const withChosen = (list, chosen) =>
+    chosen && !Object.hasOwn(list, chosen)
+      ? { ...list, [chosen]: "Loading…" }
+      : list;
   let report = null,
     sequence = 0,
     loadedQuery = "";
-  root.innerHTML = `${importsNavigation ? '<div class="toolbar" id="report-tools"><button class="btn" type="button" id="report-imports">Imports</button></div>' : ""}<form id="report-filter"><div class="report-controls">${choose("preset", "Period", { last7: "Last 7 days", last30: "Last 30 days", last_month: "Last month", ...(!dashboard ? { custom: "Custom dates" } : {}) }, form.preset)}${choose("source", "Data source", { all: "All data", native: "Rei bookings", history: "Imported history" }, form.source || "all")}${!dashboard ? `<label data-custom-date><span>From</span><input type="date" name="from" min="2000-01-01" value="${esc(form.from || "")}"></label><label data-custom-date><span>To</span><input type="date" name="to" min="2000-01-01" value="${esc(form.to || "")}"></label><div class="more-filters" id="report-more">${choose("therapist", "Therapist", Object.fromEntries([["", "All therapists"], ...catalogue.therapists.map((t) => [t.id, t.name])]), form.therapist)}${choose("service", "Treatment", Object.fromEntries([["", "All treatments"], ...catalogue.services.map((s) => [s.id, `${s.name} · ${s.duration} min`])]), form.service)}${choose("status", "Status", { all: "All statuses", booked: "Booked", confirmed: "Confirmed", done: "Completed", cancelled: "Cancelled", no_show: "No-show" }, form.status)}${choose("requested", "Client request", { all: "All appointments", yes: "Requested", no: "Not requested" }, form.requested)}${choose("group", "Group by", groups, form.group)}${choose("dayBasis", "Average hours per day", { active: "Days with included treatments", calendar: "All calendar days in period" }, form.dayBasis)}</div>${moreFiltersButton("report-more-toggle", "report-more")}` : ""}<button class="btn" type="submit">Refresh</button></div></form><p class="hint report-period" id="report-period"></p><div id="report-history-dates" class="toolbar" hidden></div><p class="error" id="report-error" role="alert" hidden></p><div id="report-metrics" class="report-metrics"></div>${dashboard && voucherNavigation ? '<div id="report-recent-sales"></div>' : ""}${dashboard ? '<div class="toolbar"><button class="btn" id="open-reports">Open detailed reports</button></div>' : `<div class="toolbar report-view">${choose("view", "View", { summary: "Summary", details: "Appointment list" }, form.view)}<label class="check"><input id="report-bonuses" type="checkbox" ${form.bonuses ? "checked" : ""}>Include bonus columns</label><button class="btn" id="report-export" disabled>Export CSV</button>${voucherNavigation ? '<button class="btn" type="button" id="report-vouchers">Voucher and package sales</button>' : ""}</div><div id="report-table"></div><p class="hint report-note" id="report-note"></p>`}`;
+  root.innerHTML = `<form id="report-filter"><div class="report-controls">${choose("preset", "Period", { last7: "Last 7 days", last30: "Last 30 days", last_month: "Last month", ...(!dashboard ? { custom: "Custom dates" } : {}) }, form.preset)}${choose("source", "Data source", { all: "All data", native: "Rei bookings", history: "Imported history" }, form.source || "all")}${!dashboard ? `<label data-custom-date><span>From</span><input type="date" name="from" min="2000-01-01" value="${esc(form.from || "")}"></label><label data-custom-date><span>To</span><input type="date" name="to" min="2000-01-01" value="${esc(form.to || "")}"></label><div class="more-filters" id="report-more">${choose("therapist", "Therapist", withChosen(Object.fromEntries([["", "All therapists"], ...catalogue.therapists.map((t) => [t.id, t.name])]), form.therapist), form.therapist)}${choose("service", "Treatment", withChosen(Object.fromEntries([["", "All treatments"], ...catalogue.services.map((s) => [s.id, `${s.name} · ${s.duration} min`])]), form.service), form.service)}${choose("status", "Status", { all: "All statuses", booked: "Booked", confirmed: "Confirmed", done: "Completed", cancelled: "Cancelled", no_show: "No-show" }, form.status)}${choose("requested", "Client request", { all: "All appointments", yes: "Requested", no: "Not requested" }, form.requested)}${choose("group", "Group by", groups, form.group)}${choose("dayBasis", "Average hours per day", { active: "Days with included treatments", calendar: "All calendar days in period" }, form.dayBasis)}</div>${moreFiltersButton("report-more-toggle", "report-more")}` : ""}<button class="btn" type="submit">Refresh</button></div></form><p class="hint report-period" id="report-period"></p><div id="report-history-dates" class="toolbar" hidden></div><p class="error" id="report-error" role="alert" hidden></p><div id="report-metrics" class="report-metrics"></div>${dashboard && voucherNavigation ? '<div id="report-recent-sales"></div>' : ""}${dashboard ? '<div class="toolbar"><button class="btn" id="open-reports">Open detailed reports</button></div>' : `<div class="toolbar report-view">${choose("view", "View", { summary: "Summary", details: "Appointment list" }, form.view)}<label class="check"><input id="report-bonuses" type="checkbox" ${form.bonuses ? "checked" : ""}>Include bonus columns</label>${!snapshot && ctx.openMonthly ? '<button class="btn" type="button" data-schedule>Save filters as monthly schedule</button>' : ""}<button class="btn" id="report-export" disabled>Export CSV</button></div><div id="report-table"></div><p class="hint report-note" id="report-note"></p>`}`;
   const $ = (id) => root.querySelector("#" + id);
   const filter = $("report-filter");
-  if (importsNavigation)
-    $("report-imports").onclick = () => {
-      if (isCurrent()) ctx.openImports();
-    };
   const vouchers = $("report-recent-sales");
   function voucherOptions({ preset, source, from, to }) {
     return {
@@ -124,6 +130,13 @@ export async function renderReports(ctx, dashboard = false, snapshot = null) {
       $("report-sales-open").onclick = openReport;
     }
     releaseHeight(vouchers);
+  }
+  // A saved monthly report has no filters of its own to come back to.
+  function keepFilters() {
+    if (snapshot) return;
+    if (dashboard) ctx.keepView(dashboardSaved);
+    else
+      ctx.keepView({ ...viewState, bonuses: viewState.bonuses ? "yes" : "no" });
   }
   function datesVisibility() {
     root.querySelectorAll("[data-custom-date]").forEach((el) => {
@@ -211,12 +224,15 @@ export async function renderReports(ctx, dashboard = false, snapshot = null) {
       if (!Array.isArray(list)) continue;
       const select = filter.elements[field],
         selected = select.value;
+      // A saved link can name someone the reports no longer list.
+      if (selected && !list.some(({ id }) => id === selected))
+        list.push({ id: selected, name: "No longer listed", duration: 0 });
       select.innerHTML =
         `<option value="">${label}</option>` +
         list
           .map(
             (item) =>
-              `<option value="${esc(item.id)}">${esc(item.name)}${field === "service" ? ` · ${esc(item.duration)} min` : ""}</option>`,
+              `<option value="${esc(item.id)}">${esc(item.name)}${item.duration ? ` · ${esc(item.duration)} min` : ""}</option>`,
           )
           .join("");
       select.value = selected;
@@ -550,10 +566,10 @@ export async function renderReports(ctx, dashboard = false, snapshot = null) {
   async function load() {
     const seq = clearReport("Loading report…");
     const values = Object.fromEntries(new FormData(filter));
-    if (dashboard) {
-      dashboardPreset = values.preset;
-      dashboardSource = values.source;
-    } else Object.assign(viewState, values);
+    if (dashboard)
+      dashboardSaved = { preset: values.preset, source: values.source };
+    else Object.assign(viewState, values);
+    keepFilters();
     const query = new URLSearchParams(values).toString();
     void loadRecentSales(values, seq);
     try {
@@ -596,20 +612,14 @@ export async function renderReports(ctx, dashboard = false, snapshot = null) {
   datesVisibility();
   if (dashboard) $("open-reports").onclick = () => openDashboardDetails();
   else {
-    if ($("report-vouchers"))
-      $("report-vouchers").onclick = () => {
-        const options =
-          report?.options || Object.fromEntries(new FormData(filter));
-        if (options.preset === "custom" && !filter.reportValidity()) return;
-        const { preset, source, from, to } = options;
-        openVoucherReport({ preset, source, from, to });
-      };
     root.querySelector('[name="view"]').onchange = (e) => {
       viewState.view = e.target.value;
+      keepFilters();
       renderData();
     };
     $("report-bonuses").onchange = (e) => {
       viewState.bonuses = e.target.checked;
+      keepFilters();
       renderData();
     };
     $("report-export").onclick = async () => {
@@ -631,30 +641,12 @@ export async function renderReports(ctx, dashboard = false, snapshot = null) {
   if (snapshot) {
     filter.hidden = true;
     $("report-bonuses").disabled = true;
-  } else if (!dashboard && ctx.openMonthly) {
-    let toolbar = $("report-tools");
-    if (!toolbar) {
-      toolbar = document.createElement("div");
-      toolbar.className = "toolbar";
-      root.prepend(toolbar);
-    }
-    toolbar.insertAdjacentHTML(
-      "afterbegin",
-      '<button class="btn" type="button" data-monthly>Monthly reports</button><button class="btn" type="button" data-schedule>Save filters as monthly schedule</button>' +
-        (ctx.openReportAccess
-          ? '<button class="btn" id="report-access-open" type="button">Google Sheets / API</button>'
-          : ""),
-    );
-    toolbar.querySelector("[data-monthly]").onclick = () => ctx.openMonthly();
-    if (ctx.openReportAccess)
-      toolbar.querySelector("#report-access-open").onclick = () =>
-        ctx.openReportAccess();
-    toolbar.querySelector("[data-schedule]").onclick = () =>
+  } else if (!dashboard && ctx.openMonthly)
+    root.querySelector("[data-schedule]").onclick = () =>
       ctx.openMonthly({
         ...Object.fromEntries(new FormData(filter)),
         bonuses: viewState.bonuses,
       });
-  }
   // The first load measures these empty cards before it removes them, so what
   // stands below them is in place before the numbers arrive.
   if (!snapshot) {

@@ -394,17 +394,20 @@ main {
 }
 .page-top {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: 20px;
+  gap: 12px 28px;
   margin-bottom: 26px;
 }
-.top-meta {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  font-size: 12px;
-  color: var(--muted);
+/* The parts of a page next to its title. On a phone they fill a row of their own,
+   which scrolls sideways when there are more of them than fit. */
+.page-tabs {
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.page-tabs[hidden] {
+  display: none;
 }
 .toolbar {
   display: flex;
@@ -438,7 +441,7 @@ main {
   border-radius: 9px;
   padding: 3px;
 }
-.segments button {
+.segments :is(button, a) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -451,9 +454,15 @@ main {
   color: var(--muted);
   font-size: 12px;
 }
-.segments button.active {
+.segments :is(button, a).active {
   background: var(--calendar-primary-fill, var(--green));
   color: var(--calendar-primary-ink, white);
+}
+.page-tabs a {
+  flex: 1 0 auto;
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
 }
 .calendar-card {
   background: var(--panel);
@@ -1637,11 +1646,6 @@ tr:last-child td {
   main {
     padding: 24px 18px;
   }
-  .top-meta {
-    flex-direction: column;
-    gap: 5px;
-    align-items: end;
-  }
 }
 @media (max-width: 700px) {
   .shell {
@@ -1693,8 +1697,8 @@ tr:last-child td {
   h1 {
     font-size: 29px;
   }
-  .top-meta .badge {
-    font-size: 9px;
+  .page-tabs {
+    flex: 1 0 100%;
   }
   .toolbar > .btn {
     width: 100%;

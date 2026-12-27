@@ -14,6 +14,7 @@
     <!-- Every script the app needs, so that all of them load side by side. -->
     <link rel="modulepreload" href="/first-answers.js" />
     <link rel="modulepreload" href="/navigation.js" />
+    <link rel="modulepreload" href="/page-tabs.js" />
     <link rel="modulepreload" href="/permissions.js" />
     <link rel="modulepreload" href="/permission-sets.js" />
     <link rel="modulepreload" href="/permission-switches.js" />
@@ -271,14 +272,8 @@
           </button>
         </section>
         <header class="page-top">
-          <div>
-            <p class="eyebrow">Rei Thailand Massage</p>
-            <h1 id="page-title">Calendar</h1>
-          </div>
-          <div class="top-meta">
-            <span id="clock"></span
-            ><span class="badge">Development · test</span>
-          </div>
+          <h1 id="page-title">Calendar</h1>
+          <nav id="page-tabs" class="segments page-tabs" hidden></nav>
         </header>
         <p id="app-error" class="error" role="alert" hidden></p>
         <section id="page-content"></section>

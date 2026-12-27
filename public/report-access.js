@@ -1,5 +1,5 @@
 /** Owner-managed report credentials. Secrets live only in this page's current view. */
-export function renderReportAccess({ root, api, esc, stamp, isCurrent, back }) {
+export function renderReportAccess({ root, api, esc, stamp, isCurrent }) {
   let disposed = false,
     sequence = 0,
     busy = false,
@@ -12,8 +12,7 @@ export function renderReportAccess({ root, api, esc, stamp, isCurrent, back }) {
   const current = (version = sequence) =>
     !disposed && root.isConnected && isCurrent() && version === sequence;
   const safe = (value) => esc(String(value ?? ""));
-  root.innerHTML = `<div class="toolbar"><button class="btn" id="report-access-back" type="button">Back to Reports</button></div>
-    <div class="report-access-intro"><h2>Google Sheets / API</h2><p>Read salon reports automatically with a private access key. Keys can read reports only.</p></div>
+  root.innerHTML = `<p class="hint">Read salon reports automatically with a private access key. Keys can read reports only.</p>
     <section class="report-access-panel" aria-labelledby="report-access-create-title">
       <h3 id="report-access-create-title">Create access key</h3>
       <form id="report-access-create" class="report-access-create">
@@ -221,7 +220,6 @@ export function renderReportAccess({ root, api, esc, stamp, isCurrent, back }) {
       }
     }
   }
-  $("report-access-back").onclick = back;
   $("report-access-reload").onclick = load;
   $("report-access-cancel").onclick = cancelConfirmation;
   $("report-access-confirm").onclick = () => {

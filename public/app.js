@@ -108,6 +108,7 @@ import {
   readPageLocation,
   writePageLocation,
 } from "./navigation.js";
+import { pageTabs, voucherReportAddress } from "./page-tabs.js";
 import {
   calendarDayPath,
   dropFirstAnswers,
@@ -221,6 +222,8 @@ let state = {
     page: "calendar",
     date: today(),
     mode: calendarModes[calendarLayoutKey],
+    // The open tab, the period and what is chosen from the lists of the page.
+    view: {},
     ...emptyCalendar(),
     clients: [],
     version: 0,
@@ -757,6 +760,7 @@ async function enterApp(session, { page = null } = {}) {
   $("toast").hidden = true;
   $("toast").textContent = "";
   $("page-content").textContent = "";
+  $("page-tabs").hidden = true;
   $("app-error").hidden = true;
   $("app-error").textContent = "";
   state = {
@@ -859,6 +863,9 @@ const changedPermissions = (session) =>
     $("drawer").open ||
     calendarReschedule?.isActive() ||
     Boolean($("complete-sale"));
+// Gifts in the cart are lost with the page, so leaving them takes a second word.
+const filledCart = () => $("complete-sale")?.disabled === false,
+  leaveCart = () => !filledCart() || window.confirm("Leave this unsaved cart?");
 async function refreshSessionContext() {
   if (!state.user || signingOut) return;
   if (sessionRefreshPromise) return sessionRefreshPromise;
@@ -955,8 +962,32 @@ async function restorePageLocation({ opening = false } = {}) {
   await setPage(route.page, null, {
     replace: true,
     reportId: route.reportId,
+    view: route.view,
     opening,
   });
+}
+// The tabs stay in place while the page below them changes.
+function showPageTabs() {
+  const strip = $("page-tabs"),
+    list = pageTabs(state);
+  strip.hidden = !list.length;
+  strip.setAttribute("aria-label", $("page-title").textContent);
+  strip.replaceChildren(
+    ...list.map(({ id, name, href, current }) => {
+      const link = document.createElement("a");
+      Object.assign(link, { id, href, textContent: name });
+      if (current) {
+        link.className = "active";
+        link.setAttribute("aria-current", "page");
+      }
+      return link;
+    }),
+  );
+  // On a phone the open one can be further along the row.
+  const open = strip.querySelector(".active");
+  if (open)
+    strip.scrollLeft =
+      open.offsetLeft - (strip.clientWidth - open.offsetWidth) / 2;
 }
 async function setPage(page, initialFilters = null, navigation = {}) {
   if (
@@ -971,6 +1002,7 @@ async function setPage(page, initialFilters = null, navigation = {}) {
   historyPreviewCleanup = null;
   disposeCalendarUI();
   state.page = page;
+  state.view = navigation.view || {};
   writePageLocation(
     { ...state, reportId: navigation.reportId },
     navigation.replace,
@@ -980,10 +1012,6 @@ async function setPage(page, initialFilters = null, navigation = {}) {
   $("page-title")
     .closest(".page-top")
     .classList.toggle("calendar-page-top", page === "calendar");
-  $("page-title").parentElement.classList.toggle(
-    "calendar-page-heading",
-    page === "calendar",
-  );
   // A menu opened while the app was loading stays open over its first page.
   const menu = $("drawer-content").querySelector(
     ".mobile-menu-list, .mobile-add-menu, #password-form",
@@ -996,11 +1024,11 @@ async function setPage(page, initialFilters = null, navigation = {}) {
     starred: "Starred",
     dashboard: "Dashboard",
     reports: "Reports",
-    "report-imports": "Imports",
-    "voucher-reports": "Voucher and package sales",
+    "report-imports": "Reports",
+    "voucher-reports": "Reports",
     "voucher-import": "Import gift voucher sales",
     monthly: "Reports",
-    "report-access": "Google Sheets / API",
+    "report-access": "Reports",
     sales: "Sales",
     clients: "Clients",
     "client-transfer": "Client import",
@@ -1016,6 +1044,19 @@ async function setPage(page, initialFilters = null, navigation = {}) {
     .forEach((b) =>
       b.classList.toggle("active", b.dataset.page === mainNavigationPage(page)),
     );
+  showPageTabs();
+  // What the page shows now is what a refresh opens again. Back returns to the
+  // tab before, not through every filter.
+  const shown = state.version,
+    keepView = (view) => {
+      if (state.version !== shown || !state.user) return;
+      const sameTab = view.tab === state.view.tab;
+      state.view = view;
+      writePageLocation(state, sameTab);
+      const vouchers = $("report-vouchers");
+      if (page === "reports" && vouchers)
+        vouchers.href = voucherReportAddress(view);
+    };
   try {
     if (page === "calendar") {
       state.calendarDataDate = null;
@@ -1029,6 +1070,8 @@ async function setPage(page, initialFilters = null, navigation = {}) {
         api,
         esc,
         today,
+        section: state.view.tab,
+        keepView,
         isCurrent: () => state.version === version && !!state.user,
         onOpen: openStarred,
       });
@@ -1041,7 +1084,6 @@ async function setPage(page, initialFilters = null, navigation = {}) {
         esc,
         stamp,
         isCurrent: () => state.version === version && owner(),
-        back: () => setPage("reports"),
       });
     } else if (page === "monthly") {
       const version = state.version;
@@ -1057,7 +1099,6 @@ async function setPage(page, initialFilters = null, navigation = {}) {
           catalogue: state.catalogue,
           isCurrent: () => state.version === version && owner(),
           download: downloadReport,
-          openReports: () => setPage("reports"),
         },
         initialFilters,
         navigation.reportId || null,
@@ -1077,12 +1118,12 @@ async function setPage(page, initialFilters = null, navigation = {}) {
           isCurrent: () => state.version === version && can("reports"),
           download: downloadReport,
           initialFilters,
+          view: state.view,
+          keepView,
           openReports: (filters) => setPage("reports", filters),
           openVoucherReports: (filters) => setPage("voucher-reports", filters),
           ...(owner() && {
-            openImports: () => setPage("report-imports"),
             openMonthly: (filters) => setPage("monthly", filters),
-            openReportAccess: () => setPage("report-access"),
           }),
         },
         page === "dashboard",
@@ -1098,9 +1139,8 @@ async function setPage(page, initialFilters = null, navigation = {}) {
         isCurrent: () => state.version === version && can("reports"),
         download: (query) =>
           downloadReport(query, "/api/reports/vouchers.csv?"),
-        initialFilters,
-        openReports: () => setPage("reports"),
-        ...(owner() && { openImports: () => setPage("report-imports") }),
+        initialFilters: initialFilters || state.view,
+        keepView,
       });
     } else if (page === "report-imports") {
       renderReportImports();
@@ -1127,6 +1167,8 @@ async function setPage(page, initialFilters = null, navigation = {}) {
         stamp,
         today,
         packageRequests,
+        view: state.view,
+        keepView,
         isCurrent: () => state.version === version && operator(),
         showDrawer,
         showStar,
@@ -1190,9 +1232,7 @@ async function setPage(page, initialFilters = null, navigation = {}) {
   }
 }
 function renderReportImports() {
-  $("page-content").innerHTML =
-    `<div class="toolbar"><a class="btn" id="imports-back" href="#page=reports">← Back to Reports</a></div>
-    <div class="cards report-import-cards">
+  $("page-content").innerHTML = `<div class="cards report-import-cards">
       <section class="report-access-panel"><h2>Clients</h2><p class="hint">Bring in client profiles from a CSV.</p><a class="btn" id="client-import" href="#page=client-transfer">Import clients</a></section>
       <section class="report-access-panel"><h2>Appointment history</h2><p class="hint">Review a CSV of past appointments and match it to clients.</p><a class="btn" id="history-preview-open" href="#page=history-preview">Import appointment history</a></section>
       <section class="report-access-panel"><h2>Gift voucher sales</h2><p class="hint">Add historical voucher sales to your reports.</p><a class="btn" id="voucher-import-open" href="#page=voucher-import">Import gift voucher sales</a></section>
@@ -2172,8 +2212,6 @@ function eventHTML(a, r, layout, colours) {
   return `<div class="calendar-event is-native${width < 100 ? " is-overlapping" : ""}" role="button" tabindex="0" data-appointment="${esc(a.id)}" style="top:${calendarTop(a.start)}px;height:${calendarHeight(a.duration, 3)}px;left:calc(${left}% + 3px);width:calc(${width}% - 6px);--service:${esc(calendarTreatmentColour(a.color))}" ${label}>${calendarEventContent(a, { client, markers, meta: `${dot}<span class="event-room">${esc(resource)}</span>` })}</div>`;
 }
 function updateClock() {
-  const p = dateParts();
-  $("clock").textContent = `${p.hour}:${p.minute} · Belgrade`;
   if ($("calendar-today-floating"))
     $("calendar-today-floating").hidden =
       state.date === today() || !!calendarReschedule?.isActive();
@@ -4279,7 +4317,8 @@ $("mobile-more").onclick = mobileMenu;
 $("mobile-add").onclick = mobileAddMenu;
 document.addEventListener("click", (event) => {
   const button = event.target.closest?.("[data-mobile-page]");
-  if (button && state.user) void setPage(button.dataset.mobilePage);
+  if (button && state.user && leaveCart())
+    void setPage(button.dataset.mobilePage);
 });
 window.addEventListener("resize", scheduleCalendarLayoutSync);
 for (const eventName of ["pointerup", "pointercancel"])
@@ -4289,7 +4328,15 @@ for (const eventName of ["pointerup", "pointercancel"])
 mobileCalendarMedia.addEventListener("change", scheduleCalendarLayoutSync);
 document
   .querySelectorAll("nav [data-page]")
-  .forEach((b) => (b.onclick = () => setPage(b.dataset.page)));
+  .forEach((b) => (b.onclick = () => leaveCart() && setPage(b.dataset.page)));
+$("page-tabs").onclick = (event) => {
+  const tab = event.target.closest("a");
+  if (!tab || event.metaKey || event.ctrlKey || event.shiftKey) return;
+  // The address of the open tab is no news for the browser: start it afresh.
+  if (tab.hash !== location.hash) return;
+  event.preventDefault();
+  if (leaveCart()) restorePageLocation().catch(showAppError);
+};
 window.addEventListener("focus", () => {
   if (state.user) refreshSessionContext().catch(showAppError);
 });
@@ -4300,7 +4347,11 @@ document.addEventListener("visibilitychange", () => {
 setInterval(updateClock, 15000);
 // Links and the Back button work while the first page is still loading.
 window.addEventListener("hashchange", () => {
+  if (!leaveCart()) return writePageLocation(state);
   void restorePageLocation().catch(showAppError);
+});
+window.addEventListener("beforeunload", (event) => {
+  if (filledCart()) event.preventDefault();
 });
 try {
   await enterApp(await api("/session"));
