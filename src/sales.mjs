@@ -488,6 +488,9 @@ ORDER BY s.created_at DESC,v.id DESC LIMIT 10001`,
     }));
   const visible =
     today || view === "all" ? rows : rows.filter((v) => v.netSaleCents > 0);
+  // A complete code leads the list, however many other vouchers contain it.
+  const exact = visible.findIndex((v) => v.code === q.toUpperCase());
+  if (exact > 0) visible.unshift(...visible.splice(exact, 1));
   const result = {
     vouchers: exporting ? visible : visible.slice(page * 50, page * 50 + 50),
     count: visible.length,

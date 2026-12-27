@@ -659,6 +659,47 @@ test("Sales Worker + D1: atomic checkout, immutable gifts and independently addr
         2,
       );
 
+      // A complete code leads the list, also when more vouchers than fit on
+      // one page contain it.
+      const later = new Date(Date.parse(past) + 86400000).toISOString();
+      await db.batch([
+        db
+          .prepare(
+            `INSERT INTO sales(id,reference,request_id,request_hash,buyer_name,buyer_email,payment_method,payment_reference,total_cents,created_by,created_at)
+        VALUES('later-sale','LATER-REFERENCE','later-checkout','later-hash','','','card','',5100000,'owner',?)`,
+          )
+          .bind(later),
+        ...Array.from({ length: 51 }, (_, index) =>
+          db
+            .prepare(
+              `INSERT INTO gift_vouchers(id,sale_id,code,kind,service_name,price_cents,recipient_name,sender_name,message,design_json,issued_at)
+        VALUES(?,'later-sale',?,'amount','Custom amount',100000,?,'','',?,?)`,
+            )
+            .bind(
+              "later-voucher-" + index,
+              "R-LATER-" + index,
+              `For ${code} ${index}`,
+              JSON.stringify(DEFAULT_DESIGN),
+              later,
+            ),
+        ),
+      ]);
+      for (const [q, role] of [
+        [code, "reception"],
+        [code.toLowerCase(), "reception"],
+        [closedCode, "reception"],
+        [code, "owner"],
+      ]) {
+        const { data } = await request(
+          "/sales/vouchers?" + new URLSearchParams({ q, view: "all" }),
+          role,
+        );
+        assert.equal(data.vouchers[0].code, q.toUpperCase(), `${role}: ${q}`);
+      }
+      const crowded = await search(code);
+      assert.equal(crowded.count, 52);
+      assert.equal(crowded.vouchers.length, 50);
+
       // The sale itself belongs to its own day.
       assert.equal((await asReception("/sales/orders/old-sale")).status, 404);
       const open = await asReception("/sales/vouchers/old-voucher");
