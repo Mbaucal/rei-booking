@@ -7,6 +7,7 @@ import { Log, LogLevel, Miniflare, convertV4MiniflareOptions } from "miniflare";
 import * as page from "../public/permissions.js";
 import { ACCOUNT_PERMISSIONS_SCHEMA } from "../src/account-access-schema.mjs";
 import {
+  PERMISSION_NEEDS,
   RECEPTION_PERMISSIONS,
   can,
   permissionsInput,
@@ -52,8 +53,14 @@ test("the page and the server agree on every permission", () => {
     Object.entries(page.receptionPermissions),
     Object.entries(RECEPTION_PERMISSIONS),
   );
-  for (const role of ["owner", "reception", "therapist"])
-    for (const permissions of [undefined, all(true), all(false)])
+  assert.deepEqual(page.permissionNeeds, PERMISSION_NEEDS);
+  for (const role of ["owner", "reception", "therapist", "starred"])
+    for (const permissions of [
+      undefined,
+      all(true),
+      all(false),
+      ...KEYS.map((key) => ({ ...all(true), [key]: false })),
+    ])
       for (const key of [...KEYS, "unknown"]) {
         const user = { role, permissions };
         assert.equal(page.can(user, key), can(user, key), `${role} ${key}`);
@@ -74,18 +81,36 @@ test("a choice the owner never made follows the usual permissions", () => {
   );
   for (const key of KEYS) {
     assert.equal(can({ role: "owner" }, key), true);
-    assert.equal(can({ role: "therapist" }, key), false);
-    assert.equal(
-      can({ role: "therapist", permissions: all(true) }, key),
-      false,
-    );
+    for (const role of ["therapist", "starred"]) {
+      assert.equal(can({ role }, key), false);
+      assert.equal(can({ role, permissions: all(true) }, key), false);
+    }
     assert.equal(can({ role: "reception" }, key), RECEPTION_PERMISSIONS[key]);
     for (const value of [true, false])
       assert.equal(
-        can({ role: "reception", permissions: { [key]: value } }, key),
+        can(
+          { role: "reception", permissions: { ...all(true), [key]: value } },
+          key,
+        ),
         value,
       );
+    // On its own a choice counts only when it needs no other one.
+    assert.equal(
+      can(
+        { role: "reception", permissions: { ...all(false), [key]: true } },
+        key,
+      ),
+      !PERMISSION_NEEDS[key],
+    );
   }
+  // Without the calendar there are no bookings, and so no prices either.
+  assert.equal(
+    can(
+      { role: "reception", permissions: { ...all(true), calendar: false } },
+      "prices",
+    ),
+    false,
+  );
   for (const invalid of [
     null,
     [],
@@ -136,6 +161,7 @@ test("The owner's choices for reception on the real Worker + D1", async (t) => {
     ["owner", "owner"],
     ["desk", "reception"],
     ["evening", "reception"],
+    ["second", "reception"],
   ]) {
     const raw = token(),
       csrf = token(),
@@ -461,6 +487,59 @@ test("The owner's choices for reception on the real Worker + D1", async (t) => {
   // Each entry lists what one permission opens: [method, address, body, answer].
   // The bodies are made for each try, since most of them can be used only once.
   const opens = {
+    calendar: async () => [
+      ["GET", `/appointments?from=${today}&to=${today}`],
+      ["GET", `/calendar-blocks?from=${today}&to=${today}`],
+    ],
+    bookings: async () => {
+      const saved = await book("owner", {}),
+        done = await book("owner", {
+          date: today,
+          start: pastStart(),
+          status: "done",
+        }),
+        sold = await voucher();
+      return [
+        ["POST", "/appointments", booking({}), 201],
+        ["PUT", `/appointments/${saved.id}`, { ...saved, note: "Fictional" }],
+        [
+          "POST",
+          "/calendar-blocks",
+          {
+            date: coming(),
+            start: 600,
+            duration: 60,
+            resourceType: "therapist",
+            resourceId: therapistId,
+            bed: null,
+            title: "Fictional break",
+            blocksAvailability: true,
+          },
+          201,
+        ],
+        [
+          "GET",
+          `/packages/eligible?clientId=${clientId}&serviceId=${serviceId}&duration=60`,
+        ],
+        ["GET", `/sales/voucher-lookup?code=${sold.code}`],
+        ["GET", `/sales/redemption-appointments?date=${today}`],
+        ["GET", `/sales/appointments/${done.id}`],
+        [
+          "POST",
+          "/sales/redemptions",
+          {
+            requestId: randomUUID(),
+            voucherId: sold.id,
+            voucherCode: sold.code,
+            appointmentId: done.id,
+            appointmentVersion: done.version,
+            appliedCents: 100000,
+            confirmed: true,
+          },
+          201,
+        ],
+      ];
+    },
     earlierDays: async () => {
       const past = await book("owner", { date: yesterday, start: pastStart() }),
         sold = await soldPackage(),
@@ -498,6 +577,22 @@ test("The owner's choices for reception on the real Worker + D1", async (t) => {
           201,
         ],
         ["PUT", `/appointments/${saved.id}`, { ...saved, netCents: 1 }],
+      ];
+    },
+    clients: async () => {
+      const { id } = await send(
+        "owner",
+        "POST",
+        "/clients",
+        { name: "Fictional " + randomUUID() },
+        201,
+      );
+      return [
+        ["GET", `/clients/${id}`],
+        ["GET", `/clients/${id}/history`],
+        ["POST", "/clients", { name: "Fictional newcomer" }, 201],
+        ["PUT", `/clients/${id}`, { name: "Fictional name", version: 1 }],
+        ["PUT", `/photos/clients/${id}`, { version: 0, data: null }],
       ];
     },
     vouchers: async () => {
@@ -559,6 +654,18 @@ test("The owner's choices for reception on the real Worker + D1", async (t) => {
       ["GET", `/sales/vouchers?from=${yesterday}&to=${today}`],
       ["GET", "/sales/vouchers.csv"],
     ],
+    stars: async () => {
+      const [visitToStar, sold, pack] = [
+        await book("owner", {}),
+        await voucher(),
+        await soldPackage(),
+      ];
+      return [
+        ["PUT", `/appointments/${visitToStar.id}/star`, { starred: true }],
+        ["PUT", `/sales/vouchers/${sold.id}/star`, { starred: true }],
+        ["PUT", `/packages/${pack.id}/star`, { starred: true }],
+      ];
+    },
     treatments: async () => {
       const id = (
         await send(
@@ -626,19 +733,26 @@ test("The owner's choices for reception on the real Worker + D1", async (t) => {
     (start) => () =>
       (start += 60)
   )(540);
-  // These two open nothing while neither vouchers nor packages are allowed.
+  // These open something only beside the permissions of what they belong to.
   const needs = {
+    bookings: { calendar: true },
+    prices: { calendar: true, bookings: true },
+    earlierDays: { calendar: true, bookings: true, packages: true },
     refunds: { vouchers: true, packages: true },
     salesHistory: { vouchers: true, packages: true },
-    earlierDays: { packages: true },
+    stars: { calendar: true, vouchers: true, packages: true },
   };
   const subject = {
+    calendar: /no access to the calendar/,
+    bookings: /no access to adding or changing bookings/,
     earlierDays: /no access to earlier days/,
     prices: /cannot change prices/,
+    clients: /no access to the client list/,
     vouchers: /no access to gift voucher sales/,
     packages: /no access to massage package sales/,
     refunds: /no access to voids and refunds/,
     salesHistory: /no access to earlier sales and totals/,
+    stars: /no access to stars/,
     treatments: /no access to changing treatments/,
     teamHours: /no access to working hours/,
     reports: /no access to reports/,
@@ -664,11 +778,16 @@ test("The owner's choices for reception on the real Worker + D1", async (t) => {
     );
 
   await t.test(
-    "the daily work at the desk never depends on a permission",
+    "bookings and clients are all that the daily work at the desk needs",
     async () => {
       const sold = await voucher(),
         pack = await soldPackage();
-      await allow(all(false));
+      await allow({
+        ...all(false),
+        calendar: true,
+        bookings: true,
+        clients: true,
+      });
       await send("desk", "GET", "/catalogue");
       await send("desk", "GET", "/clients?q=Fictional");
       const card = await send("desk", "GET", `/clients/${clientId}`);
@@ -740,7 +859,7 @@ test("The owner's choices for reception on the real Worker + D1", async (t) => {
       assert.equal(byPackage.payment.applied, true);
       const visitToday = await book("owner", {
         date: today,
-        start: 600,
+        start: pastStart(),
         status: "done",
       });
       const found = await send(
@@ -813,7 +932,7 @@ test("The owner's choices for reception on the real Worker + D1", async (t) => {
       vouchers: await send("desk", "GET", "/sales/vouchers?view=all"),
       packages: (await send("desk", "GET", "/packages")).packages,
     });
-    const desk = { vouchers: true, packages: true };
+    const desk = { vouchers: true, packages: true, stars: true };
     await allow({ ...all(false), ...desk });
     const limited = await lists();
     assert.equal(Object.hasOwn(limited.vouchers, "totalCents"), false);
@@ -909,7 +1028,7 @@ test("The owner's choices for reception on the real Worker + D1", async (t) => {
         { name: "Another name" },
         { active: false },
         { bonus: { mode: "none" } },
-        { photo: { version: 0, jpeg: null } },
+        { photo: { version: 0, data: null } },
       ]) {
         const { error } = await send(
           "desk",
@@ -952,12 +1071,14 @@ test("The owner's choices for reception on the real Worker + D1", async (t) => {
     await allow(all(true));
     for (const [method, path, body] of [
       ["GET", "/users"],
+      ["GET", "/permissions"],
+      ["POST", "/permissions", { name: "Mine", permissions: all(true) }],
       ["POST", "/users", { login: "someone.new", role: "owner" }],
       ["PUT", "/users/evening", { version: 1, password: PASSWORD }],
       ["PUT", "/users/evening/active", { active: false }],
       ["GET", `/therapists/${therapistId}/access`],
       ["PUT", `/therapists/${therapistId}/bonus`, { mode: "none" }],
-      ["PUT", `/photos/therapists/${therapistId}`, { version: 0, jpeg: null }],
+      ["PUT", `/photos/therapists/${therapistId}`, { version: 0, data: null }],
       ["POST", "/account-preview", { userId: "evening" }],
       ["GET", "/audit"],
       ["GET", "/clients/export.csv"],
@@ -978,15 +1099,210 @@ test("The owner's choices for reception on the real Worker + D1", async (t) => {
       await send("desk", method, path, body, 403);
   });
 
+  const named = async (id) =>
+    (await send("owner", "GET", "/permissions")).permissions.find(
+      (permission) => permission.id === id,
+    );
+  const give = async (permissionId, id = "desk", extra = {}) =>
+    (
+      await send("owner", "PUT", `/users/${id}`, {
+        version: (await account(id)).version,
+        permissionId,
+        ...extra,
+      })
+    ).account;
+
+  await t.test("the owner makes a permission with its own name", async () => {
+    assert.deepEqual(await send("owner", "GET", "/permissions"), {
+      permissions: [],
+    });
+    const make = (body, status) =>
+      send("owner", "POST", "/permissions", body, status);
+    const { permission } = await make(
+      { name: "  Vikend   recepcija ", permissions: { packages: false } },
+      201,
+    );
+    assert.deepEqual(permission, {
+      id: permission.id,
+      name: "Vikend recepcija",
+      // What the owner did not touch is as for the usual reception.
+      permissions: { ...RECEPTION_PERMISSIONS, packages: false },
+      version: 1,
+      accounts: 0,
+    });
+    for (const [body, status] of [
+      [{ name: "", permissions: { packages: false } }, 400],
+      [{ name: "x".repeat(61), permissions: { packages: false } }, 400],
+      [{ name: 5, permissions: { packages: false } }, 400],
+      [{ permissions: { packages: false } }, 400],
+      [{ name: "Another" }, 400],
+      [{ name: "Another", permissions: {} }, 400],
+      [{ name: "Another", permissions: { accounts: true } }, 400],
+      [{ name: "Another", permissions: { packages: "no" } }, 400],
+      // A name says who somebody is, so none may be there twice.
+      [{ name: "vikend RECEPCIJA", permissions: { packages: false } }, 409],
+      [{ name: "Reception", permissions: { packages: false } }, 409],
+      [{ name: "OWNER", permissions: { packages: false } }, 409],
+      [{ name: "Starred only", permissions: { packages: false } }, 409],
+    ])
+      await make(body, status);
+    const other = (
+      await make({ name: "Čuvar", permissions: { calendar: false } }, 201)
+    ).permission;
+    await make({ name: "čuvar", permissions: { calendar: false } }, 409);
+    const list = (await send("owner", "GET", "/permissions")).permissions;
+    assert.deepEqual(
+      list.map(({ name }) => name),
+      ["Čuvar", "Vikend recepcija"],
+    );
+    const { after_json, actor_id } = await sql(
+      "SELECT * FROM audit_log WHERE entity='permission' AND entity_id=? AND action='create'",
+      permission.id,
+    ).first();
+    assert.equal(actor_id, "owner");
+    assert.deepEqual(JSON.parse(after_json), {
+      name: permission.name,
+      permissions: permission.permissions,
+    });
+    await send(
+      "owner",
+      "DELETE",
+      `/permissions/${other.id}`,
+      { version: 2 },
+      409,
+    );
+    await send("owner", "DELETE", `/permissions/${other.id}`, { version: 1 });
+    for (const method of ["PUT", "DELETE"])
+      await send(
+        "owner",
+        method,
+        `/permissions/${other.id}`,
+        { version: 1, name: "Again", permissions: { calendar: true } },
+        404,
+      );
+    await send("owner", "PATCH", `/permissions/${permission.id}`, {}, 405);
+  });
+
+  await t.test(
+    "whoever has the permission follows it at once, without a new sign-in",
+    async () => {
+      const [{ id, permissions }] = (await send("owner", "GET", "/permissions"))
+        .permissions;
+      const own = (await allow({ ...all(false), reports: true })).permissions;
+      const session = async (who) => (await send(who, "GET", "/session")).user;
+      const given = await give(id);
+      assert.equal(given.permissionId, id);
+      assert.equal(given.permissionName, "Vikend recepcija");
+      // The account keeps its own choice for the day it is needed again.
+      assert.deepEqual(given.permissions, own);
+      assert.deepEqual(await session("desk"), {
+        id: "desk",
+        name: "Fictional desk",
+        role: "reception",
+        therapistId: null,
+        permissions,
+        permissionName: "Vikend recepcija",
+      });
+      await send("desk", "GET", "/sales/vouchers");
+      await send("desk", "GET", "/packages", null, 403);
+      await send(
+        "desk",
+        "GET",
+        "/reports/appointments?preset=today",
+        null,
+        403,
+      );
+
+      await give(id, "second");
+      assert.equal((await named(id)).accounts, 2);
+      const change = (body, status) =>
+        send("owner", "PUT", `/permissions/${id}`, body, status);
+      const { permission: changed } = await change({
+        version: 1,
+        name: "Vikend",
+        permissions: { packages: true, vouchers: false },
+      });
+      assert.deepEqual(changed, {
+        id,
+        name: "Vikend",
+        permissions: { ...permissions, packages: true, vouchers: false },
+        version: 2,
+        accounts: 2,
+      });
+      for (const who of ["desk", "second"]) {
+        const user = await session(who);
+        assert.equal(user.permissionName, "Vikend");
+        assert.deepEqual(user.permissions, changed.permissions);
+        await send(who, "GET", "/packages");
+        await send(who, "GET", "/sales/vouchers", null, 403);
+      }
+      // A page with the older permission must not undo the newer one.
+      await change(
+        { version: 1, name: "Vikend", permissions: { reports: true } },
+        409,
+      );
+      // Its own name is not in the way of a change.
+      await change({
+        version: 2,
+        name: "vikend",
+        permissions: { stars: false },
+      });
+      assert.equal((await named(id)).name, "vikend");
+      const audit = await sql(
+        "SELECT * FROM audit_log WHERE entity='permission' AND entity_id=? AND action='update' ORDER BY id",
+        id,
+      ).first();
+      assert.equal(JSON.parse(audit.before_json).name, "Vikend recepcija");
+      assert.equal(JSON.parse(audit.after_json).name, "Vikend");
+
+      // A change of the account that says nothing about its permission keeps it.
+      const kept = await send("owner", "PUT", "/users/desk", {
+        version: (await account()).version,
+        name: "Fictional desk",
+      });
+      assert.equal(kept.account.permissionId, id);
+
+      // It cannot disappear from under the people who have it.
+      const { version } = await named(id);
+      const { error } = await send(
+        "owner",
+        "DELETE",
+        `/permissions/${id}`,
+        { version },
+        409,
+      );
+      assert.match(error, /Give them another one first/);
+      await assert.rejects(
+        give("no-such-permission"),
+        /400 !== 200|Choose one of your permissions/,
+      );
+      const back = await give(null);
+      assert.equal(back.permissionId, null);
+      assert.equal(back.permissionName, null);
+      const usual = await session("desk");
+      assert.equal(usual.permissionName, null);
+      assert.deepEqual(usual.permissions, own);
+      // Only a reception account can have one; with another role it goes back.
+      assert.equal(
+        (await give(id, "second", { role: "therapist", therapistId }))
+          .permissionId,
+        null,
+      );
+      await send("owner", "DELETE", `/permissions/${id}`, { version });
+      assert.deepEqual(
+        (await send("owner", "GET", "/permissions")).permissions,
+        [],
+      );
+    },
+  );
+
   await t.test("View as member follows the chosen permissions", async () => {
-    await allow({ ...all(false), earlierDays: true });
+    const chosen = { ...all(false), calendar: true, earlierDays: true };
+    await allow(chosen);
     const session = await send("owner", "POST", "/account-preview", {
       userId: "desk",
     });
-    assert.deepEqual(session.user.permissions, {
-      ...all(false),
-      earlierDays: true,
-    });
+    assert.deepEqual(session.user.permissions, chosen);
     assert.deepEqual(
       (await send("owner", "GET", "/session")).user.permissions,
       session.user.permissions,

@@ -2,7 +2,6 @@ import { reportAccessRoutes, performanceApi } from "./report-access.mjs";
 import { loadPerformanceReport } from "./report-data.mjs";
 import { firstOpenDay, requireOpenDays } from "./reception-days.mjs";
 import { can, requirePermission } from "./permissions.mjs";
-import { ensureAccountAccessSchema } from "./account-access-schema.mjs";
 import {
   loginIdentifier,
   accountSession,
@@ -731,7 +730,6 @@ async function routes(request, env) {
     accountAccess(db, { tokenHash }),
   ]);
   Object.assign(principal, access);
-  await ensureAccountAccessSchema(db);
   const effective = await resolveAccountPreview(db, principal, savedPreview);
   const user = effective.user;
   if (

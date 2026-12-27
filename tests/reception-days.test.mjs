@@ -3,6 +3,7 @@ import { readFile, readdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import test from "node:test";
 import { Log, LogLevel, Miniflare, convertV4MiniflareOptions } from "miniflare";
+import { RECEPTION_PERMISSIONS } from "../src/permissions.mjs";
 import { firstOpenDay, requireOpenDays } from "../src/reception-days.mjs";
 import { belgradeToday, shiftDate } from "../src/reports.mjs";
 import { digest, token } from "../src/security.mjs";
@@ -10,7 +11,10 @@ import { readPageLocation } from "../public/navigation.js";
 
 const ORIGIN = "https://reception-days.test";
 const reception = { role: "reception" },
-  withEarlierDays = { role: "reception", permissions: { earlierDays: true } };
+  withEarlierDays = {
+    role: "reception",
+    permissions: { ...RECEPTION_PERMISSIONS, earlierDays: true },
+  };
 
 function statements(sql) {
   const result = [];

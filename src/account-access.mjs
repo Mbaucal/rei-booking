@@ -92,15 +92,17 @@ export const accountSession = (
   mustChangePassword: preview ? false : !!principal.must_change_password,
   preview,
 });
-// Needs only the account or its sign-in token, so both can be read together.
+// Needs only the account or its sign-in token, so both can be read together. The
+// tables come first: a server that has not seen them yet would take an account
+// with "Starred only" for a usual reception account.
 export async function accountAccess(db, { userId = null, tokenHash = null }) {
-  const saved = (await databaseObjects(db)).has("account_permissions"),
-    row = await one(
-      db,
-      `SELECT u.role${saved ? "," + ACCESS : ""} FROM users u ${saved ? ACCESS_JOIN : ""} WHERE u.id=COALESCE(?,(SELECT user_id FROM sessions WHERE token_hash=?))`,
-      userId,
-      tokenHash,
-    );
+  await ensureAccountAccessSchema(db);
+  const row = await one(
+    db,
+    `SELECT u.role,${ACCESS} FROM users u ${ACCESS_JOIN} WHERE u.id=COALESCE(?,(SELECT user_id FROM sessions WHERE token_hash=?))`,
+    userId,
+    tokenHash,
+  );
   return row ? accessOf(row) : {};
 }
 export async function savedAccountPreview(db, tokenHash) {
@@ -395,8 +397,8 @@ async function saveAccount(db, principal, body, id = null) {
     const marker = token(),
       guard =
         "EXISTS(SELECT 1 FROM account_access_versions WHERE user_id=? AND mutation_token=?)",
-      // New permissions apply at once. Only a new login, role, profile, status
-      // or password asks the person to sign in again.
+      // New permissions apply at once. Only a new name, login, role, profile,
+      // status or password asks the person to sign in again.
       staysSignedIn =
         !replacingPassword &&
         access.starred_only === (before.starred_only ?? 0) &&
