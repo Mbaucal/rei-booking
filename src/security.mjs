@@ -55,6 +55,10 @@ export const publicUser = (user) => ({
   name: user.name,
   role: user.role,
   therapistId: user.therapist_id,
+  ...(user.role === "reception" && {
+    permissions: user.permissions,
+    permissionName: user.permissionName ?? null,
+  }),
 });
 export function requireRole(user, ...roles) {
   if (!roles.includes(user.role))

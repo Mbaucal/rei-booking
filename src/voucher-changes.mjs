@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { fail, digest } from "./security.mjs";
+import { requirePermission } from "./permissions.mjs";
+import { moveStarStatements } from "./stars.mjs";
 import { characters, text, integer, isoDate } from "./domain.mjs";
 import { belgradeToday } from "./reports.mjs";
 import {
@@ -61,6 +63,7 @@ export async function changeVoucher(db, user, id, body, validateDesign) {
   const kind = body.kind;
   if (!["void", "refund", "replaced"].includes(kind))
     fail(400, "Choose Void, Refund or Correct details.");
+  if (kind !== "replaced") requirePermission(user, "refunds");
   const requestId = text(body.requestId, 100, "request identifier");
   if (!/^[a-zA-Z0-9_-]{16,100}$/.test(requestId))
     fail(400, "Start a new voucher action.");
@@ -166,9 +169,14 @@ export async function changeVoucher(db, user, id, body, validateDesign) {
         user.id,
         new Date().toISOString(),
       );
-    if (automatic) {
-      await db.batch([reserveVoucherCode(db), query]);
-    } else await query.run();
+    // The corrected voucher is the same gift, so it keeps the star.
+    await db.batch([
+      ...(automatic ? [reserveVoucherCode(db)] : []),
+      query,
+      ...(replacing
+        ? moveStarStatements(db, "voucher", id, entry.replacement_id)
+        : []),
+    ]);
   } catch (error) {
     const old = await replay();
     if (old) return response(old, true);

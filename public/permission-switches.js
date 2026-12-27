@@ -1,0 +1,128 @@
+import { can, permissionNeeds, receptionPermissions } from "./permissions.js";
+
+// The switches of an account and of a permission made by the owner: the same
+// choices, with the same words.
+const groups = [
+  [
+    "Calendar",
+    [
+      [
+        "calendar",
+        "Calendar",
+        "See the schedule with clients, therapists and rooms.",
+      ],
+      [
+        "bookings",
+        "Add and change bookings",
+        "Book, move and cancel, block time, and take vouchers and packages as payment.",
+      ],
+      [
+        "prices",
+        "Change prices and discounts",
+        "When off, a booking takes its price from the treatment list.",
+      ],
+      [
+        "earlierDays",
+        "Earlier days",
+        "Open and correct days before today, and see clients’ earlier visits.",
+      ],
+    ],
+  ],
+  [
+    "Clients",
+    [
+      [
+        "clients",
+        "Client list",
+        "Open client profiles with contacts, notes and visits, and add clients.",
+      ],
+    ],
+  ],
+  [
+    "Sales",
+    [
+      [
+        "vouchers",
+        "Gift vouchers",
+        "Sell, find, send and correct vouchers, and edit their design.",
+      ],
+      [
+        "packages",
+        "Massage packages",
+        "Sell packages, share them and record visits.",
+      ],
+      [
+        "refunds",
+        "Void and refund",
+        "Take back a sold voucher or package, with a reason.",
+      ],
+      [
+        "salesHistory",
+        "Earlier sales and totals",
+        "See every earlier sale, finished packages and how much was sold.",
+      ],
+    ],
+  ],
+  [
+    "Salon",
+    [
+      [
+        "stars",
+        "Stars",
+        "See and set the star that shows something to a “Starred only” account.",
+      ],
+      [
+        "treatments",
+        "Edit treatments",
+        "Add treatments and change their duration, price and colour.",
+      ],
+      [
+        "teamHours",
+        "Working hours and days off",
+        "Change when each team member works.",
+      ],
+      [
+        "reports",
+        "Reports",
+        "See and download earnings and bonuses for any period.",
+      ],
+    ],
+  ],
+];
+const keys = Object.keys(receptionPermissions);
+
+export const permissionSwitches = (chosen = receptionPermissions) =>
+  groups
+    .map(
+      ([title, items]) =>
+        `<fieldset class="permission-group"><legend>${title}</legend>${items
+          .map(
+            ([key, label, hint]) =>
+              `<label class="permission"><strong id="permission-${key}">${label}</strong><input type="checkbox" role="switch" name="${key}" aria-labelledby="permission-${key}" aria-describedby="permission-${key}-hint" ${chosen[key] ? "checked" : ""}><span class="hint" id="permission-${key}-hint">${hint}</span></label>`,
+          )
+          .join("")}</fieldset>`,
+    )
+    .join("");
+
+export const readPermissionSwitches = (form) =>
+  Object.fromEntries(keys.map((key) => [key, form.elements[key].checked]));
+
+/**
+ * Without the calendar there is nothing to book, and without vouchers and
+ * packages nothing to refund. Such a choice is kept, and counts again together
+ * with the one it needs.
+ */
+export function updatePermissionSwitches(form, busy = false) {
+  const user = { role: "reception", permissions: readPermissionSwitches(form) };
+  for (const [key, needed] of Object.entries(permissionNeeds))
+    form.elements[key].disabled =
+      busy || !needed.some((other) => can(user, other));
+}
+
+/** What a permission opens, in the words of its switches. */
+export function permissionNames(permissions) {
+  const user = { role: "reception", permissions };
+  return groups.flatMap(([, items]) =>
+    items.filter(([key]) => can(user, key)).map(([, label]) => label),
+  );
+}

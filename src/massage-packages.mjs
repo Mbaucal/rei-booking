@@ -1,18 +1,29 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { characters, integer, isoDate, text } from "./domain.mjs";
 import { ensureMassagePackageSchema } from "./massage-package-schema.mjs";
+import { can, requirePermission } from "./permissions.mjs";
 import { firstOpenDay, requireOpenDays } from "./reception-days.mjs";
 import { belgradeMidnight, belgradeToday } from "./reports.mjs";
-import { digest, HttpError, fail, readJSON, requireRole } from "./security.mjs";
+import { digest, HttpError, fail, readJSON } from "./security.mjs";
+import {
+  changeStar,
+  ensureStarSchema,
+  newStar,
+  starColumn,
+  starStatements,
+  starView,
+} from "./stars.mjs";
 
 export { ensureMassagePackageSchema };
 export const DEFAULT_MASSAGE_PACKAGE_NAME = "10-massage package";
 const packageSize = 10;
 const paymentMethods = ["cash", "card", "bank_transfer", "other"];
-const packageName = `COALESCE(n.name,'${DEFAULT_MASSAGE_PACKAGE_NAME}') AS name`;
+export const packageName = `COALESCE(n.name,'${DEFAULT_MASSAGE_PACKAGE_NAME}') AS name`;
 const nameJoin = "LEFT JOIN massage_package_names n ON n.package_id=p.id";
-const packageSelect = `SELECT p.*,c.name AS buyer_name,sale.amount_cents,sale.payment_method,sale.sold_on,
- ${packageName},closed.voided,closed.refund_cents,COALESCE(closed.units,0) AS closed_units,
+export const packageSelect = (
+  user,
+) => `SELECT p.*,c.name AS buyer_name,sale.amount_cents,sale.payment_method,sale.sold_on,
+ ${packageName},closed.voided,closed.refund_cents,COALESCE(closed.units,0) AS closed_units${starColumn(user, "package", "p.id")},
  (SELECT json_group_array(json_object('id',service_id,'duration',duration)) FROM (
   SELECT service_id,duration FROM massage_package_services WHERE package_id=p.id ORDER BY service_id
  )) AS services,
@@ -43,7 +54,7 @@ const usesSelect = `SELECT m.id AS id,m.client_id AS clientId,c.name AS clientNa
  JOIN clients c ON c.id=m.client_id WHERE m.package_id=?
  ORDER BY date,id`;
 
-function packageView(row) {
+export function packageView(row) {
   const services = JSON.parse(row.services);
   return {
     id: row.id,
@@ -68,14 +79,15 @@ function packageView(row) {
     voided: Boolean(row.voided),
     refundedCents: row.refund_cents ?? 0,
     closedUnits: row.closed_units,
+    ...starView(row),
   };
 }
-// Reception works with the packages still in use: massages left, booked from
-// today on, or sold or closed today. Finished ones are history, for the owner.
+// An account without access to earlier sales works with the packages still in
+// use: massages left, booked from today on, or sold or closed today.
 function packageScope(user) {
-  const first = firstOpenDay(user);
-  if (!first) return { where: "1", values: [] };
-  const start = belgradeMidnight(first);
+  if (can(user, "salesHistory")) return { where: "1", values: [] };
+  const first = belgradeToday(),
+    start = belgradeMidnight(first);
   return {
     where: `(p.remaining>0 OR p.created_at>=? OR EXISTS (
   SELECT 1 FROM massage_package_changes c WHERE c.package_id=p.id AND c.created_at>=?
@@ -88,21 +100,25 @@ function packageScope(user) {
     values: [start, start, first, first],
   };
 }
-// Earlier visits are counted for reception, without their dates and names.
+// Visits of days that are closed to the account are only counted, without their
+// dates and names.
 function packageRecord(user, uses, changes) {
   const first = firstOpenDay(user);
-  if (!first) return { uses, changes };
   return {
-    uses: uses.filter((use) => use.date >= first),
-    earlierUses: uses.filter((use) => use.consumesUse && use.date < first)
-      .length,
-    changes: changes.map(({ actorName, ...change }) => change),
+    uses: first ? uses.filter((use) => use.date >= first) : uses,
+    ...(first && {
+      earlierUses: uses.filter((use) => use.consumesUse && use.date < first)
+        .length,
+    }),
+    changes: can(user, "salesHistory")
+      ? changes
+      : changes.map(({ actorName, ...change }) => change),
   };
 }
-async function readPackage(db, user, id, includeUses = true) {
+export async function readPackage(db, user, id, includeUses = true) {
   const scope = packageScope(user);
   const query = db
-    .prepare(packageSelect + " WHERE p.id=? AND " + scope.where)
+    .prepare(packageSelect(user) + " WHERE p.id=? AND " + scope.where)
     .bind(id, ...scope.values);
   const [packageResult, usesResult, changesResult] = await db.batch([
     query,
@@ -117,9 +133,9 @@ async function readPackage(db, user, id, includeUses = true) {
   if (!row)
     fail(
       404,
-      firstOpenDay(user)
-        ? "This package is no longer in use. Only the owner can open it."
-        : "Massage package not found.",
+      can(user, "salesHistory")
+        ? "Massage package not found."
+        : "This package is no longer in use, so it is not open to your account.",
     );
   return {
     ...packageView(row),
@@ -242,6 +258,7 @@ async function issuePackage(db, user, input) {
     sale = saleInput(input),
     name =
       input.name === undefined ? null : text(input.name, 100, "package name"),
+    starred = newStar(user, input.starred),
     requestHash = digest(
       JSON.stringify({
         buyerClientId,
@@ -249,6 +266,7 @@ async function issuePackage(db, user, input) {
         shared,
         ...(sale ? { sale } : {}),
         ...(name === null ? {} : { name }),
+        ...(starred ? { starred } : {}),
       }),
     );
   const replay = async () => {
@@ -322,6 +340,9 @@ async function issuePackage(db, user, input) {
                 belgradeToday(new Date(now)),
               ),
           ]
+        : []),
+      ...(starred
+        ? starStatements(db, user, "package", id, true, { time: now })
         : []),
     ]);
   } catch (error) {
@@ -502,6 +523,7 @@ async function reverseManualUse(db, user, packageId, useId) {
 // Closes the massages that are left. Money moves outside the app; a refund only
 // records what was returned, and a void removes a wrong entry from sales.
 async function closePackage(db, user, packageId, input) {
+  requirePermission(user, "refunds");
   const kind = input.kind,
     refund = kind === "refund";
   if (!refund && kind !== "void")
@@ -594,8 +616,10 @@ export async function massagePackageRoutes(request, db, user) {
   const { pathname, searchParams } = new URL(request.url);
   if (!(pathname === "/api/packages" || pathname.startsWith("/api/packages/")))
     return null;
-  requireRole(user, "owner", "reception");
+  // Paying for a booking with a package the client already has belongs to the
+  // booking. Everything below is the work with packages in Sales.
   if (pathname === "/api/packages/eligible" && request.method === "GET") {
+    requirePermission(user, "bookings");
     const clientId = text(searchParams.get("clientId"), 100, "client"),
       serviceId = text(searchParams.get("serviceId"), 100, "treatment"),
       duration = integer(
@@ -622,17 +646,21 @@ export async function massagePackageRoutes(request, db, user) {
       .all();
     return Response.json({ packages: results });
   }
+  requirePermission(user, "packages");
+  await ensureStarSchema(db);
   const match = pathname.match(/^\/api\/packages\/([^/]+)$/);
   const usage = pathname.match(
     /^\/api\/packages\/([^/]+)\/uses(?:\/([^/]+))?$/,
   );
   const change = pathname.match(/^\/api\/packages\/([^/]+)\/changes$/);
+  const star = pathname.match(/^\/api\/packages\/([^/]+)\/star$/);
   if (pathname === "/api/packages" && request.method === "GET") {
     await ensureMassagePackageSchema(db);
     const scope = packageScope(user);
     const { results } = await db
       .prepare(
-        packageSelect + ` WHERE ${scope.where} ORDER BY p.created_at DESC,p.id`,
+        packageSelect(user) +
+          ` WHERE ${scope.where} ORDER BY p.created_at DESC,p.id`,
       )
       .bind(...scope.values)
       .all();
@@ -649,6 +677,11 @@ export async function massagePackageRoutes(request, db, user) {
   if (match && request.method === "PUT") {
     await ensureMassagePackageSchema(db);
     return editPackage(db, user, match[1], await readJSON(request));
+  }
+  if (star && request.method === "PUT") {
+    await ensureMassagePackageSchema(db);
+    const { id } = await readPackage(db, user, star[1], false);
+    return changeStar(request, db, user, "package", id);
   }
   if (change && request.method === "POST") {
     await ensureMassagePackageSchema(db);

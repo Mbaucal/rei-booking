@@ -40,6 +40,7 @@ import { mountCalendarReschedule } from "./calendar-reschedule.js";
 import {
   appointmentPriceChangeText,
   calendarCorrectionText,
+  priceLabel,
 } from "./calendar-corrections.js";
 import {
   bookingStatusMark,
@@ -87,13 +88,22 @@ import { renderReports } from "./reports.js";
 import { renderVoucherImport, renderVoucherSales } from "./voucher-sales.js";
 import { renderReportAccess } from "./report-access.js";
 import { renderSales } from "./sales.js";
+import { mountStarredDetails, renderStarred, starredView } from "./starred.js";
+import { mountStar, starIcon, starMark } from "./stars.js";
 import {
   loadAppointmentTags,
   mountTagEditor,
   mountTagSummary,
 } from "./tag-editor.js";
 import {
+  mountPermissionForm,
+  permissionFormHTML,
+  permissionSetsHTML,
+} from "./permission-sets.js";
+import { accountRole, can as allowed, seesClients } from "./permissions.js";
+import {
   canOpenPage,
+  homePage,
   mainNavigationPage,
   readPageLocation,
   writePageLocation,
@@ -160,6 +170,7 @@ const statusName = (value) =>
     cancelled: "Cancelled",
     no_show: "No-show",
   })[value] || value;
+const starredItems = starredView({ esc, clock, prettyDate, stamp, statusName });
 const calendarLayout = () =>
   mobileCalendarMedia.matches ? "mobile" : "desktop";
 const calendarModes = { mobile: "therapists", desktop: "all" };
@@ -184,7 +195,7 @@ const calendarDensity = () =>
   mobileCalendarMedia.matches
     ? 1
     : calendarScaleFor(
-        innerHeight - 200,
+        innerHeight - 200 - ($("calendar-stars")?.offsetHeight || 0),
         coarsePointer.matches ? 1 : undefined,
       );
 let calendarLayoutKey = calendarLayout(),
@@ -192,6 +203,16 @@ let calendarLayoutKey = calendarLayout(),
   calendarOpening = null,
   calendarLayoutPending = false,
   calendarResizeFrame = 0;
+const emptyCalendar = () => ({
+  catalogue: { therapists: [], rooms: [], services: [] },
+  calendarDataDate: null,
+  calendarLoadFailed: false,
+  appointments: [],
+  history: { appointments: [], therapists: [], metadata: {} },
+  blocks: [],
+  // Packages and vouchers with a star, for the account that sees only those.
+  sold: { packages: [], vouchers: [] },
+});
 let state = {
     user: null,
     csrf: "",
@@ -200,12 +221,7 @@ let state = {
     page: "calendar",
     date: today(),
     mode: calendarModes[calendarLayoutKey],
-    catalogue: { therapists: [], rooms: [], services: [] },
-    calendarDataDate: null,
-    calendarLoadFailed: false,
-    appointments: [],
-    history: { appointments: [], therapists: [], metadata: {} },
-    blocks: [],
+    ...emptyCalendar(),
     clients: [],
     version: 0,
   },
@@ -219,7 +235,9 @@ let state = {
   sessionEpoch = 0,
   authRequestEpoch = 0,
   heldForm = null;
-let historyPreviewCleanup = null,
+let starredPage = null,
+  starredDetails = null,
+  historyPreviewCleanup = null,
   reportAccessCleanup = null,
   clientHistoryCleanup = null,
   clientBookingsCleanup = null,
@@ -230,9 +248,15 @@ let historyPreviewCleanup = null,
   signingOut = false;
 let packageRequests = { issue: null, visits: new Map() };
 const owner = () => state.user?.role === "owner",
-  operator = () => ["owner", "reception"].includes(state.user?.role);
-// Reception works with today and later days. Earlier ones stay with the owner.
-const firstOpenDate = () => (state.user?.role === "reception" ? today() : ""),
+  operator = () => ["owner", "reception"].includes(state.user?.role),
+  withClients = () => seesClients(state.user?.role),
+  // The calendar of this account holds only what has a star.
+  starredOnly = () => state.user?.role === "starred",
+  // What the owner may give to a reception account or take from it.
+  can = (key) => allowed(state.user, key);
+// Reception works with today and later days, unless the owner opens the others.
+const firstOpenDate = () =>
+    state.user?.role === "reception" && !can("earlierDays") ? today() : "",
   openDate = (date) => (date < firstOpenDate() ? firstOpenDate() : date);
 const therapist = (id) => state.catalogue.therapists.find((t) => t.id === id),
   room = (id) => state.catalogue.rooms.find((r) => r.id === id),
@@ -352,13 +376,8 @@ function signOutView() {
     user: null,
     csrf: "",
     preview: null,
-    calendarDataDate: null,
-    calendarLoadFailed: false,
-    appointments: [],
-    history: { appointments: [], therapists: [], metadata: {} },
-    blocks: [],
+    ...emptyCalendar(),
     clients: [],
-    catalogue: { therapists: [], rooms: [], services: [] },
     version: state.version + 1,
   };
   closeDrawer();
@@ -406,8 +425,7 @@ function holdOpenForm() {
   if (!form || !drawer.open || !operator() || state.preview) return false;
 
   heldForm = {
-    userId: state.user.id,
-    role: state.user.role,
+    user: state.user,
     form,
     focus: drawer.contains(document.activeElement)
       ? document.activeElement
@@ -445,17 +463,17 @@ function restoreOpenForm(session) {
   heldForm = null;
   if (
     !draft ||
-    session.user.id !== draft.userId ||
-    session.user.role !== draft.role ||
+    session.user.id !== draft.user.id ||
+    session.user.role !== draft.user.role ||
     session.mustChangePassword ||
     session.preview
   )
     return false;
 
-  state.user = session.user;
+  // New permissions wait, as for any open form, until the next check.
+  state.user = { ...session.user, permissions: draft.user.permissions };
   state.csrf = session.csrf;
-  $("signed-name").textContent = session.user.name;
-  $("signed-role").textContent = roleLabel(session.user.role);
+  showSignedAccount();
   $("mobile-navigation").hidden = false;
   $("app").dataset.page = state.page;
   $("app-error").hidden = true;
@@ -532,6 +550,7 @@ function closeDrawer() {
   const wasOpen = $("drawer").open;
   if (wasOpen) $("drawer").close();
   placeToast();
+  $("drawer-star").hidden = true;
   $("drawer-content").textContent = "";
   $("drawer-footer").textContent = "";
   if (wasOpen) {
@@ -572,6 +591,7 @@ function showDrawer(title, kicker, html) {
   if ($("toast").querySelector(".toast-action")) $("toast").hidden = true;
   $("drawer-title").textContent = title;
   $("drawer-kicker").textContent = kicker;
+  $("drawer-star").hidden = true;
   $("drawer-content").innerHTML = html;
   $("drawer-footer").innerHTML = "";
   if (!$("drawer").open) {
@@ -581,6 +601,56 @@ function showDrawer(title, kicker, html) {
   }
   $("drawer-content").scrollTop = 0;
 }
+function drawerButton(id, label, onclick) {
+  const button = document.createElement("button");
+  return Object.assign(button, {
+    className: "btn",
+    type: "button",
+    id,
+    textContent: label,
+    onclick,
+  });
+}
+// The star belongs to what the drawer shows, so every drawer asks for its own.
+function showStar({ starred = false, path = null, onChange }) {
+  if (!can("stars")) return;
+  const epoch = drawerEpoch,
+    session = sessionEpoch;
+  return mountStar($("drawer-star"), {
+    starred,
+    path,
+    api,
+    isCurrent: () => epoch === drawerEpoch && session === sessionEpoch,
+    onChange: (value, error) => {
+      if (session !== sessionEpoch) return;
+      if (error) return toast(error.message);
+      onChange(value);
+      if (path)
+        toast(
+          value
+            ? "Star added. A “Starred only” account sees this now."
+            : "Star removed.",
+        );
+    },
+  });
+}
+const importedId = (booking) => booking.id.slice("history:".length);
+// A saved booking takes the star at once, and so does its card in the calendar.
+const savedBookingStar = (booking) => ({
+  starred: booking.starred,
+  path: isImportedAppointment(booking)
+    ? `/history/appointments/${encodeURIComponent(importedId(booking))}/star`
+    : `/appointments/${encodeURIComponent(booking.id)}/star`,
+  onChange: (starred) => {
+    booking.starred = starred;
+    const marked = (list) =>
+      list.map((a) => (a.id === booking.id ? { ...a, starred } : a));
+    state.appointments = marked(state.appointments);
+    state.history.appointments = marked(state.history.appointments);
+    if (state.page === "calendar" && state.calendarDataDate === state.date)
+      renderCalendar();
+  },
+});
 function errorBox(message) {
   return `<p class="error" id="form-error" role="alert" ${message ? "" : "hidden"}>${esc(message || "")}</p>`;
 }
@@ -669,6 +739,11 @@ function bindForm(id, save, label = "Save changes") {
     }
   };
 }
+function showSignedAccount() {
+  $("signed-name").textContent = state.user.name;
+  $("signed-role").textContent = accountRole(state.user);
+}
+const firstPageOf = (user) => homePage(user, mobileCalendarMedia.matches);
 async function enterApp(session, { page = null } = {}) {
   reportAccessCleanup?.();
   reportAccessCleanup = null;
@@ -690,34 +765,30 @@ async function enterApp(session, { page = null } = {}) {
     csrf: session.csrf,
     mustChangePassword: !!session.mustChangePassword,
     preview: session.preview || null,
-    catalogue: { therapists: [], rooms: [], services: [] },
-    calendarDataDate: null,
-    calendarLoadFailed: false,
-    appointments: [],
-    history: { appointments: [], therapists: [], metadata: {} },
-    blocks: [],
+    ...emptyCalendar(),
     clients: [],
     version: state.version + 1,
   };
   $("mobile-navigation").hidden = !!session.mustChangePassword;
-  $("mobile-navigation")
-    .querySelectorAll("[data-mobile-operator]")
-    .forEach((button) => {
-      button.hidden = !operator();
-    });
+  // A phone has room for two pages next to the menu, which lists all of them.
+  const mobilePages = [...document.querySelectorAll("nav [data-mobile-page]")],
+    shown = mobilePages
+      .filter(({ dataset }) => canOpenPage(dataset.mobilePage, state.user))
+      .slice(0, 2);
+  for (const button of mobilePages) button.hidden = !shown.includes(button);
+  $("mobile-add").hidden = !can("bookings");
   $("login-screen").hidden = true;
   $("app").hidden = false;
-  $("signed-name").textContent = session.user.name;
-  $("signed-role").textContent = roleLabel(session.user.role);
+  showSignedAccount();
   $("change-password").hidden = !!state.preview;
   $("account-preview-banner").hidden = !state.preview;
   $("preview-account-name").textContent = state.preview?.targetName || "";
   $("preview-account-role").textContent = state.preview
-    ? roleLabel(state.preview.role)
+    ? accountRole(state.user)
     : "";
   $("preview-return").disabled = false;
   document.querySelectorAll("nav [data-page]").forEach((button) => {
-    button.hidden = !canOpenPage(button.dataset.page, state.user.role);
+    button.hidden = !canOpenPage(button.dataset.page, state.user);
   });
   if (state.preview?.unavailable) {
     $("app").dataset.page = "preview";
@@ -738,7 +809,8 @@ async function enterApp(session, { page = null } = {}) {
     passwordDialog(true);
     return;
   }
-  rememberRole(state.user.role);
+  // What opens first is asked for ahead of the sign-in, but never in vain.
+  rememberRole(canOpenPage("calendar", state.user) ? state.user.role : null);
   firstPage = openFirstPage(epoch, page);
   await firstPage;
   if (epoch !== sessionEpoch) return;
@@ -766,9 +838,6 @@ function cancelSessionRefresh() {
   sessionRefreshController = null;
   sessionRefreshPromise = null;
 }
-const roleLabel = (role) =>
-  ({ owner: "Owner", reception: "Reception", therapist: "Therapist" })[role] ||
-  role;
 function sessionContext(session) {
   return JSON.stringify([
     session.user?.id,
@@ -781,6 +850,15 @@ function sessionContext(session) {
     !!session.preview?.unavailable,
   ]);
 }
+// The server follows a change of permissions at once. The page does so too, but
+// an open form, a move in the calendar or an unfinished sale is left in peace.
+const changedPermissions = (session) =>
+    JSON.stringify(session.user?.permissions) !==
+    JSON.stringify(state.user?.permissions),
+  unfinishedWork = () =>
+    $("drawer").open ||
+    calendarReschedule?.isActive() ||
+    Boolean($("complete-sale"));
 async function refreshSessionContext() {
   if (!state.user || signingOut) return;
   if (sessionRefreshPromise) return sessionRefreshPromise;
@@ -792,14 +870,31 @@ async function refreshSessionContext() {
     const session = await api("/session", { signal: controller.signal });
     if (sessionContext(session) !== before) {
       await enterApp(session, {
-        page: session.preview ? "calendar" : previousPreview ? "team" : null,
+        page: session.preview
+          ? firstPageOf(session.user)
+          : previousPreview
+            ? "team"
+            : null,
       });
+    } else if (changedPermissions(session) && !unfinishedWork()) {
+      await enterApp(session);
+      toast("The owner changed what your account can do.");
     } else if (
       state.page === "calendar" &&
       !state.preview?.unavailable &&
       !calendarReschedule?.isActive()
     ) {
-      await loadCalendar({ routine: true });
+      await Promise.all([
+        loadCalendar({ routine: true }),
+        starredDetails?.refresh(),
+      ]);
+    } else if (state.page === "starred") {
+      await Promise.all([starredPage?.refresh(), starredDetails?.refresh()]);
+    }
+    // The owner's name for these permissions can change without them.
+    if (session.user && state.user?.id === session.user.id) {
+      state.user.permissionName = session.user.permissionName;
+      showSignedAccount();
     }
   })();
   sessionRefreshPromise = refresh;
@@ -817,7 +912,7 @@ async function startAccountPreview(userId) {
     method: "POST",
     body: { userId },
   });
-  await enterApp(session, { page: "calendar" });
+  await enterApp(session, { page: firstPageOf(session.user) });
 }
 async function returnToOwner() {
   const button = $("preview-return");
@@ -846,7 +941,7 @@ async function restorePageLocation({ opening = false } = {}) {
     return;
   const layout = calendarLayout();
   const route = readPageLocation(location.hash, {
-    role: state.user.role,
+    user: state.user,
     compact: mobileCalendarMedia.matches,
     date: today(),
     mode: calendarModes[layout],
@@ -867,7 +962,7 @@ async function setPage(page, initialFilters = null, navigation = {}) {
   if (
     state.mustChangePassword ||
     state.preview?.unavailable ||
-    !canOpenPage(page, state.user?.role)
+    !canOpenPage(page, state.user)
   )
     return;
   reportAccessCleanup?.();
@@ -898,6 +993,7 @@ async function setPage(page, initialFilters = null, navigation = {}) {
   $("app-error").hidden = true;
   $("page-title").textContent = {
     calendar: "Calendar",
+    starred: "Starred",
     dashboard: "Dashboard",
     reports: "Reports",
     "report-imports": "Imports",
@@ -925,6 +1021,18 @@ async function setPage(page, initialFilters = null, navigation = {}) {
       state.calendarDataDate = null;
       renderCalendarShell();
       await loadCalendar();
+    } else if (page === "starred") {
+      const version = state.version;
+      starredPage = renderStarred({
+        root: $("page-content"),
+        view: starredItems,
+        api,
+        esc,
+        today,
+        isCurrent: () => state.version === version && !!state.user,
+        onOpen: openStarred,
+      });
+      await starredPage.ready;
     } else if (page === "report-access") {
       const version = state.version;
       reportAccessCleanup = renderReportAccess({
@@ -966,14 +1074,16 @@ async function setPage(page, initialFilters = null, navigation = {}) {
           clock,
           statusName,
           catalogue: state.catalogue,
-          isCurrent: () => state.version === version && owner(),
+          isCurrent: () => state.version === version && can("reports"),
           download: downloadReport,
           initialFilters,
           openReports: (filters) => setPage("reports", filters),
           openVoucherReports: (filters) => setPage("voucher-reports", filters),
-          openImports: () => setPage("report-imports"),
-          openMonthly: (filters) => setPage("monthly", filters),
-          openReportAccess: () => setPage("report-access"),
+          ...(owner() && {
+            openImports: () => setPage("report-imports"),
+            openMonthly: (filters) => setPage("monthly", filters),
+            openReportAccess: () => setPage("report-access"),
+          }),
         },
         page === "dashboard",
       );
@@ -985,12 +1095,12 @@ async function setPage(page, initialFilters = null, navigation = {}) {
         esc,
         money,
         stamp,
-        isCurrent: () => state.version === version && owner(),
+        isCurrent: () => state.version === version && can("reports"),
         download: (query) =>
           downloadReport(query, "/api/reports/vouchers.csv?"),
         initialFilters,
         openReports: () => setPage("reports"),
-        openImports: () => setPage("report-imports"),
+        ...(owner() && { openImports: () => setPage("report-imports") }),
       });
     } else if (page === "report-imports") {
       renderReportImports();
@@ -1010,6 +1120,7 @@ async function setPage(page, initialFilters = null, navigation = {}) {
       await renderSales({
         root: $("page-content"),
         role: state.user.role,
+        can,
         api,
         esc,
         money,
@@ -1018,9 +1129,10 @@ async function setPage(page, initialFilters = null, navigation = {}) {
         packageRequests,
         isCurrent: () => state.version === version && operator(),
         showDrawer,
+        showStar,
         closeDrawer,
         toast,
-        openProfile: clientProfile,
+        openProfile: can("clients") ? clientProfile : null,
         download: (query) => downloadReport(query, "/api/sales/vouchers.csv?"),
       });
     } else if (page === "history-salon") {
@@ -1094,8 +1206,7 @@ async function downloadReport(
   const response = await fetch(endpoint + query, {
     credentials: "same-origin",
   });
-  if (epoch !== sessionEpoch || !owner())
-    throw new Error("The session changed.");
+  if (epoch !== sessionEpoch) throw new Error("The session changed.");
   if (response.status === 401) {
     endSession();
     throw new Error("Please sign in again.");
@@ -1103,8 +1214,7 @@ async function downloadReport(
   if (!response.ok)
     throw new Error((await response.json()).error || "Export failed.");
   const blob = await response.blob();
-  if (epoch !== sessionEpoch || !owner())
-    throw new Error("The session changed.");
+  if (epoch !== sessionEpoch) throw new Error("The session changed.");
   const url = URL.createObjectURL(blob),
     link = document.createElement("a");
   link.href = url;
@@ -1146,13 +1256,16 @@ function updateMobileNavigation() {
     });
   $("mobile-more").classList.toggle(
     "active",
-    !["calendar", "clients"].includes(activePage),
+    !$("mobile-navigation").querySelector(
+      '[aria-current="page"]:not([hidden])',
+    ),
   );
 }
 function mobileMenu() {
   if (!state.user) return;
   const pages = [
     ["calendar", "Calendar"],
+    ["starred", "Starred"],
     ["dashboard", "Dashboard"],
     ["clients", "Clients"],
     ["team", "Team"],
@@ -1160,7 +1273,7 @@ function mobileMenu() {
     ["sales", "Sales"],
     ["reports", "Reports"],
     ["users", "Accounts"],
-  ].filter(([page]) => canOpenPage(page, state.user.role));
+  ].filter(([page]) => canOpenPage(page, state.user));
   showDrawer(
     "Menu",
     "Rei Booking",
@@ -1177,7 +1290,7 @@ function mobileMenu() {
   };
 }
 function mobileAddMenu() {
-  if (!operator()) return;
+  if (!can("bookings")) return;
   showDrawer(
     "Add to calendar",
     prettyDate(state.date),
@@ -1186,7 +1299,7 @@ function mobileAddMenu() {
   const epoch = drawerEpoch,
     session = sessionEpoch;
   const current = () =>
-    operator() && epoch === drawerEpoch && session === sessionEpoch;
+    can("bookings") && epoch === drawerEpoch && session === sessionEpoch;
   const open = async (button, kind) => {
     if (!current()) return;
     // Right after sign-in the team and treatments may still be loading.
@@ -1203,7 +1316,7 @@ function mobileAddMenu() {
       session !== sessionEpoch ||
       version !== state.version ||
       openingEpoch !== drawerEpoch ||
-      !operator() ||
+      !can("bookings") ||
       state.page !== "calendar"
     )
       return;
@@ -1218,8 +1331,11 @@ function mobileAddMenu() {
 function calendarLegendHTML() {
   // The marks come first: a card names its treatment, but not its marks.
   return (
-    `<span>${requestedTherapistHeart()}Requested therapist</span><span>${bookingStatusMark("confirmed")}Confirmed</span><span>${bookingStatusMark("done")}Completed</span>` +
-    '<span><i class="calendar-block-swatch" aria-hidden="true"></i>Blocked time</span><span><i class="calendar-note-swatch" aria-hidden="true"></i>Note only</span><span><i class="calendar-no-show-swatch" aria-hidden="true"></i>No show</span>' +
+    `${can("stars") ? `<span><span class="star-mark" aria-hidden="true">${starIcon}</span>Starred</span>` : ""}<span>${requestedTherapistHeart()}Requested therapist</span><span>${bookingStatusMark("confirmed")}Confirmed</span><span>${bookingStatusMark("done")}Completed</span>` +
+    (starredOnly()
+      ? ""
+      : '<span><i class="calendar-block-swatch" aria-hidden="true"></i>Blocked time</span><span><i class="calendar-note-swatch" aria-hidden="true"></i>Note only</span>') +
+    '<span><i class="calendar-no-show-swatch" aria-hidden="true"></i>No show</span>' +
     calendarTreatmentKey(state.catalogue.services.filter((s) => s.active))
       .map(
         ({ name, colour }) =>
@@ -1246,7 +1362,7 @@ function calendarDisplayControls(prefix) {
   const checkbox = (id, name, short, checked) =>
     `<label class="calendar-display-option"${toolbar ? ` title="${name}"` : ""}><input type="checkbox" id="${prefix}-${id}"${toolbar ? ` aria-label="${name}"` : ""}${checked ? " checked" : ""}> ${toolbar ? short : name}</label>`;
   return (
-    (operator()
+    (withClients()
       ? checkbox(
           "show-client-names",
           "Show client names",
@@ -1277,7 +1393,7 @@ function setCalendarDark(value) {
   saveCalendarPreference(calendarDarkKey, "dark", value);
 }
 function setCalendarClientNames(value) {
-  if (!operator() || state.page !== "calendar") return;
+  if (!withClients() || state.page !== "calendar") return;
   calendarClientNames = value;
   saveCalendarPreference(calendarClientNamesKey, "show-client-names", value);
   appointmentPreview?.dismiss();
@@ -1303,7 +1419,7 @@ function bindCalendarDisplayControls(prefix) {
 function calendarOptions() {
   if (!state.user || state.page !== "calendar") return;
   const releasedCount =
-    operator() && state.calendarDataDate === state.date
+    withClients() && state.calendarDataDate === state.date
       ? releasedBookings(state.appointments).length
       : 0;
   showDrawer(
@@ -1362,7 +1478,7 @@ function scheduleCalendarLayoutSync() {
   });
 }
 async function openTreatmentSetup() {
-  if (!owner()) return;
+  if (!can("treatments")) return;
   const session = sessionEpoch,
     version = state.version + 1;
   await setPage("services");
@@ -1370,15 +1486,16 @@ async function openTreatmentSetup() {
     session !== sessionEpoch ||
     state.version !== version ||
     state.page !== "services" ||
-    !owner() ||
+    !can("treatments") ||
     !$("service-add")
   )
     return;
   serviceDialog();
 }
 function calendarTreatmentSetupHTML() {
-  if (!operator() || state.catalogue.services.some((s) => s.active)) return "";
-  return `<div class="calendar-setup-hint" id="calendar-treatment-setup" role="status"><p>${owner() ? "Add a treatment to start booking." : "Ask the owner to add treatments."}</p>${owner() ? '<button type="button" class="btn" id="calendar-treatment-add">Add treatment</button>' : ""}</div>`;
+  if (!can("bookings") || state.catalogue.services.some((s) => s.active))
+    return "";
+  return `<div class="calendar-setup-hint" id="calendar-treatment-setup" role="status"><p>${can("treatments") ? "Add a treatment to start booking." : "Ask the owner to add treatments."}</p>${can("treatments") ? '<button type="button" class="btn" id="calendar-treatment-add">Add treatment</button>' : ""}</div>`;
 }
 const ownColumn = (resource) =>
   state.user.role === "therapist" &&
@@ -1423,7 +1540,7 @@ function renderCalendarShell() {
       )
       .join(
         "",
-      )}</div><button class="btn" id="calendar-refresh" aria-label="Refresh" title="Refresh"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 6.6M20 5v6h-6"/></svg></button><div class="calendar-display-options">${calendarDisplayControls("calendar")}</div></div></div>${operator() ? '<div class="calendar-add-actions"><button class="btn" id="calendar-block-add">Block time</button><button class="btn primary" id="appointment-add">+ Add<span class="calendar-add-long">appointment</span></button></div>' : ""}</div><div class="calendar-card${operator() && !showCalendarClientNames() ? " hide-client-names" : ""}"><div class="calendar-meta"><span id="calendar-summary"></span>${operator() ? '<button type="button" class="btn link" id="calendar-released" aria-haspopup="dialog" hidden></button>' : ""}${operator() ? '<span class="calendar-touch-hint">Hold a booking to move it</span>' : "<span>Full salon schedule · read-only</span>"}</div><div class="empty" id="calendar-load-state" hidden><p id="calendar-load-message" role="status"></p><button type="button" class="btn" id="calendar-load-retry" hidden>Try again</button></div><div class="calendar-scroll" id="calendar-scroll"><div class="calendar-grid" id="calendar-grid"><div class="calendar-headers" id="calendar-headers"></div><div class="calendar-body" id="calendar-body"></div></div></div></div><button class="btn calendar-today-floating" id="calendar-today-floating" aria-label="Return to today" ${state.date === today() ? "hidden" : ""}><svg width="21" height="21" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 2v4m8-4v4M3 9h18M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M9 15h6m-3-3v6" fill="none" stroke="currentColor" stroke-width="1.7"/></svg><span>Today</span></button><div class="legend">${calendarLegendHTML()}</div>`;
+      )}</div><button class="btn" id="calendar-refresh" aria-label="Refresh" title="Refresh"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 6.6M20 5v6h-6"/></svg></button><div class="calendar-display-options">${calendarDisplayControls("calendar")}</div></div></div>${can("bookings") ? '<div class="calendar-add-actions"><button class="btn" id="calendar-block-add">Block time</button><button class="btn primary" id="appointment-add">+ Add<span class="calendar-add-long">appointment</span></button></div>' : ""}</div><div class="calendar-card${withClients() && !showCalendarClientNames() ? " hide-client-names" : ""}"><div class="calendar-meta"><span id="calendar-summary"></span>${withClients() ? '<button type="button" class="btn link" id="calendar-released" aria-haspopup="dialog" hidden></button>' : ""}${can("bookings") ? '<span class="calendar-touch-hint">Hold a booking to move it</span>' : `<span>${starredOnly() ? "Only what has a star" : "Full salon schedule"} · read-only</span>`}</div>${starredOnly() ? '<div class="calendar-stars" id="calendar-stars" role="group" aria-label="What has a star on this day" hidden></div>' : ""}<div class="empty" id="calendar-load-state" hidden><p id="calendar-load-message" role="status"></p><button type="button" class="btn" id="calendar-load-retry" hidden>Try again</button></div><div class="calendar-scroll" id="calendar-scroll"><div class="calendar-grid" id="calendar-grid"><div class="calendar-headers" id="calendar-headers"></div><div class="calendar-body" id="calendar-body"></div></div></div></div><button class="btn calendar-today-floating" id="calendar-today-floating" aria-label="Return to today" ${state.date === today() ? "hidden" : ""}><svg width="21" height="21" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 2v4m8-4v4M3 9h18M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M9 15h6m-3-3v6" fill="none" stroke="currentColor" stroke-width="1.7"/></svg><span>Today</span></button><div class="legend">${calendarLegendHTML()}</div>`;
   if (previousScroll) {
     $("calendar-scroll").dataset.initialized = "true";
     // The full grid has not been rendered yet; restore once its height exists.
@@ -1441,7 +1558,7 @@ function renderCalendarShell() {
     const { value } = $("calendar-date");
     if (value === openDate(value)) return;
     $("calendar-date").value = state.date;
-    if (value) toast("Earlier days are open only to the owner.");
+    if (value) toast("Earlier days are not open to your account.");
   };
   $("calendar-today").onclick = () => change(today());
   $("calendar-today-floating").onclick = () => change(today());
@@ -1463,8 +1580,8 @@ function renderCalendarShell() {
     loadCalendar().catch(showAppError);
   };
   $("calendar-view-options").onclick = calendarOptions;
-  if (operator()) {
-    $("calendar-released").onclick = releasedBookingsDrawer;
+  if (withClients()) $("calendar-released").onclick = releasedBookingsDrawer;
+  if (can("bookings")) {
     $("appointment-add").onclick = () => appointmentDialog();
     $("calendar-block-add").onclick = () => calendarBlockDialog();
   }
@@ -1548,15 +1665,16 @@ async function loadCalendar({
       therapists: data.history?.therapists || [],
       metadata: data.history?.metadata || {},
     },
+    sold: { packages: data.packages || [], vouchers: data.vouchers || [] },
   };
   // A routine refresh without news leaves open menus and scrolling alone.
-  const { appointments, blocks, history } = state;
+  const { appointments, blocks, history, sold } = state;
   if (
     routine &&
     state.calendarDataDate === date &&
     calendarDrawnOn === today() &&
     JSON.stringify(received) ===
-      JSON.stringify({ appointments, blocks, history })
+      JSON.stringify({ appointments, blocks, history, sold })
   )
     return;
   Object.assign(state, received);
@@ -1583,6 +1701,7 @@ function renderCalendarLoadState() {
   $("calendar-history-notice")?.remove();
   $("calendar-summary").textContent = "";
   $("calendar-summary").parentElement.hidden = true;
+  renderCalendarStars();
   $("calendar-headers").replaceChildren();
   $("calendar-body").replaceChildren();
   scroll.hidden = true;
@@ -1620,6 +1739,49 @@ function calendarScrollMinute(scrolled, visible, first) {
   calendarOpening = { date: state.date, minute: start - 10, fresh: true };
   return calendarOpening.minute;
 }
+// Packages and vouchers have no hour, so those sold on the day stand above it. A
+// phone shows three columns at once, so there the line also says how many
+// bookings to look for.
+function renderCalendarStars() {
+  const line = $("calendar-stars");
+  if (!line) return;
+  const { appointments, history, sold } = state,
+    ready = state.calendarDataDate === state.date,
+    focused = line.contains(document.activeElement) && document.activeElement,
+    parts = [];
+  if (ready && mobileCalendarMedia.matches) {
+    const bookings = calendarAppointmentCounts(
+        appointments,
+        history.appointments,
+      ).appointments,
+      cancelled = releasedBookings(appointments).length,
+      nothing = ![
+        appointments,
+        history.appointments,
+        ...Object.values(sold),
+      ].flat().length;
+    parts.push(
+      `<strong>${nothing ? "Nothing has a star on this day" : appointmentCount(bookings)}</strong>`,
+      cancelled
+        ? `<button type="button" id="calendar-stars-released">${releasedBookingsLabel(cancelled)}</button>`
+        : "",
+    );
+  }
+  const sales = ready ? starredItems.sold(sold) : "";
+  if (sales) parts.push(`<span>Sold this day</span>${sales}`);
+  line.hidden = !parts.length;
+  line.innerHTML = parts.join("");
+  for (const button of line.querySelectorAll("[data-sold]")) {
+    const section = button.dataset.section,
+      item = sold[section].find(({ id }) => id === button.dataset.sold);
+    button.onclick = () => openStarred(section, item);
+  }
+  $("calendar-stars-released")?.addEventListener(
+    "click",
+    releasedBookingsDrawer,
+  );
+  if (focused) sameListButton(focused)?.focus({ preventScroll: true });
+}
 function renderCalendar() {
   if (!$("calendar-grid")) return;
   if (calendarReschedule?.isActive()) return;
@@ -1627,6 +1789,8 @@ function renderCalendar() {
     renderCalendarLoadState();
     return;
   }
+  // The line takes some of the height that the day is fitted to.
+  renderCalendarStars();
   const mobile = mobileCalendarMedia.matches,
     desiredScale = calendarDensity(),
     previousScroll = $("calendar-scroll");
@@ -1640,7 +1804,10 @@ function renderCalendar() {
     calendarLayoutPending = true;
     return;
   }
-  if (calendarLayoutKey !== calendarLayout()) renderCalendarShell();
+  if (calendarLayoutKey !== calendarLayout()) {
+    renderCalendarShell();
+    renderCalendarStars();
+  }
   disposeCalendarUI();
   const scroll = $("calendar-scroll"),
     oldScale = Number(scroll.dataset.scale) || SCALE,
@@ -1691,7 +1858,7 @@ function renderCalendar() {
     state.history.appointments,
   );
   $("calendar-summary").textContent =
-    `${prettyDate(state.date)} · ${counts.appointments} ${counts.appointments === 1 ? "appointment" : "appointments"}${counts.imported ? ` · ${counts.imported} imported` : ""}`;
+    `${prettyDate(state.date)} · ${appointmentCount(counts.appointments)}${counts.imported ? ` · ${counts.imported} imported` : ""}`;
   if ($("calendar-released")) {
     const count = releasedBookings(state.appointments).length;
     $("calendar-released").hidden = !count;
@@ -1767,12 +1934,20 @@ function renderCalendar() {
       (scroll.clientHeight - $("calendar-headers").offsetHeight) / SCALE,
       firstCalendarMinute(columns),
     ) * SCALE;
+  scroll.scrollLeft = left ?? ownColumnLeft(scroll, list);
+  // Where only little has a star, a day opens on the first of it.
+  if (starredOnly() && scroll.dataset.date !== state.date)
+    revealCalendarCard(
+      [...scroll.querySelectorAll("[data-appointment]")].sort(
+        (a, b) => a.offsetTop - b.offsetTop,
+      ),
+    );
+  scroll.dataset.date = state.date;
   // A short day can stop the grid earlier than asked.
   if (calendarOpening?.date === state.date && calendarOpening.fresh) {
     calendarOpening.minute = scroll.scrollTop / SCALE;
     calendarOpening.fresh = false;
   }
-  scroll.scrollLeft = left ?? ownColumnLeft(scroll, list);
   calendarDrawnOn = today();
   updateClock();
   const date = state.date,
@@ -1788,7 +1963,7 @@ function renderCalendar() {
   const current = () => sameCalendar() && calendarViewEpoch === view;
   const eligible = (a) =>
     !isImportedAppointment(a) && ["booked", "confirmed"].includes(a.status);
-  if (operator()) {
+  if (can("bookings")) {
     const historicalCorrection = isPastDay(date);
     const refreshAfterMove = async (response, { kind, id }) => {
       if (!sameCalendar() || calendarReschedule?.isActive()) return;
@@ -1829,7 +2004,7 @@ function renderCalendar() {
         blockingAppointments: state.appointments,
         blocks: state.blocks,
       }),
-      isCurrent: () => current() && operator(),
+      isCurrent: () => current() && can("bookings"),
       onSave: async (candidate, original, { kind }) => {
         const body = { ...candidate };
         delete body.payment;
@@ -1871,7 +2046,7 @@ function renderCalendar() {
         appointmentDialog(null, defaults).catch(showAppError),
       onAddBlock: (defaults) => calendarBlockDialog(null, defaults),
       isCurrent: () =>
-        current() && operator() && !calendarReschedule?.isActive(),
+        current() && can("bookings") && !calendarReschedule?.isActive(),
     });
   }
   appointmentPreview = mountAppointmentPreview({
@@ -1960,7 +2135,7 @@ function eventHTML(a, r, layout, colours) {
       showClientNames,
     );
   const { left, width } = layout,
-    canSeeClient = operator(),
+    canSeeClient = withClients(),
     client = canSeeClient ? a.clientName || "Walk-in" : "",
     hasTags = canSeeClient && a.hasTags === true,
     label = calendarEventLabelAttributes(
@@ -1973,6 +2148,7 @@ function eventHTML(a, r, layout, colours) {
           ? [bookingStatusMarkName(a.status)]
           : []),
         ...(hasTags ? ["Has tags"] : []),
+        ...(a.starred ? ["Starred"] : []),
       ],
       client,
       showClientNames,
@@ -1987,6 +2163,7 @@ function eventHTML(a, r, layout, colours) {
           ],
     dot = calendarResourceDot(colours.get(otherId)),
     markers = [
+      starMark(a),
       hasTags ? appointmentTagIndicator({ trigger: true }) : "",
       a.requestedTherapistId ? requestedTherapistHeart() : "",
       bookingStatusMark(a.status),
@@ -2020,7 +2197,7 @@ function updateClock() {
     );
 }
 async function appointmentDialog(existing = null, defaults = {}) {
-  if (!operator()) return;
+  if (!can("bookings")) return;
   const openingDate = existing?.date || defaults.date || state.date;
   const needsTreatment = !state.catalogue.services.some((s) => s.active);
   const therapistsForDate = (date) => {
@@ -2035,10 +2212,12 @@ async function appointmentDialog(existing = null, defaults = {}) {
   const initialTherapists = therapistsForDate(openingDate);
   const needsTherapist = !initialTherapists.length;
   if (!existing && (needsTreatment || needsTherapist)) {
+    const addTreatment = needsTreatment && can("treatments"),
+      askOwner = needsTherapist ? !owner() : !addTreatment;
     showDrawer(
       "Set up bookings",
       "Calendar",
-      `<p>${owner() ? "Complete the following before adding an appointment:" : "Ask the owner to complete the following before adding an appointment:"}</p><ul>${needsTreatment ? "<li>Add or activate a treatment in Treatments, with its duration and price.</li>" : ""}${needsTherapist ? "<li>Add or activate a team member in Team.</li>" : ""}</ul>${owner() ? `<div class="toolgroup">${needsTreatment ? '<button type="button" class="btn primary" id="booking-treatment-add">Add treatment</button>' : ""}${needsTherapist ? '<button type="button" class="btn" id="booking-team-setup">Open Team</button>' : ""}</div>` : ""}`,
+      `<p>${askOwner ? "Ask the owner to complete the following before adding an appointment:" : "Complete the following before adding an appointment:"}</p><ul>${needsTreatment ? "<li>Add or activate a treatment in Treatments, with its duration and price.</li>" : ""}${needsTherapist ? "<li>Add or activate a team member in Team.</li>" : ""}</ul><div class="toolgroup">${addTreatment ? '<button type="button" class="btn primary" id="booking-treatment-add">Add treatment</button>' : ""}${needsTherapist && owner() ? '<button type="button" class="btn" id="booking-team-setup">Open Team</button>' : ""}</div>`,
     );
     if ($("booking-treatment-add"))
       $("booking-treatment-add").onclick = () =>
@@ -2063,7 +2242,7 @@ async function appointmentDialog(existing = null, defaults = {}) {
       drawerEpoch === openingEpoch &&
       state.version === openingVersion &&
       sessionEpoch === openingSession &&
-      operator();
+      can("bookings");
   let clients;
   try {
     clients = (await api("/clients")).clients;
@@ -2074,13 +2253,16 @@ async function appointmentDialog(existing = null, defaults = {}) {
       existing?.clientId &&
       !clients.some((c) => c.id === existing.clientId)
     ) {
-      const result = await api("/clients/" + existing.clientId);
+      // Without the client list the booking itself says whose it is.
+      const { client } = can("clients")
+        ? await api("/clients/" + existing.clientId)
+        : { client: { id: existing.clientId, name: existing.clientName } };
       if (!openingCurrent()) return;
-      if (!result.client || result.client.id !== existing.clientId)
+      if (client?.id !== existing.clientId)
         throw new Error(
           "Client details could not be loaded. Please try again.",
         );
-      clients.push(result.client);
+      clients.push(client);
     }
   } catch (error) {
     if (!openingCurrent()) return;
@@ -2112,7 +2294,10 @@ async function appointmentDialog(existing = null, defaults = {}) {
       grossCents: first.priceCents,
       netCents: first.priceCents,
       ...defaults,
-    };
+    },
+    // Otherwise a booking has the price of its treatment, and a saved booking
+    // keeps its own until the treatment changes.
+    editPrices = can("prices");
   showDrawer(
     existing ? "Appointment details" : "New appointment",
     prettyDate(a.date),
@@ -2126,7 +2311,7 @@ async function appointmentDialog(existing = null, defaults = {}) {
           <div id="booking-client-context" class="appointment-client-context" aria-live="polite" hidden></div>
           ${!existing ? '<label class="check"><input type="checkbox" id="new-client-check">Create a new client</label><fieldset id="new-client-fields" hidden disabled><legend>New client</legend><div class="fields booking-section-fields">' + input("newName", "Full name", "", "text", 'maxlength="100"') + input("newPhone", "Phone · optional", "", "tel") + input("newEmail", "Email · optional", "", "email") + input("newInstagram", "Instagram · optional", "", "text", 'maxlength="250" placeholder="@username or profile URL"') + '<label class="wide"><span>Client note</span><textarea name="newNote" maxlength="2000"></textarea></label><div id="booking-client-matches" class="client-matches wide" hidden></div>' + "</div></fieldset>" : ""}
           <div id="booking-tags"></div>
-          ${existing?.clientId ? '<button class="btn link" type="button" id="booking-open-profile">Open client profile</button>' : ""}
+          ${existing?.clientId && can("clients") ? '<button class="btn link" type="button" id="booking-open-profile">Open client profile</button>' : ""}
         </div>
       </section>
       <section class="booking-form-section" aria-labelledby="booking-treatment-heading">
@@ -2159,7 +2344,11 @@ async function appointmentDialog(existing = null, defaults = {}) {
           <label><span>Table</span><select name="bed" id="booking-bed"></select></label>
         </div>
       </section>
-      <section class="booking-form-section" aria-labelledby="booking-pricing-heading"><h3 id="booking-pricing-heading" class="booking-section-heading">Pricing</h3><div class="fields booking-section-fields">${input("grossCents", "Full price (RSD)", (a.grossCents / 100).toFixed(2), "number", 'min="0" step="0.01" required')}${input("netCents", "After discount (RSD)", (a.netCents / 100).toFixed(2), "number", 'min="0" step="0.01" required')}</div></section>
+      <section class="booking-form-section" aria-labelledby="booking-pricing-heading"><h3 id="booking-pricing-heading" class="booking-section-heading">Pricing</h3>${
+        editPrices
+          ? `<div class="fields booking-section-fields">${input("grossCents", "Full price (RSD)", (a.grossCents / 100).toFixed(2), "number", 'min="0" step="0.01" required')}${input("netCents", "After discount (RSD)", (a.netCents / 100).toFixed(2), "number", 'min="0" step="0.01" required')}</div>`
+          : `<p class="booking-price"><strong id="booking-price" role="status">${priceLabel(a)}</strong><span class="hint">The owner sets the prices.</span></p>`
+      }</section>
       <section class="booking-form-section" aria-labelledby="booking-notes-heading">
         <h3 id="booking-notes-heading" class="booking-section-heading">Requests &amp; notes</h3>
         <div class="fields booking-section-fields">
@@ -2178,7 +2367,7 @@ async function appointmentDialog(existing = null, defaults = {}) {
       drawerEpoch === formEpoch &&
       state.version === openingVersion &&
       sessionEpoch === openingSession &&
-      operator(),
+      can("bookings"),
     beds = (selected = a.bed) => {
       const capacity = room($("booking-room").value)?.capacity || 0;
       selected = Math.min(capacity - 1, Math.max(0, Number(selected)));
@@ -2188,6 +2377,12 @@ async function appointmentDialog(existing = null, defaults = {}) {
           `<option value="${i}" ${i === selected ? "selected" : ""}>Table ${i + 1}</option>`,
       ).join("");
     };
+  let starred = false;
+  showStar(
+    existing
+      ? savedBookingStar(existing)
+      : { starred, onChange: (value) => (starred = value) },
+  );
   const bookingTags = mountTagEditor({
     root: $("booking-tags"),
     addButton: $("booking-tag-add"),
@@ -2315,9 +2510,16 @@ async function appointmentDialog(existing = null, defaults = {}) {
       return;
     }
     form.elements.duration.value = s.duration;
-    form.elements.grossCents.value = form.elements.netCents.value = (
-      s.priceCents / 100
-    ).toFixed(2);
+    if (editPrices)
+      form.elements.grossCents.value = form.elements.netCents.value = (
+        s.priceCents / 100
+      ).toFixed(2);
+    else
+      $("booking-price").textContent = priceLabel(
+        s.id === existing?.serviceId
+          ? existing
+          : { grossCents: s.priceCents, netCents: s.priceCents },
+      );
     refreshSummary();
   };
   const showClientPhoto = () => {
@@ -2366,7 +2568,7 @@ async function appointmentDialog(existing = null, defaults = {}) {
       updateTagClient();
       updateClientContext();
     };
-  if (existing?.clientId)
+  if ($("booking-open-profile"))
     $("booking-open-profile").onclick = () =>
       clientProfile(
         existing.clientId,
@@ -2397,10 +2599,12 @@ async function appointmentDialog(existing = null, defaults = {}) {
         clientId: fd.get("clientId") || null,
         requestedTherapistId: fd.get("requestedTherapistId") || null,
         note: fd.get("note"),
-        grossCents: Math.round(Number(fd.get("grossCents")) * 100),
-        netCents: Math.round(Number(fd.get("netCents")) * 100),
+        ...(editPrices && {
+          grossCents: Math.round(Number(fd.get("grossCents")) * 100),
+          netCents: Math.round(Number(fd.get("netCents")) * 100),
+        }),
         ...(payment ? { payment } : {}),
-        ...(existing ? { version: existing.version } : {}),
+        ...(existing ? { version: existing.version } : starred && { starred }),
       };
       if (!existing && $("new-client-check").checked)
         body.newClient = {
@@ -2476,7 +2680,7 @@ async function appointmentDialog(existing = null, defaults = {}) {
         $("drawer").open &&
         availabilityEpoch === drawerEpoch &&
         availabilityVersion === state.version &&
-        operator(),
+        can("bookings"),
     });
   form.addEventListener("formrestored", () => void availability?.resume());
 }
@@ -2484,7 +2688,7 @@ function bookingVouchers(booking) {
   const version = state.version;
   openVoucherRedemption(
     {
-      role: state.user.role,
+      can,
       api,
       esc,
       money,
@@ -2493,7 +2697,7 @@ function bookingVouchers(booking) {
       showDrawer,
       closeDrawer,
       toast,
-      isCurrent: () => state.version === version && operator(),
+      isCurrent: () => state.version === version && can("bookings"),
     },
     { appointmentId: booking.id },
   ).catch((error) => toast(error.message));
@@ -2505,10 +2709,11 @@ function calendarBlockDetails(block) {
     calendarBlockDetailsHTML(block, {
       role: state.user.role,
       catalogue: state.catalogue,
+      canEdit: can("bookings"),
     }),
   );
   showCalendarCorrectionSummary("block", block.id);
-  if (!operator()) return;
+  if (!can("bookings")) return;
   const epoch = drawerEpoch,
     session = sessionEpoch,
     version = state.version;
@@ -2518,7 +2723,7 @@ function calendarBlockDetails(block) {
     sessionEpoch === session &&
     state.version === version &&
     state.page === "calendar" &&
-    operator();
+    can("bookings");
   $("calendar-block-edit").onclick = () => {
     if (current()) calendarBlockDialog(block);
   };
@@ -2562,7 +2767,7 @@ async function deleteCalendarBlock(block, current) {
   if (sessionEpoch === session) toast("Calendar entry removed.");
 }
 function calendarBlockDialog(existing = null, defaults = {}) {
-  if (!operator()) return;
+  if (!can("bookings")) return;
   const groups = {
     therapist: state.catalogue.therapists,
     room: state.catalogue.rooms,
@@ -2704,7 +2909,7 @@ function importedAppointmentOptions(items, id, currentLabel, emptyLabel) {
 
 async function importedAppointmentDialog(a) {
   if (
-    !operator() ||
+    !can("bookings") ||
     state.preview ||
     a.readOnly === true ||
     !a.id.startsWith("history:")
@@ -2725,7 +2930,7 @@ async function importedAppointmentDialog(a) {
       state.version === pageVersion &&
       sessionEpoch === session &&
       state.page === "calendar" &&
-      operator() &&
+      can("bookings") &&
       !state.preview;
   const openingEpoch = drawerEpoch;
   let version, values;
@@ -2990,13 +3195,20 @@ function appointmentDetails(a, options = {}) {
   if (!a) return;
   const { back = null, backLabel = "Back", fromClient = false } = options;
   const imported = isImportedAppointment(a);
+  if (starredOnly())
+    return openStarred(
+      "bookings",
+      imported ? { ...a, id: importedId(a) } : a,
+      options,
+    );
   showDrawer(
     imported ? "Imported appointment" : "Appointment",
     prettyDate(a.date),
     imported
       ? calendarHistoryDetailsHTML(a, {
           role: state.user.role,
-          canEdit: operator() && !state.preview && a.readOnly !== true,
+          canEdit: can("bookings") && !state.preview && a.readOnly !== true,
+          clientLink: can("clients"),
         })
       : appointmentDetailsHTML(a, {
           role: state.user.role,
@@ -3004,13 +3216,19 @@ function appointmentDetails(a, options = {}) {
           variant: "summary",
           inCalendar:
             state.page === "calendar" && state.calendarDataDate === a.date,
-          clientLink: !fromClient,
+          clientLink: !fromClient && can("clients"),
+          canBook: can("bookings"),
           readOnly: !!state.preview,
-          quickStatuses: state.preview
-            ? []
-            : quickBookingStatuses(a, { today: today(), minute: nowMinute() }),
+          quickStatuses:
+            state.preview || !can("bookings")
+              ? []
+              : quickBookingStatuses(a, {
+                  today: today(),
+                  minute: nowMinute(),
+                }),
         }),
   );
+  showStar(savedBookingStar(a));
   const quickStatus = $("drawer-content").querySelector(
     ".appointment-quick-status",
   );
@@ -3029,15 +3247,10 @@ function appointmentDetails(a, options = {}) {
     actions.replaceChildren(...[...actions.children].reverse());
     $("drawer-footer").append(actions);
   }
-  if (back) {
-    const button = document.createElement("button");
-    button.className = "btn";
-    button.type = "button";
-    button.id = "appointment-details-back";
-    button.textContent = backLabel;
-    button.onclick = back;
-    (actions || $("drawer-footer")).prepend(button);
-  }
+  if (back)
+    (actions || $("drawer-footer")).prepend(
+      drawerButton("appointment-details-back", backLabel, back),
+    );
   if (operator() && !imported) {
     const client = $("drawer-content").querySelector(
         ".appointment-summary-client",
@@ -3061,7 +3274,7 @@ function appointmentDetails(a, options = {}) {
       });
       selectClient(a.clientId);
     }
-    if (!state.preview) {
+    if (!state.preview && can("bookings")) {
       const heading = document.createElement("div");
       heading.className = "tag-name-row";
       name.before(heading);
@@ -3111,9 +3324,57 @@ function appointmentDetails(a, options = {}) {
     $("appointment-summary-restore").onclick = () =>
       restoreBookingDialog(a, options);
 }
+// Everything that belongs to one of the things with a star, for the account that
+// sees only those: from its lists and from the calendar.
+function openStarred(section, item, { back = null, backLabel = "Back" } = {}) {
+  const session = sessionEpoch,
+    fromList = state.page === "starred",
+    footer = $("drawer-footer");
+  showDrawer(
+    ...starredItems.title(section, item),
+    '<div id="starred-details" aria-live="polite"><p class="hint">Loading…</p></div>',
+  );
+  if (back)
+    footer.append(drawerButton("appointment-details-back", backLabel, back));
+  starredDetails = mountStarredDetails({
+    root: $("starred-details"),
+    view: starredItems,
+    api,
+    esc,
+    section,
+    id: item.id,
+    isCurrent: () => sessionEpoch === session,
+    onChange: (current) => {
+      if (fromList) footer.textContent = "";
+      // Without its star it leaves the list and the calendar as well.
+      if (!current)
+        return void (fromList
+          ? starredPage?.refresh()
+          : loadCalendar({ routine: true }).catch(showAppError));
+      const [title, kicker] = starredItems.title(section, current);
+      $("drawer-title").textContent = title;
+      $("drawer-kicker").textContent = kicker;
+      if (!fromList || section !== "bookings") return;
+      const imported = current.kind === "imported",
+        booking = {
+          ...current,
+          imported,
+          id: imported ? `history:${current.id}` : current.id,
+        };
+      if (!isReleasedBooking(booking))
+        footer.append(
+          drawerButton("appointment-summary-show", "Show in calendar", () =>
+            showBookingInCalendar(booking).catch(showAppError),
+          ),
+        );
+    },
+  });
+}
+const appointmentCount = (count) =>
+  `${count} ${count === 1 ? "appointment" : "appointments"}`;
 const releasedBookingsLabel = (count) => `Cancelled and no-show (${count})`;
 function releasedBookingsDrawer() {
-  if (!operator() || state.calendarDataDate !== state.date) return;
+  if (!withClients() || state.calendarDataDate !== state.date) return;
   const bookings = releasedBookings(state.appointments);
   if (!bookings.length) {
     closeDrawer();
@@ -3122,7 +3383,7 @@ function releasedBookingsDrawer() {
   showDrawer(
     "Cancelled and no-show",
     prettyDate(state.date),
-    `<p class="hint">These bookings no longer hold a time in the calendar. Open one to see its details or restore it.</p>${releasedBookingsHTML(
+    `<p class="hint">These bookings no longer hold a time in the calendar. Open one to see its details${can("bookings") ? " or restore it" : ""}.</p>${releasedBookingsHTML(
       bookings,
       {
         esc,
@@ -3143,7 +3404,7 @@ function releasedBookingsDrawer() {
     });
 }
 function restoreBookingDialog(a, { afterStatus = null } = {}) {
-  if (!operator()) return;
+  if (!can("bookings")) return;
   showDrawer(
     "Restore booking",
     prettyDate(a.date),
@@ -3198,7 +3459,7 @@ function restoreBookingDialog(a, { afterStatus = null } = {}) {
   );
 }
 async function changeBookingStatus(a, status, options = {}) {
-  if (!operator()) return;
+  if (!can("bookings")) return;
   const { afterStatus = null } = options,
     epoch = drawerEpoch,
     session = sessionEpoch,
@@ -3287,7 +3548,7 @@ async function bookingStatusSaved(
 }
 // One tap takes back a status set by mistake a moment ago.
 async function undoBookingStatus(saved, status, afterStatus = null) {
-  if (!operator()) return;
+  if (!can("bookings")) return;
   const profile =
     $("drawer").open &&
     $("client-native-bookings")?.dataset.clientId === saved.clientId;
@@ -3302,11 +3563,8 @@ async function undoBookingStatus(saved, status, afterStatus = null) {
     toast(error.message);
   }
 }
-function highlightCalendarBooking(id) {
-  const cards = [
-    ...($("calendar-body")?.querySelectorAll("[data-appointment]") || []),
-  ].filter((card) => card.dataset.appointment === id);
-  if (!cards.length) return;
+// A schedule that already shows one of the cards stays where the eye is.
+function revealCalendarCard(cards) {
   const view = $("calendar-scroll").getBoundingClientRect(),
     top = $("calendar-headers").getBoundingClientRect().bottom;
   const inView = cards.some((card) => {
@@ -3318,8 +3576,13 @@ function highlightCalendarBooking(id) {
       box.right <= view.right
     );
   });
-  // A schedule that already shows the booking stays where the eye is.
-  if (!inView) cards[0].scrollIntoView({ block: "center", inline: "nearest" });
+  if (!inView) cards[0]?.scrollIntoView({ block: "center", inline: "nearest" });
+}
+function highlightCalendarBooking(id) {
+  const cards = [
+    ...($("calendar-body")?.querySelectorAll("[data-appointment]") || []),
+  ].filter((card) => card.dataset.appointment === id);
+  revealCalendarCard(cards);
   for (const card of cards) card.classList.add("is-highlighted");
   setTimeout(() => {
     for (const card of cards) card.classList.remove("is-highlighted");
@@ -3348,11 +3611,16 @@ function tapRows(root) {
 // The button for the same record after its list was drawn again.
 function sameListButton(previous) {
   if (previous?.id) return $(previous.id);
-  const kind = ["service", "team", "profile"].find(
-    (name) => previous?.dataset?.[name],
-  );
+  const kind = [
+    "service",
+    "team",
+    "profile",
+    "permission",
+    "starred-id",
+    "sold",
+  ].find((name) => previous?.getAttribute(`data-${name}`));
   if (!kind) return null;
-  const id = CSS.escape(previous.dataset[kind]);
+  const id = CSS.escape(previous.getAttribute(`data-${kind}`));
   return document.querySelector(`[data-${kind}="${id}"]`);
 }
 // Closes a saved form once the list behind it shows the saved values.
@@ -3454,7 +3722,7 @@ function clientDialog(c = null, back = null) {
   showDrawer(
     c ? "Edit client" : "New client",
     "Clients",
-    `<form id="client-form"><div id="client-photo-editor"></div><div class="fields">${input("name", "Full name", c?.name, "text", 'required maxlength="100"')}${input("phone", "Phone · optional", c?.phone, "tel")}${input("email", "Email · optional", c?.email, "email")}${input("instagram", "Instagram · optional", c?.instagram, "text", 'maxlength="250" placeholder="@username or profile URL"')}${operator() && !state.preview ? `<label class="wide"><span>Staff alert</span><textarea id="client-staff-alert-input" name="staffAlert" rows="3" maxlength="1000" aria-describedby="client-staff-alert-help">${esc(c?.staffAlert || "")}</textarea><small id="client-staff-alert-help" class="hint">Shown to owner and reception on this client’s appointments. Up to 500 characters.</small></label>` : ""}<label class="wide"><span>Client note</span><textarea name="note" maxlength="2000">${esc(c?.note || "")}</textarea></label></div><div id="client-matches" class="client-matches" hidden></div>${errorBox()}</form>`,
+    `<form id="client-form"><div id="client-photo-editor"></div><div class="fields">${input("name", "Full name", c?.name, "text", 'required maxlength="100"')}${input("phone", "Phone · optional", c?.phone, "tel")}${input("email", "Email · optional", c?.email, "email")}${input("instagram", "Instagram · optional", c?.instagram, "text", 'maxlength="250" placeholder="@username or profile URL"')}${state.preview ? "" : `<label class="wide"><span>Staff alert</span><textarea id="client-staff-alert-input" name="staffAlert" rows="3" maxlength="1000" aria-describedby="client-staff-alert-help">${esc(c?.staffAlert || "")}</textarea><small id="client-staff-alert-help" class="hint">Shown to owner and reception on this client’s appointments. Up to 500 characters.</small></label>`}<label class="wide"><span>Client note</span><textarea name="note" maxlength="2000">${esc(c?.note || "")}</textarea></label></div><div id="client-matches" class="client-matches" hidden></div>${errorBox()}</form>`,
   );
   const epoch = sessionEpoch;
   const photo = mountPhotoEditor(
@@ -3462,7 +3730,7 @@ function clientDialog(c = null, back = null) {
     c,
     "clients",
     esc,
-    () => sessionEpoch === epoch && operator() && $("drawer").open,
+    () => sessionEpoch === epoch && can("clients") && $("drawer").open,
   );
   const clientForm = $("client-form");
   const staffAlert = $("client-staff-alert-input");
@@ -3482,7 +3750,7 @@ function clientDialog(c = null, back = null) {
     instagram: "instagram",
     email: "email",
     exclude: c?.id || "",
-    current: () => sessionEpoch === epoch && operator() && $("drawer").open,
+    current: () => sessionEpoch === epoch && can("clients") && $("drawer").open,
     onOpen: clientProfile,
   });
   bindForm(
@@ -3503,11 +3771,12 @@ function clientDialog(c = null, back = null) {
   if (c) cancelToProfile(c.id, back);
 }
 async function clientProfile(id, back = null) {
+  if (!can("clients")) return;
   const epoch = ++drawerEpoch;
   try {
     const profile = await api("/clients/" + id);
     const c = profile.client;
-    if (epoch !== drawerEpoch || !operator()) return;
+    if (epoch !== drawerEpoch || !can("clients")) return;
     showDrawer(
       c.name,
       "Client profile",
@@ -3527,7 +3796,7 @@ async function clientProfile(id, back = null) {
       $("drawer").open &&
       drawerEpoch === profileEpoch &&
       sessionEpoch === profileSession &&
-      operator();
+      can("clients");
     mountClientCalendarContext({
       root: $("profile-staff-alert"),
       role: state.user.role,
@@ -3559,17 +3828,19 @@ async function clientProfile(id, back = null) {
       clientId: c.id,
       initialData: profile,
       isCurrent: () => bookingsRoot.isConnected && isProfileCurrent(),
-      onOpen: async (row) => {
-        const booking = await latestBooking(row);
-        if (!isProfileCurrent()) return;
-        const reopen = () => clientProfile(c.id, back);
-        appointmentDetails(booking, {
-          back: reopen,
-          backLabel: "Back to client",
-          fromClient: true,
-          afterStatus: reopen,
-        });
-      },
+      onOpen:
+        can("calendar") &&
+        (async (row) => {
+          const booking = await latestBooking(row);
+          if (!isProfileCurrent()) return;
+          const reopen = () => clientProfile(c.id, back);
+          appointmentDetails(booking, {
+            back: reopen,
+            backLabel: "Back to client",
+            fromClient: true,
+            afterStatus: reopen,
+          });
+        }),
     });
     clientHistoryCleanup = mountClientHistory({
       root: historyRoot,
@@ -3607,7 +3878,7 @@ async function clientProfile(id, back = null) {
         c,
         "clients",
         esc,
-        () => epoch === sessionEpoch && operator() && $("drawer").open,
+        () => epoch === sessionEpoch && can("clients") && $("drawer").open,
       );
       bindForm(
         "client-photo-form",
@@ -3629,33 +3900,65 @@ async function clientProfile(id, back = null) {
   }
 }
 
+const weekdays = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 async function renderTeam() {
   await loadCatalogue();
   if (state.page !== "team") return;
+  // Reception changes only the working hours, when the owner allows it.
+  const edit = owner();
   $("page-content").innerHTML =
-    `<div class="toolbar"><p class="hint">Profiles, working hours and time off.</p><button class="btn" id="team-history">Set up from history</button><button class="btn primary" id="team-add">+ Team member</button></div><div class="cards">${
+    `<div class="toolbar"><p class="hint">${edit ? "Profiles, working hours and time off." : "Working hours and days off. The owner changes the rest."}</p>${edit ? '<button class="btn" id="team-history">Set up from history</button><button class="btn primary" id="team-add">+ Team member</button>' : ""}</div><div class="cards">${
       state.catalogue.therapists
+        .filter((t) => edit || t.active)
         .map(
           (t) =>
             `<article class="team-card"><header>${avatar("therapists", t, esc)}<div><h3>${esc(t.name)}</h3><small>${t.active ? "Active" : "Inactive"}</small></div></header><p>${esc(t.fullName || "Therapist")}<br>Days off: ${
               t.weekly
-                .map((d, i) =>
-                  !d.enabled
-                    ? ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][i]
-                    : "",
-                )
+                .map((d, i) => (d.enabled ? "" : weekdays[i]))
                 .filter(Boolean)
                 .join(", ") || "None set"
-            }${t.timeOff.length ? `<br>${t.timeOff.length} dated ${t.timeOff.length === 1 ? "day" : "days"} off` : ""}${t.bonus ? `<br>Bonus: <span data-team-bonus="${esc(t.id)}">${esc(bonusRateText(t.bonus, money))}</span>` : ""}</p><button class="btn" data-team="${esc(t.id)}">Edit team member</button></article>`,
+            }${t.timeOff.length ? `<br>${t.timeOff.length} dated ${t.timeOff.length === 1 ? "day" : "days"} off` : ""}${t.bonus ? `<br>Bonus: <span data-team-bonus="${esc(t.id)}">${esc(bonusRateText(t.bonus, money))}</span>` : ""}</p><button class="btn" data-team="${esc(t.id)}">${edit ? "Edit team member" : "Change working hours"}</button></article>`,
         )
         .join("") ||
-      '<div class="empty"><h2>Your team starts here</h2><p>Add therapist profiles before booking.</p></div>'
+      `<div class="empty"><h2>Your team starts here</h2><p>${edit ? "Add therapist profiles before booking." : "Ask the owner to add therapist profiles."}</p></div>`
     }</div>`;
-  $("team-history").onclick = () => setPage("history-salon");
-  $("team-add").onclick = () => teamDialog();
+  const open = edit ? teamDialog : workingHoursDialog;
   document
     .querySelectorAll("[data-team]")
-    .forEach((b) => (b.onclick = () => teamDialog(therapist(b.dataset.team))));
+    .forEach((b) => (b.onclick = () => open(therapist(b.dataset.team))));
+  if (!edit) return;
+  $("team-history").onclick = () => setPage("history-salon");
+  $("team-add").onclick = () => teamDialog();
+}
+const weeklyHoursFields = (week) =>
+  `<h3 class="form-section">Weekly working hours</h3>${[1, 2, 3, 4, 5, 6, 0].map((d) => `<div class="weekly-row"><label><input type="checkbox" name="day-${d}" ${week[d].enabled ? "checked" : ""}>${weekdays[d]}</label><input name="start-${d}" type="time" value="${clock(week[d].start)}" step="300" required aria-label="Start on day ${d}"><span>–</span><input name="end-${d}" type="time" value="${clock(week[d].end)}" step="300" required aria-label="End on day ${d}"></div>`).join("")}`;
+const timeOffFields = (dates = []) =>
+  `<h3 class="form-section">Time off</h3><label><span>Dates · one YYYY-MM-DD date per line</span><textarea name="timeOff" rows="3">${esc(dates.join("\n"))}</textarea></label><p class="hint">Existing bookings must be moved before changing availability that would conflict with them.</p>`;
+const readWorkingHours = (fd) => ({
+  weekly: weekdays.map((_, d) => ({
+    enabled: fd.has("day-" + d),
+    start: minutes(fd.get("start-" + d)),
+    end: minutes(fd.get("end-" + d)),
+  })),
+  timeOff: fd.get("timeOff").split(/\s+/).filter(Boolean),
+});
+function workingHoursDialog(t) {
+  showDrawer(
+    t.name,
+    "Working hours",
+    `<form id="hours-form">${weeklyHoursFields(t.weekly)}${timeOffFields(t.timeOff)}${errorBox()}</form>`,
+  );
+  bindForm(
+    "hours-form",
+    async (fd, current) => {
+      await api("/therapists/" + t.id, {
+        method: "PUT",
+        body: { ...readWorkingHours(fd), version: t.version },
+      });
+      await closeSavedForm(renderTeam, current, "Working hours saved.");
+    },
+    "Save working hours",
+  );
 }
 function teamDialog(t = null) {
   const week =
@@ -3664,7 +3967,7 @@ function teamDialog(t = null) {
   showDrawer(
     t ? "Edit team member" : "New team member",
     "Team",
-    `<form id="team-form"><div id="team-photo-editor"></div><div class="fields">${input("name", "Display name", t?.name, "text", 'required maxlength="70"')}${input("fullName", "Full name", t?.fullName)}${input("phone", "Phone", t?.phone, "tel")}${input("email", "Contact email (optional)", t?.email, "email")}<label class="wide"><span>Owner note</span><textarea name="note" maxlength="2000">${esc(t?.note || "")}</textarea></label></div><label class="check"><input name="active" type="checkbox" ${t?.active !== false ? "checked" : ""}>Active therapist</label><h3 class="form-section">Weekly working hours</h3>${[1, 2, 3, 4, 5, 6, 0].map((d) => `<div class="weekly-row"><label><input type="checkbox" name="day-${d}" ${week[d].enabled ? "checked" : ""}>${["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][d]}</label><input name="start-${d}" type="time" value="${clock(week[d].start)}" step="300" required aria-label="Start on day ${d}"><span>–</span><input name="end-${d}" type="time" value="${clock(week[d].end)}" step="300" required aria-label="End on day ${d}"></div>`).join("")}${t ? "" : `<h3 class="form-section">Bonus</h3>${bonusFieldsHTML()}<p class="hint">Earned bonuses appear in Reports. You can change the bonus later, from any date.</p>`}<h3 class="form-section">Time off</h3><label><span>Dates · one YYYY-MM-DD date per line</span><textarea name="timeOff" rows="3">${esc(t?.timeOff.join("\n") || "")}</textarea></label><p class="hint">Existing bookings must be moved before changing availability that would conflict with them.</p>${errorBox()}</form><div id="team-bonus"></div><div id="team-access"></div>`,
+    `<form id="team-form"><div id="team-photo-editor"></div><div class="fields">${input("name", "Display name", t?.name, "text", 'required maxlength="70"')}${input("fullName", "Full name", t?.fullName)}${input("phone", "Phone", t?.phone, "tel")}${input("email", "Contact email (optional)", t?.email, "email")}<label class="wide"><span>Owner note</span><textarea name="note" maxlength="2000">${esc(t?.note || "")}</textarea></label></div><label class="check"><input name="active" type="checkbox" ${t?.active !== false ? "checked" : ""}>Active therapist</label>${weeklyHoursFields(week)}${t ? "" : `<h3 class="form-section">Bonus</h3>${bonusFieldsHTML()}<p class="hint">Earned bonuses appear in Reports. You can change the bonus later, from any date.</p>`}${timeOffFields(t?.timeOff)}${errorBox()}</form><div id="team-bonus"></div><div id="team-access"></div>`,
   );
   const epoch = sessionEpoch,
     opening = drawerEpoch,
@@ -3735,12 +4038,7 @@ function teamDialog(t = null) {
         note: fd.get("note"),
         active: fd.has("active"),
         ...(t ? {} : { bonus: readBonusFields(fd) }),
-        weekly: Array.from({ length: 7 }, (_, d) => ({
-          enabled: fd.has("day-" + d),
-          start: minutes(fd.get("start-" + d)),
-          end: minutes(fd.get("end-" + d)),
-        })),
-        timeOff: fd.get("timeOff").split(/\s+/).filter(Boolean),
+        ...readWorkingHours(fd),
         ...(t ? { version: t.version } : {}),
       };
       await api("/therapists" + (t ? "/" + t.id : ""), {
@@ -3755,17 +4053,17 @@ function teamDialog(t = null) {
 async function renderServices() {
   await loadCatalogue();
   if (state.page !== "services") return;
-  // Reception reads the price list; the owner also edits it.
-  const edit = owner(),
+  // Reception reads the price list and edits it only when the owner allows it.
+  const edit = can("treatments"),
     services = state.catalogue.services.filter((s) => edit || s.active);
   $("page-content").innerHTML =
-    `<div class="toolbar"><p class="hint">${edit ? "Each duration and price is a treatment variant." : "Current treatments with their duration and price. The owner changes this list."}</p>${edit ? '<button class="btn" id="service-history">Set up from history</button><button class="btn primary" id="service-add">+ Treatment</button>' : ""}</div>${
+    `<div class="toolbar"><p class="hint">${edit ? "Each duration and price is a treatment variant." : "Current treatments with their duration and price. The owner changes this list."}</p>${owner() ? '<button class="btn" id="service-history">Set up from history</button>' : ""}${edit ? '<button class="btn primary" id="service-add">+ Treatment</button>' : ""}</div>${
       services.length || edit
         ? `<div class="table-wrap"><table class="list-table${edit ? "" : " is-read-only"}"><thead><tr><th>Treatment</th><th>Duration</th><th>Price</th>${edit ? "<th>Status</th><th></th>" : ""}</tr></thead><tbody>${services.map((s) => `<tr><td><span style="color:${esc(s.color)}">●</span> ${esc(s.name)}</td><td>${s.duration} min</td><td>${money(s.priceCents)}</td>${edit ? `<td>${s.active ? "Active" : "Archived"}</td><td><button class="btn" data-service="${esc(s.id)}">Edit</button></td>` : ""}</tr>`).join("")}</tbody></table></div>`
         : '<div class="empty"><h3>No treatments yet</h3><p>Ask the owner to add treatments with their prices.</p></div>'
     }`;
   if (!edit) return;
-  $("service-history").onclick = () => setPage("history-salon");
+  if (owner()) $("service-history").onclick = () => setPage("history-salon");
   $("service-add").onclick = () => serviceDialog();
   document
     .querySelectorAll("[data-service]")
@@ -3833,15 +4131,61 @@ function serviceDialog(s = null) {
   );
 }
 async function renderUsers() {
-  const { users } = await api("/users");
+  const [{ users }, { permissions }] = await Promise.all([
+    api("/users"),
+    api("/permissions"),
+  ]);
   if (state.page !== "users") return;
   $("page-content").innerHTML =
-    `<div class="toolbar"><p class="hint">Use a username or email to sign in. Team access can also be edited in Team.</p><button class="btn primary" id="user-add">+ Account</button></div><div class="table-wrap"><table class="list-table"><thead><tr><th>Name</th><th>Email or username</th><th>Role</th><th>Access</th><th></th></tr></thead><tbody>${users.map((u) => `<tr><td>${esc(u.name)}${u.id === state.user.id ? ' <small class="hint">Your account</small>' : ""}</td><td>${esc(u.login || u.email)}</td><td>${esc(roleLabel(u.role))}</td><td>${u.active ? "Enabled" : "No access"}</td><td><button class="btn" data-user-edit="${esc(u.id)}">Edit access</button></td></tr>`).join("")}</tbody></table></div>`;
+    `<div class="toolbar"><p class="hint">Use a username or email to sign in. Team access can also be edited in Team.</p><button class="btn primary" id="user-add">+ Account</button></div><div class="table-wrap"><table class="list-table"><thead><tr><th>Name</th><th>Email or username</th><th>Role</th><th>Access</th><th></th></tr></thead><tbody>${users.map((u) => `<tr><td>${esc(u.name)}${u.id === state.user.id ? ' <small class="hint">Your account</small>' : ""}</td><td>${esc(u.login || u.email)}</td><td>${esc(accountRole(u))}</td><td>${u.active ? "Enabled" : "No access"}</td><td><button class="btn" data-user-edit="${esc(u.id)}">Edit access</button></td></tr>`).join("")}</tbody></table></div>${permissionSetsHTML(permissions, esc)}`;
   $("user-add").onclick = () => userDialog();
   document.querySelectorAll("[data-user-edit]").forEach((button) => {
     button.onclick = () => userDialog(button.dataset.userEdit);
   });
+  $("permission-add").onclick = () => permissionDialog();
+  document.querySelectorAll("[data-permission]").forEach((button) => {
+    button.onclick = () =>
+      permissionDialog(
+        permissions.find(({ id }) => id === button.dataset.permission),
+      );
+  });
   tapRows($("page-content"));
+}
+function permissionDialog(item = null) {
+  showDrawer(
+    item ? "Edit permission" : "New permission",
+    "Accounts",
+    permissionFormHTML(item, { esc, errorField: errorBox() }),
+  );
+  const values = mountPermissionForm($("permission-form")),
+    path = "/permissions" + (item ? "/" + encodeURIComponent(item.id) : "");
+  bindForm(
+    "permission-form",
+    async (_fd, current) => {
+      await api(path, {
+        method: item ? "PUT" : "POST",
+        body: { ...values(), ...(item && { version: item.version }) },
+      });
+      await closeSavedForm(renderUsers, current, "Permission saved.");
+    },
+    "Save permission",
+  );
+  if (!item) return;
+  const epoch = drawerEpoch,
+    current = () => $("drawer").open && drawerEpoch === epoch;
+  $("permission-delete").onclick = async (event) => {
+    const button = event.currentTarget;
+    if (!confirm(`Delete the permission “${item.name}”?`)) return;
+    button.disabled = $("form-save").disabled = true;
+    try {
+      await api(path, { method: "DELETE", body: { version: item.version } });
+      await closeSavedForm(renderUsers, current, "Permission deleted.");
+    } catch (error) {
+      if (!current()) return;
+      button.disabled = $("form-save").disabled = false;
+      formError(error);
+    }
+  };
 }
 function userDialog(accountId = null) {
   showDrawer(

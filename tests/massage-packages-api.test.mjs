@@ -1815,7 +1815,7 @@ test("Massage packages Worker + D1", async (t) => {
       assert.equal(await seen(reserved.id), null, "Used up earlier");
       assert.match(
         expect(await request(detailPath(reserved.id), { role: as }), 404).error,
-        /no longer in use\. Only the owner/,
+        /no longer in use, so it is not open/,
       );
       assert.equal((await packageState(reserved.id)).remaining, 0);
       const fresh = await issue();

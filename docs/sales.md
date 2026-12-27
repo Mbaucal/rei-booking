@@ -2,6 +2,10 @@
 
 ## Included
 
+Everything here about reception describes its usual permissions. The owner can give or take away vouchers, packages, refunds and earlier sales for each reception account; see [team access](team-access.md#permissions-of-a-reception-account).
+
+A voucher and a package can have a star, while they are sold or later. An account with **Starred only** finds those in its calendar on the day of the sale, with everything about them, and nothing else of the sales. See [stars](team-access.md#stars-and-starred-only).
+
 The owner and reception can issue vouchers from **Sales → Gift vouchers → New sale**. A sale can contain 1–20 independently personalised vouchers. Current active treatment variants supply the exact treatment name, duration and price. Staff can also choose a custom RSD amount.
 
 The owner's register searches voucher code, buyer name or recipient display name and filters by sale date in Europe/Belgrade, with pagination, filtered totals and CSV export. Reception sees **Today’s voucher sales** and has the same search, which finds every voucher that can still be used and those sold, used or closed today. A complete code opens its voucher at once, also one that was used up or closed on an earlier day. Reception gets no totals, dates or export, and the original sale only when it was made today. Imported Fresha sales are accounting records in the historical report.
@@ -18,7 +22,7 @@ Design controls cover the ivory or forest brand palette, centred or personal-let
 
 Checkout records a payment already received externally (cash, card, bank transfer or other, with an optional reference). It does not charge a card or connect to a payment terminal. Completing a sale issues the vouchers in the same D1 transaction. A unique request ID and normalized payload hash ensure concurrent or interrupted retries return the original sale. A changed payload cannot reuse a completed request ID. A browser network failure freezes the submitted cart and offers **Retry same checkout**.
 
-The Sales register tracks voucher sales. Package refunds and voids lower the original sale day in the same way as gift vouchers. Totals, financial reports, bonuses and exports are available only to the owner.
+The Sales register tracks voucher sales. Package refunds and voids lower the original sale day in the same way as gift vouchers. Totals, financial reports, bonuses and exports are the owner's, and open to a reception account only when the owner allows it.
 
 ## Voucher use
 
@@ -32,7 +36,7 @@ Open a voucher and use **Void erroneous voucher**, **Record refund** or **Correc
 
 **Sales → Massage packages** is available to the owner and reception. A package holds 10 massages of the chosen treatment variants, belongs to one client and can be shared with others up to a limit. Bookings paid from a package take a massage when they are saved and return it when they are cancelled; a no-show still uses it. Visits outside linked bookings can be checked off by hand.
 
-Reception sees the packages in use: with massages left, booked from today on, or sold, used or closed today. Visits before today are only counted, and a visit is checked off or unchecked for today. Finished packages, the dates of earlier visits, the total of all package sales and the name of whoever voided or refunded a package are open only to the owner.
+Reception sees the packages in use: with massages left, booked from today on, or sold, used or closed today. Visits before today are only counted, and a visit is checked off or unchecked for today. Finished packages, the dates of earlier visits, the total of all package sales and the name of whoever voided or refunded a package are open to the owner, and to a reception account with **Earlier sales and totals**.
 
 Open a package and use **Wrong entry or refund** when something has to be corrected:
 

@@ -4,8 +4,9 @@ import {
   contactWrite,
 } from "./client-contacts.mjs";
 import { randomUUID, randomBytes } from "node:crypto";
-import { fail, digest, requireRole, readJSON } from "./security.mjs";
-import { text, integer, isoDate, clientInput } from "./domain.mjs";
+import { fail, digest, readJSON } from "./security.mjs";
+import { can, refusePermission, requirePermission } from "./permissions.mjs";
+import { text, integer, isoDate, clientInput, contains } from "./domain.mjs";
 import { requireOpenDays } from "./reception-days.mjs";
 import { belgradeToday, csvCell } from "./reports.mjs";
 import { ensureSalesSchema } from "./sales-schema.mjs";
@@ -13,6 +14,13 @@ import { ensureVoucherChangeSchema } from "./voucher-change-schema.mjs";
 import { changeVoucher, correctionDetails } from "./voucher-changes.mjs";
 import { ensureRedemptionSchema } from "./redemption-schema.mjs";
 import { createGiftLink } from "./voucher-gift-link.mjs";
+import {
+  changeStar,
+  newStar,
+  starColumn,
+  starStatements,
+  starView,
+} from "./stars.mjs";
 import {
   assertVoucherCodeAvailable,
   customVoucherCode,
@@ -57,7 +65,7 @@ export function designInput(input) {
     showPrice: input.showPrice,
   };
 }
-function itemInput(item) {
+function itemInput(user, item) {
   if (!item || !["treatment", "amount"].includes(item.kind))
     fail(400, "Choose a voucher type.");
   if (item.expiresOn !== null && typeof item.expiresOn !== "string")
@@ -79,16 +87,17 @@ function itemInput(item) {
     expiresOn,
     design: designInput(item.design),
     ...(code ? { code } : {}),
+    ...(newStar(user, item?.starred) ? { starred: true } : {}),
   };
 }
-function saleInput(body) {
+function saleInput(user, body) {
   if (
     !Array.isArray(body.items) ||
     !body.items.length ||
     body.items.length > 20
   )
     fail(400, "Add between 1 and 20 vouchers.");
-  const items = body.items.map(itemInput);
+  const items = body.items.map((item) => itemInput(user, item));
   const codes = items.map((item) => item.code).filter(Boolean);
   if (new Set(codes).size !== codes.length)
     fail(409, "Use a different custom code for each voucher in this sale.");
@@ -193,6 +202,7 @@ export function voucherView(row, reception = false) {
           : row.used_cents > 0
             ? "partially_redeemed"
             : "issued",
+    ...starView(row),
   };
 }
 function operationalVoucherView(row) {
@@ -203,8 +213,10 @@ function operationalVoucherView(row) {
   return voucher;
 }
 const saleDate = (time) => belgradeToday(new Date(time));
-// Reception finds every voucher that still has value, and those sold, issued,
-// used or closed today. The rest is history: it opens by the complete code only.
+// An account without access to earlier sales finds every voucher that still has
+// value, and those sold, issued, used or closed today. The rest is history: it
+// opens by the complete code only.
+const salesDay = (user) => (can(user, "salesHistory") ? null : belgradeToday());
 const USED_ON =
   "EXISTS(SELECT 1 FROM voucher_redemptions r WHERE r.voucher_id=v.id AND r.redeemed_on=?) AS used_today";
 const receptionFinds = (row, today, code) =>
@@ -215,7 +227,7 @@ const receptionFinds = (row, today, code) =>
   ) ||
   (typeof code === "string" && row.code === code.trim().toUpperCase());
 
-async function saleDetail(db, id, today = null, optional = false) {
+async function saleDetail(db, user, id, today = null, optional = false) {
   const sale = await one(db, "SELECT * FROM sales WHERE id=?", id);
   if (!sale || (today && saleDate(sale.created_at) !== today)) {
     if (optional) return {};
@@ -223,7 +235,7 @@ async function saleDetail(db, id, today = null, optional = false) {
   }
   const vouchers = await all(
     db,
-    `SELECT * FROM voucher_register WHERE sale_id=?
+    `SELECT v.*${starColumn(user, "voucher", "v.id")} FROM voucher_register v WHERE v.sale_id=?
 ORDER BY CASE WHEN code GLOB 'R-[0-9]*' AND code=printf('R-%05d',CAST(substr(code,3) AS INTEGER))
  THEN CAST(substr(code,3) AS INTEGER) END,id`,
     id,
@@ -255,9 +267,9 @@ ORDER BY CASE WHEN code GLOB 'R-[0-9]*' AND code=printf('R-%05d',CAST(substr(cod
   };
 }
 export async function checkout(db, user, body) {
-  const input = saleInput(body),
+  const input = saleInput(user, body),
     requestHash = digest(JSON.stringify(input)),
-    today = user.role === "reception" ? belgradeToday() : null;
+    today = salesDay(user);
   const lookup = () =>
     one(
       db,
@@ -278,7 +290,7 @@ export async function checkout(db, user, body) {
         409,
         "This checkout was already completed with different contents. Start a new sale.",
       );
-    return { ...(await saleDetail(db, sale.id, today)), replayed: true };
+    return { ...(await saleDetail(db, user, sale.id, today)), replayed: true };
   };
   const existing = await lookup();
   if (existing) return replayReceipt(existing);
@@ -339,12 +351,13 @@ export async function checkout(db, user, body) {
   const manual = items.filter((item) => item.code);
   const automatic = items.filter((item) => !item.code);
   for (const item of [...manual, ...automatic]) {
+    const voucherId = randomUUID();
     if (!item.code) queries.push(reserveVoucherCode(db));
     queries.push(
       statement(
         db,
         `INSERT INTO gift_vouchers(id,sale_id,code,kind,service_id,service_version,service_name,duration,price_cents,recipient_name,sender_name,message,expires_on,design_json,issued_at) VALUES(?,?,${item.code ? "?" : reservedVoucherCode},?,?,?,?,?,?,?,?,?,?,?,?)`,
-        randomUUID(),
+        voucherId,
         id,
         ...(item.code ? [item.code] : []),
         item.kind,
@@ -360,6 +373,9 @@ export async function checkout(db, user, body) {
         JSON.stringify(item.design),
         time,
       ),
+      ...(item.starred
+        ? starStatements(db, user, "voucher", voucherId, true, { time })
+        : []),
     );
   }
   if (input.newBuyer)
@@ -415,7 +431,7 @@ export async function checkout(db, user, body) {
     throw error;
   }
   return {
-    ...(await saleDetail(db, id, today ? saleDate(time) : null)),
+    ...(await saleDetail(db, user, id, today ? saleDate(time) : null)),
     replayed: false,
   };
 }
@@ -429,9 +445,10 @@ function filters(params) {
     fail(400, "Choose Net sales or All records.");
   return { q, from, to, view };
 }
-async function register(db, params, exporting = false, today = null) {
+async function register(db, user, params, exporting = false, today = null) {
   const { q, from: requestedFrom, to: requestedTo, view } = filters(params),
-    // Reception lists only today's sales; a search looks through every day.
+    // Without earlier sales the list shows only today; a search looks through
+    // every day.
     onlyToday = today && !q ? today : null,
     from = onlyToday || requestedFrom,
     to = onlyToday || requestedTo,
@@ -442,20 +459,19 @@ async function register(db, params, exporting = false, today = null) {
     today &&
     [requestedFrom, requestedTo].some((date) => date && date !== today)
   )
-    fail(403, "Only the owner can list the sales of other days.");
+    refusePermission("salesHistory");
   // UTC timestamps are converted to Belgrade dates in JS so DST and sale dates agree with the UI.
   // Date conversion is applied after a bounded indexed fetch; too-large exports fail explicitly.
   const candidate = await all(
     db,
     `SELECT v.*,s.reference,s.buyer_name,s.buyer_email,s.payment_method,s.payment_reference,s.created_at AS sale_created_at,
-${USED_ON}
+${USED_ON}${starColumn(user, "voucher", "v.id")}
 FROM voucher_register v JOIN sales s ON s.id=v.sale_id
-WHERE (?='' OR v.code LIKE ? ESCAPE '\\' OR s.buyer_name LIKE ? ESCAPE '\\' OR v.recipient_name LIKE ? ESCAPE '\\')
+WHERE (?='' OR ${["v.code", "s.buyer_name", "v.recipient_name"].map((column) => contains(column)).join(" OR ")})
 AND (? IS NULL OR s.created_at>=datetime(?,'-1 day')) AND (? IS NULL OR s.created_at<=datetime(?,'+2 days'))
 ORDER BY s.created_at DESC,v.id DESC LIMIT 10001`,
     today,
-    q,
-    ...Array(3).fill("%" + q.replace(/[\\%_]/g, "\\$&") + "%"),
+    ...Array(4).fill(q),
     from,
     from,
     to,
@@ -497,7 +513,7 @@ ORDER BY s.created_at DESC,v.id DESC LIMIT 10001`,
     page,
     view,
   };
-  // What the salon earned in total stays with the owner.
+  // What the salon earned in total belongs to the earlier sales.
   if (today) return result;
   return {
     ...result,
@@ -586,10 +602,10 @@ function vouchersCSV(rows) {
       .join("\r\n")
   );
 }
-async function findVoucher(db, id, today, code) {
+async function findVoucher(db, user, id, today, code) {
   const row = await one(
     db,
-    `SELECT v.*,${USED_ON} FROM voucher_register v WHERE v.id=?`,
+    `SELECT v.*,${USED_ON}${starColumn(user, "voucher", "v.id")} FROM voucher_register v WHERE v.id=?`,
     today,
     id,
   );
@@ -598,22 +614,32 @@ async function findVoucher(db, id, today, code) {
   return row;
 }
 
+// A client pays for a visit with a voucher they already have. That belongs to
+// the booking, so it needs bookings and no access to voucher sales.
+const VOUCHER_USE =
+  /^\/api\/sales\/(voucher-lookup|redemption-appointments|appointments\/[^/]+|redemptions(\/[^/]+\/reverse)?)$/;
+
 export async function salesRoutes(request, env, user) {
-  requireRole(user, "owner", "reception");
   const db = env.DB,
     url = new URL(request.url),
     path = url.pathname,
     method = request.method,
-    today = user.role === "reception" ? belgradeToday() : null,
+    today = salesDay(user),
     voucherCode = url.searchParams.get("code");
+  requirePermission(user, VOUCHER_USE.test(path) ? "bookings" : "vouchers");
   await ensureSalesSchema(db);
   await ensureRedemptionSchema(db);
   await ensureVoucherChangeSchema(db);
   const json = (value, status = 200) => Response.json(value, { status });
   const giftLink = path.match(/^\/api\/sales\/vouchers\/([^/]+)\/gift-link$/);
   if (giftLink && method === "POST") {
-    const { id } = await findVoucher(db, giftLink[1], today, voucherCode);
+    const { id } = await findVoucher(db, user, giftLink[1], today, voucherCode);
     return json(await createGiftLink(db, env.APP_ORIGIN, user.id, id));
+  }
+  const star = path.match(/^\/api\/sales\/vouchers\/([^/]+)\/star$/);
+  if (star && method === "PUT") {
+    const { id } = await findVoucher(db, user, star[1], today, voucherCode);
+    return changeStar(request, db, user, "voucher", id);
   }
   const change = path.match(
     /^\/api\/sales\/vouchers\/([^/]+)\/(change|correction-preview)$/,
@@ -621,7 +647,7 @@ export async function salesRoutes(request, env, user) {
   if (change && method === "POST") {
     const body = await readJSON(request, 8192);
     if (change[2] === "change") {
-      if (today) await findVoucher(db, change[1], today, voucherCode);
+      if (today) await findVoucher(db, user, change[1], today, voucherCode);
       const result = await changeVoucher(
         db,
         user,
@@ -631,7 +657,7 @@ export async function salesRoutes(request, env, user) {
       );
       return json(result, result.replayed ? 200 : 201);
     }
-    const row = await findVoucher(db, change[1], today, voucherCode);
+    const row = await findVoucher(db, user, change[1], today, voucherCode);
     if (row.closure_kind || row.used_cents > 0)
       fail(409, "Only an unused, open voucher can be corrected.");
     const details = correctionDetails(row, body, designInput);
@@ -684,6 +710,7 @@ export async function salesRoutes(request, env, user) {
     if (today)
       await findVoucher(
         db,
+        user,
         text(body.voucherId, 100, "voucher"),
         today,
         body.voucherCode,
@@ -751,7 +778,7 @@ ON CONFLICT(id) DO UPDATE SET design_json=excluded.design_json,version=voucher_s
   }
   if (path === "/api/sales/preview" && method === "POST") {
     const body = await readJSON(request, 8192),
-      item = await hydrateItem(db, itemInput(body));
+      item = await hydrateItem(db, itemInput(user, body));
     await assertVoucherCodeAvailable(db, item.code);
     return json(
       voucherContent(
@@ -772,8 +799,8 @@ ON CONFLICT(id) DO UPDATE SET design_json=excluded.design_json,version=voucher_s
     method === "GET"
   ) {
     const exporting = path.endsWith(".csv");
-    if (exporting) requireRole(user, "owner");
-    const result = await register(db, url.searchParams, exporting, today);
+    if (exporting) requirePermission(user, "salesHistory");
+    const result = await register(db, user, url.searchParams, exporting, today);
     if (exporting)
       return new Response(vouchersCSV(result.vouchers), {
         headers: {
@@ -785,12 +812,12 @@ ON CONFLICT(id) DO UPDATE SET design_json=excluded.design_json,version=voucher_s
   }
   const sale = path.match(/^\/api\/sales\/orders\/([^/]+)$/);
   if (sale && method === "GET")
-    return json(await saleDetail(db, sale[1], today));
+    return json(await saleDetail(db, user, sale[1], today));
   const voucher = path.match(
     /^\/api\/sales\/vouchers\/([^/]+)(\/print|\/email-preview)?$/,
   );
   if (voucher) {
-    const row = await findVoucher(db, voucher[1], today, voucherCode);
+    const row = await findVoucher(db, user, voucher[1], today, voucherCode);
     const value = today ? operationalVoucherView(row) : voucherView(row);
     if (voucher[2] === "/print" && method === "GET")
       return new Response(
@@ -810,7 +837,7 @@ ON CONFLICT(id) DO UPDATE SET design_json=excluded.design_json,version=voucher_s
     if (!voucher[2] && method === "GET")
       return json({
         voucher: value,
-        ...(await saleDetail(db, row.sale_id, today, Boolean(today))),
+        ...(await saleDetail(db, user, row.sale_id, today, Boolean(today))),
         preview: voucherContent(value, env.APP_ORIGIN),
         deliveries: (
           await all(
@@ -841,7 +868,7 @@ ON CONFLICT(id) DO UPDATE SET design_json=excluded.design_json,version=voucher_s
       delivery[1],
     );
     if (!row) fail(404, "Email preview not found.");
-    await findVoucher(db, row.voucher_id, today, voucherCode);
+    await findVoucher(db, user, row.voucher_id, today, voucherCode);
     if (delivery[2])
       return json({ delivery: await sendDelivery(db, env, user, row.id) });
     const saved = JSON.parse(row.payload_json);

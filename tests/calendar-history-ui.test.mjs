@@ -175,11 +175,14 @@ test("therapists never receive client identity in HTML, even with an owner-shape
     assert.match(html, /Original treatment/);
     assert.match(html, /90 minutes/);
   }
-  for (const role of ["owner", "reception"]) {
-    const html = calendarHistoryDetailsHTML(history, { role });
-    assert.match(html, /Private source customer/);
-    assert.doesNotMatch(html, /PRIVATE|9876543|99887766/);
-  }
+  for (const role of ["owner", "reception", "starred"])
+    for (const html of [
+      calendarHistoryDetailsHTML(history, { role }),
+      calendarHistoryEventHTML(history, role),
+    ]) {
+      assert.match(html, /Private source customer/);
+      assert.doesNotMatch(html, /PRIVATE|9876543|99887766/);
+    }
 });
 
 test("only explicitly linked imported clients offer a profile action and hover remains noninteractive", () => {
@@ -187,6 +190,7 @@ test("only explicitly linked imported clients offer a profile action and hover r
     [{ ...history, clientId: null }, { role: "owner" }],
     [history, { role: "owner", variant: "preview" }],
     [history, { role: "therapist" }],
+    [history, { role: "starred", canEdit: true }],
   ])
     assert.doesNotMatch(calendarHistoryDetailsHTML(...props), /<button/);
   assert.match(

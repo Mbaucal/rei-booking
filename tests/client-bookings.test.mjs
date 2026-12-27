@@ -136,7 +136,7 @@ test("reception's list starts today and says where the earlier bookings are", ()
   );
   assert.match(listed, /501 completed visits/);
   assert.match(listed, /506 bookings · 2 cancelled · 1 no-show/);
-  assert.match(listed, /The list starts today\. .*only to the owner/);
+  assert.match(listed, /The list starts today\. .*not open to your account/);
   assert.doesNotMatch(listed, /client-bookings-next/);
   const empty = renderClientBookings(
     data({ appointments: [], appointmentPagination: limited }),

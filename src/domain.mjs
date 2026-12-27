@@ -66,6 +66,13 @@ export function clientPhoneKey(value, { partial = false } = {}) {
 }
 export const defaultWeek = () =>
   Array.from({ length: 7 }, () => ({ enabled: true, start: 600, end: 1320 }));
+/**
+ * True where a column holds the searched text, in small or capital letters. LIKE
+ * would do the same, but the database refuses its patterns over 50 bytes, and a
+ * pasted link to a profile is often longer.
+ */
+export const contains = (column, value = "?") =>
+  `instr(lower(${column}),lower(${value}))>0`;
 export function clientInput(input) {
   const name = text(input.name, 100, "client name"),
     phone = clientPhone(input.phone),
@@ -79,8 +86,7 @@ export function clientInput(input) {
     note: text(input.note || "", 2000, "note", true),
   };
 }
-export function therapistInput(input) {
-  const week = input.weekly || defaultWeek();
+function weekInput(week) {
   if (!Array.isArray(week) || week.length !== 7)
     fail(400, "Set all seven working days.");
   const weekly = week.map((d) => {
@@ -91,9 +97,23 @@ export function therapistInput(input) {
       fail(400, "Working hours use 5-minute steps and end after the start.");
     return { enabled: d.enabled, start, end };
   });
-  const off = input.timeOff || [];
+  return JSON.stringify(weekly);
+}
+function timeOffInput(off) {
   if (!Array.isArray(off) || off.length > 400)
     fail(400, "Choose valid time off dates.");
+  return JSON.stringify([...new Set(off.map(isoDate))].sort());
+}
+// Nothing is assumed here: what is left out must not be reset.
+export function workingHoursInput({ version, weekly, timeOff, ...other }) {
+  if (Object.keys(other).length)
+    fail(403, "Your account can change only working hours and days off.");
+  return {
+    weekly_json: weekInput(weekly),
+    time_off_json: timeOffInput(timeOff),
+  };
+}
+export function therapistInput(input) {
   if (input.active !== undefined && typeof input.active !== "boolean")
     fail(400, "Set active status.");
   return {
@@ -103,8 +123,8 @@ export function therapistInput(input) {
     phone: text(input.phone || "", 30, "phone", true),
     note: text(input.note || "", 2000, "note", true),
     active: input.active === false ? 0 : 1,
-    weekly_json: JSON.stringify(weekly),
-    time_off_json: JSON.stringify([...new Set(off.map(isoDate))].sort()),
+    weekly_json: weekInput(input.weekly || defaultWeek()),
+    time_off_json: timeOffInput(input.timeOff || []),
   };
 }
 export function serviceInput(input) {
@@ -151,6 +171,7 @@ export function projectAppointment(row, role, includeReceptionPricing = false) {
   }
   if (role === "owner" || role === "reception") {
     if (row.has_tags !== undefined) out.hasTags = Boolean(row.has_tags);
+    if (row.starred !== undefined) out.starred = Boolean(row.starred);
     if (row.payment_method === "cash") out.payment = { method: "cash" };
     if (row.payment_method === "package")
       out.payment = {

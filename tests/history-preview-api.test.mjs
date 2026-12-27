@@ -364,6 +364,18 @@ test("History preview Worker + D1: private, resumable, bounded analysis with dra
         0,
       );
       assert.equal(
+        (
+          await expect(
+            "/" +
+              p.id +
+              "/clients?q=" +
+              encodeURIComponent("željka ".repeat(9)),
+            "GET",
+          )
+        ).clients.length,
+        0,
+      );
+      assert.equal(
         (await expect("/" + p.id + "/clients", "GET")).clients.length,
         50,
       );

@@ -10,13 +10,17 @@ import {
 } from "./security.mjs";
 import { ensureAccountAccessSchema } from "./account-access-schema.mjs";
 import { databaseObjects } from "./database-setup.mjs";
+import { permissionsInput, receptionPermissions } from "./permissions.mjs";
 
 const stmt = (db, sql, ...args) => db.prepare(sql).bind(...args);
 const one = (db, sql, ...args) => stmt(db, sql, ...args).first();
 const all = async (db, sql, ...args) =>
   (await stmt(db, sql, ...args).all()).results;
-const USER =
-  "SELECT u.*,v.version FROM users u JOIN account_access_versions v ON v.user_id=u.id";
+const ACCESS =
+  "p.permissions_json,p.permission_set_id,p.starred_only,named.name AS permission_name,named.permissions_json AS named_permissions_json";
+const ACCESS_JOIN =
+  "LEFT JOIN account_permissions p ON p.user_id=u.id LEFT JOIN permission_sets named ON named.id=p.permission_set_id";
+const USER = `SELECT u.*,v.version,${ACCESS} FROM users u JOIN account_access_versions v ON v.user_id=u.id ${ACCESS_JOIN}`;
 const STALE = "This account changed. Reload access before saving again.";
 const ACTOR = `EXISTS(SELECT 1 FROM sessions s JOIN users actor ON actor.id=s.user_id WHERE s.token_hash=? AND s.expires_at>? AND actor.id=? AND actor.role='owner' AND actor.active=1 AND actor.must_change_password=0)`;
 const actorArgs = (principal) => [
@@ -47,15 +51,34 @@ function bodyLogin(body, fallback) {
     fail(400, "Enter one login identifier.");
   return loginIdentifier(body.login ?? body.email ?? fallback);
 }
+/**
+ * What an account is to the rest of the app. "starred" is a role that no other
+ * route knows, so everything except the starred things is closed to it.
+ */
+function accessOf(row) {
+  if (row.role !== "reception") return { role: row.role };
+  if (row.starred_only) return { role: "starred" };
+  return {
+    role: "reception",
+    permissions: receptionPermissions(
+      row.permission_set_id ? row.named_permissions_json : row.permissions_json,
+    ),
+    permissionName: row.permission_name ?? null,
+  };
+}
 export function accountView(row) {
+  const { role, permissionName = null } = accessOf(row);
   return {
     id: row.id,
     name: row.name,
     login: row.email,
-    role: row.role,
+    role,
+    permissionId: permissionName && row.permission_set_id,
+    permissionName,
     therapistId: row.therapist_id,
     active: !!row.active,
     mustChangePassword: !!row.must_change_password,
+    permissions: receptionPermissions(row.permissions_json),
     version: row.version,
   };
 }
@@ -69,7 +92,19 @@ export const accountSession = (
   mustChangePassword: preview ? false : !!principal.must_change_password,
   preview,
 });
-// Needs only the sign-in token, so it can be read together with the account.
+// Needs only the account or its sign-in token, so both can be read together. The
+// tables come first: a server that has not seen them yet would take an account
+// with "Starred only" for a usual reception account.
+export async function accountAccess(db, { userId = null, tokenHash = null }) {
+  await ensureAccountAccessSchema(db);
+  const row = await one(
+    db,
+    `SELECT u.role,${ACCESS} FROM users u ${ACCESS_JOIN} WHERE u.id=COALESCE(?,(SELECT user_id FROM sessions WHERE token_hash=?))`,
+    userId,
+    tokenHash,
+  );
+  return row ? accessOf(row) : null;
+}
 export async function savedAccountPreview(db, tokenHash) {
   if (!(await databaseObjects(db)).has("account_previews")) return null;
   return one(
@@ -91,7 +126,7 @@ export async function resolveAccountPreview(db, principal, saved) {
     principal.role === "owner" && !principal.must_change_password && !!target;
   return {
     user: available
-      ? target
+      ? { ...target, ...accessOf(target) }
       : {
           id: saved.target_user_id,
           name: saved.target_name,
@@ -102,7 +137,7 @@ export async function resolveAccountPreview(db, principal, saved) {
       ownerName: principal.name,
       targetName: saved.target_name,
       targetId: saved.target_user_id,
-      role: saved.target_role,
+      role: available ? accessOf(target).role : saved.target_role,
       unavailable: !available,
     },
   };
@@ -205,9 +240,11 @@ export async function previewRoute(request, db, principal, currentPreview) {
   );
 }
 async function input(db, body, before = null) {
-  const role = body.role ?? before?.role;
-  if (!["owner", "reception", "therapist"].includes(role))
+  const chosen = body.role ?? (before && accessOf(before).role);
+  if (!["owner", "reception", "therapist", "starred"].includes(chosen))
     fail(400, "Choose a user role.");
+  const starredOnly = chosen === "starred",
+    role = starredOnly ? "reception" : chosen;
   const active =
     body.active !== undefined ? body.active : before ? !!before.active : true;
   if (typeof active !== "boolean") fail(400, "Set account access.");
@@ -231,11 +268,49 @@ async function input(db, body, before = null) {
       fail(400, "Choose an active therapist profile.");
   }
   return {
-    email: bodyLogin(body, before?.email),
-    name: text(body.name ?? before?.name, 100, "name"),
-    role,
-    therapist_id: therapistId,
-    active: active ? 1 : 0,
+    values: {
+      email: bodyLogin(body, before?.email),
+      name: text(body.name ?? before?.name, 100, "name"),
+      role,
+      therapist_id: therapistId,
+      active: active ? 1 : 0,
+    },
+    access: await accessInput(db, body, before, { role, starredOnly }),
+  };
+}
+// The account's own choices stay saved while it has another permission, and
+// count again when it returns to Reception.
+async function accessInput(db, body, before, { role, starredOnly }) {
+  const saved = before?.permissions_json ?? null,
+    allowed = receptionPermissions(saved),
+    chosen =
+      role === "reception" && !starredOnly && body.permissions !== undefined
+        ? permissionsInput(body.permissions, allowed)
+        : allowed;
+  let setId = null;
+  if (role === "reception" && !starredOnly) {
+    setId =
+      body.permissionId !== undefined
+        ? body.permissionId
+        : (before?.permission_set_id ?? null);
+    if (
+      setId !== null &&
+      !(await one(
+        db,
+        "SELECT id FROM permission_sets WHERE id=?",
+        text(setId, 100, "permission"),
+      ))
+    )
+      fail(400, "Choose one of your permissions.");
+  }
+  return {
+    // Without a choice of its own an account follows the usual permissions.
+    permissions_json:
+      JSON.stringify(chosen) === JSON.stringify(allowed)
+        ? saved
+        : JSON.stringify(chosen),
+    permission_set_id: setId,
+    starred_only: starredOnly ? 1 : 0,
   };
 }
 async function saveAccount(db, principal, body, id = null) {
@@ -248,7 +323,11 @@ async function saveAccount(db, principal, body, id = null) {
       before.version !== body.version)
   )
     fail(409, STALE);
-  const values = await input(db, body, before);
+  const { values, access } = await input(db, body, before),
+    accessChanged = Object.entries(access).some(
+      ([key, value]) =>
+        value !== (before?.[key] ?? (key === "starred_only" ? 0 : null)),
+    );
   if (id === principal.id) {
     if (!values.active || values.role !== "owner")
       fail(400, "You cannot remove your own owner access.");
@@ -264,7 +343,16 @@ async function saveAccount(db, principal, body, id = null) {
   const required =
     before && !replacingPassword ? before.must_change_password : 1;
   const accountId = id || randomUUID(),
-    at = new Date().toISOString();
+    at = new Date().toISOString(),
+    record = JSON.stringify({
+      ...values,
+      ...(accessChanged && {
+        permissions: JSON.parse(access.permissions_json),
+        permissionId: access.permission_set_id,
+        starredOnly: !!access.starred_only,
+      }),
+      passwordReset: replacingPassword || !id,
+    });
   if (!id) {
     const results = await db.batch([
       stmt(
@@ -289,15 +377,32 @@ async function saveAccount(db, principal, body, id = null) {
         `INSERT INTO audit_log(actor_id,action,entity,entity_id,after_json,created_at) SELECT ?,'create','user',?,?,? WHERE changes()=1`,
         principal.id,
         accountId,
-        JSON.stringify({ ...values, passwordReset: true }),
+        record,
         at,
       ),
+      ...(accessChanged
+        ? [
+            stmt(
+              db,
+              "INSERT INTO account_permissions(user_id,permissions_json,permission_set_id,starred_only,updated_at) SELECT id,?,?,?,? FROM users WHERE id=?",
+              ...Object.values(access),
+              at,
+              accountId,
+            ),
+          ]
+        : []),
     ]);
     if (!results[0].meta.changes) fail(409, STALE);
   } else {
     const marker = token(),
       guard =
-        "EXISTS(SELECT 1 FROM account_access_versions WHERE user_id=? AND mutation_token=?)";
+        "EXISTS(SELECT 1 FROM account_access_versions WHERE user_id=? AND mutation_token=?)",
+      // New permissions apply at once. Only a new name, login, role, profile,
+      // status or password asks the person to sign in again.
+      staysSignedIn =
+        !replacingPassword &&
+        access.starred_only === (before.starred_only ?? 0) &&
+        Object.entries(values).every(([key, value]) => value === before[key]);
     const result = await db.batch([
       stmt(
         db,
@@ -324,21 +429,38 @@ async function saveAccount(db, principal, body, id = null) {
         id,
         marker,
       ),
-      stmt(
-        db,
-        `DELETE FROM sessions WHERE user_id=? AND ${guard} AND token_hash!=?`,
-        id,
-        id,
-        marker,
-        id === principal.id ? principal.token_hash : "",
-      ),
+      ...(accessChanged
+        ? [
+            stmt(
+              db,
+              `INSERT INTO account_permissions(user_id,permissions_json,permission_set_id,starred_only,updated_at) SELECT ?,?,?,?,? WHERE ${guard} ON CONFLICT(user_id) DO UPDATE SET permissions_json=excluded.permissions_json,permission_set_id=excluded.permission_set_id,starred_only=excluded.starred_only,updated_at=excluded.updated_at`,
+              id,
+              ...Object.values(access),
+              at,
+              id,
+              marker,
+            ),
+          ]
+        : []),
+      ...(staysSignedIn
+        ? []
+        : [
+            stmt(
+              db,
+              `DELETE FROM sessions WHERE user_id=? AND ${guard} AND token_hash!=?`,
+              id,
+              id,
+              marker,
+              id === principal.id ? principal.token_hash : "",
+            ),
+          ]),
       stmt(
         db,
         `INSERT INTO audit_log(actor_id,action,entity,entity_id,before_json,after_json,created_at) SELECT ?,'update_access','user',?,?,?,? WHERE ${guard}`,
         principal.id,
         id,
         JSON.stringify(accountView(before)),
-        JSON.stringify({ ...values, passwordReset: replacingPassword }),
+        record,
         at,
         id,
         marker,

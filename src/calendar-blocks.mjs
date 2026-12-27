@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { text, integer, isoDate } from "./domain.mjs";
-import { fail, readJSON, requireRole } from "./security.mjs";
+import { fail, readJSON } from "./security.mjs";
 import { ensureCalendarCorrectionSchema } from "./calendar-corrections-schema.mjs";
 import {
   calendarCorrection,
   calendarCorrectionStatements,
 } from "./calendar-corrections.mjs";
+import { requirePermission } from "./permissions.mjs";
 import { requireOpenDays } from "./reception-days.mjs";
 
 const stale = "This block changed. Refresh the calendar before saving again.";
@@ -85,12 +86,13 @@ export async function calendarBlockRoutes(request, db, user) {
   const id = match[1];
   if (!id && method === "GET") {
     const { from, to } = calendarBlockRange(url.searchParams);
+    if (user.role !== "therapist") requirePermission(user, "calendar");
     requireOpenDays(user, from);
     return Response.json({
       blocks: await listCalendarBlocks(db, user.role, from, to),
     });
   }
-  requireRole(user, "owner", "reception");
+  requirePermission(user, "bookings");
   if ((!id && method !== "POST") || (id && !["PUT", "DELETE"].includes(method)))
     fail(405, "This action is not available for calendar blocks.");
   const body = await readJSON(request, 16384),

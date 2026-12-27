@@ -3,13 +3,18 @@ import { readFile, readdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import test from "node:test";
 import { Log, LogLevel, Miniflare, convertV4MiniflareOptions } from "miniflare";
+import { RECEPTION_PERMISSIONS } from "../src/permissions.mjs";
 import { firstOpenDay, requireOpenDays } from "../src/reception-days.mjs";
 import { belgradeToday, shiftDate } from "../src/reports.mjs";
 import { digest, token } from "../src/security.mjs";
 import { readPageLocation } from "../public/navigation.js";
 
 const ORIGIN = "https://reception-days.test";
-const reception = { role: "reception" };
+const reception = { role: "reception" },
+  withEarlierDays = {
+    role: "reception",
+    permissions: { ...RECEPTION_PERMISSIONS, earlierDays: true },
+  };
 
 function statements(sql) {
   const result = [];
@@ -44,25 +49,33 @@ test("a day closes for reception at midnight in Belgrade, and never for the owne
       () => requireOpenDays(reception, ...dates),
       (error) => error.status === 403 && /owner/.test(error.message),
     );
-  for (const role of ["owner", "therapist"]) {
-    assert.equal(firstOpenDay({ role }), null);
-    requireOpenDays({ role }, "2020-01-01");
+  for (const user of [
+    { role: "owner" },
+    { role: "therapist" },
+    withEarlierDays,
+  ]) {
+    assert.equal(firstOpenDay(user), null);
+    requireOpenDays(user, "2020-01-01");
   }
 });
 
-test("an address with an earlier day opens today for reception only", () => {
-  const open = (role, day) =>
+test("an address with an earlier day opens today for reception without earlier days", () => {
+  const open = (user, day) =>
     readPageLocation(`#page=calendar&date=${day}&mode=all`, {
-      role,
+      user,
       compact: false,
       date: "2027-07-16",
       mode: "all",
     }).date;
-  assert.equal(open("reception", "2027-07-15"), "2027-07-16");
-  assert.equal(open("reception", "2027-07-16"), "2027-07-16");
-  assert.equal(open("reception", "2027-08-01"), "2027-08-01");
-  assert.equal(open("owner", "2027-07-15"), "2027-07-15");
-  assert.equal(open("therapist", "2027-07-15"), "2027-07-15");
+  assert.equal(open(reception, "2027-07-15"), "2027-07-16");
+  assert.equal(open(reception, "2027-07-16"), "2027-07-16");
+  assert.equal(open(reception, "2027-08-01"), "2027-08-01");
+  for (const user of [
+    { role: "owner" },
+    { role: "therapist" },
+    withEarlierDays,
+  ])
+    assert.equal(open(user, "2027-07-15"), "2027-07-15");
 });
 
 test("Reception works with today and later days on the real Worker + D1", async (t) => {
@@ -126,7 +139,7 @@ test("Reception works with today and later days on the real Worker + D1", async 
       status,
       `${role} ${method} ${path}: ${JSON.stringify(data)}`,
     );
-    if (status === 403) assert.match(data.error, /only to the owner/);
+    if (status === 403) assert.match(data.error, /no access to earlier days/);
     return data;
   }
   const today = belgradeToday(),

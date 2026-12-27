@@ -7,7 +7,8 @@ import {
   clientHistoryCandidates,
   historicalReportStatus,
 } from "./history-reports.mjs";
-import { fail, requireRole } from "./security.mjs";
+import { requirePermission } from "./permissions.mjs";
+import { fail } from "./security.mjs";
 import {
   ensureClientStaffAlertSchema,
   MAX_STAFF_ALERT_LENGTH,
@@ -54,7 +55,7 @@ FROM client_history h
 GROUP BY h.source,h.ref_hash,h.source_status,h.completion_state,h.correction_status`;
 
 export async function clientCalendarContext(db, user, clientId) {
-  requireRole(user, "owner", "reception");
+  requirePermission(user, "clients", "calendar");
   await ensureClientStaffAlertSchema(db);
   await ensureClientContacts(db);
   await ensureClientTransferSchema(db);

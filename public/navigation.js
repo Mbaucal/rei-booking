@@ -1,3 +1,5 @@
+import { can } from "./permissions.js";
+
 const reportPages = new Set([
   "monthly",
   "report-access",
@@ -18,6 +20,7 @@ const pages = new Set([
   "users",
   "reports",
   "sales",
+  "starred",
   ...reportPages,
 ]);
 const modes = new Set(["all", "therapists", "rooms"]);
@@ -26,14 +29,34 @@ export function mainNavigationPage(page) {
   return reportPages.has(page) ? "reports" : page;
 }
 
-export function canOpenPage(page, role) {
+// The pages of reception, each with the permissions of which one is enough. The
+// first page open to an account is the one it starts on.
+const receptionPages = new Map([
+  ["calendar", ["calendar"]],
+  ["sales", ["vouchers", "packages"]],
+  ["clients", ["clients"]],
+  ["reports", ["reports"]],
+  ["voucher-reports", ["reports"]],
+  ["team", ["teamHours"]],
+  ["services", null],
+]);
+
+export function canOpenPage(page, user) {
   if (!pages.has(page)) return false;
-  return (
-    role === "owner" ||
-    (role === "reception" &&
-      ["calendar", "clients", "services", "sales"].includes(page)) ||
-    (role === "therapist" && page === "calendar")
-  );
+  // The list of what has a star belongs to one kind of account, which has only
+  // that and the calendar.
+  if (user?.role === "starred") return ["calendar", "starred"].includes(page);
+  if (page === "starred") return false;
+  if (user?.role === "owner") return true;
+  if (user?.role === "therapist") return page === "calendar";
+  if (user?.role !== "reception" || !receptionPages.has(page)) return false;
+  const permissions = receptionPages.get(page);
+  return !permissions || permissions.some((key) => can(user, key));
+}
+/** Where an account starts, and where it goes from a page it may not open. */
+export function homePage(user, compact) {
+  if (user.role === "owner" && !compact) return "dashboard";
+  return [...receptionPages.keys()].find((page) => canOpenPage(page, user));
 }
 
 function validDate(value) {
@@ -46,22 +69,25 @@ function validDate(value) {
 }
 
 // Persist only navigation, never client data or unfinished forms.
-export function readPageLocation(hash, { role, compact, date, mode }) {
-  const fallback = role === "owner" && !compact ? "dashboard" : "calendar";
-  if (role === "owner" && /^#report=[a-f0-9]{64}$/.test(hash))
+export function readPageLocation(hash, { user, compact, date, mode }) {
+  if (user.role === "owner" && /^#report=[a-f0-9]{64}$/.test(hash))
     return { page: "monthly", reportId: hash.slice(8), date, mode };
   const params = new URLSearchParams(hash.replace(/^#/, ""));
-  const page = canOpenPage(params.get("page"), role)
+  const page = canOpenPage(params.get("page"), user)
     ? params.get("page")
-    : fallback;
+    : homePage(user, compact);
   return {
     page,
     reportId: null,
-    // Earlier days are open only to the owner, so reception starts on today.
+    // Reception without access to earlier days starts on today.
     date:
       page === "calendar" &&
       validDate(params.get("date")) &&
-      !(role === "reception" && params.get("date") < date)
+      !(
+        user.role === "reception" &&
+        !can(user, "earlierDays") &&
+        params.get("date") < date
+      )
         ? params.get("date")
         : date,
     mode:

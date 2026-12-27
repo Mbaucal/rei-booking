@@ -46,9 +46,15 @@ test("real Worker + D1: authenticated booking workflow, privacy and persistence"
       "report-access.mjs",
       "report-access-schema.mjs",
       "tags.mjs",
+      "star-schema.mjs",
+      "stars.mjs",
+      "starred.mjs",
+      "catalogue.mjs",
+      "permission-sets.mjs",
       "tag-schema.mjs",
       "client-calendar-context.mjs",
       "client-staff-alert-schema.mjs",
+      "permissions.mjs",
       "reception-days.mjs",
       "report-data.mjs",
       "treatment-colours.mjs",
@@ -817,7 +823,7 @@ test("real Worker + D1: authenticated booking workflow, privacy and persistence"
       };
       const refused = await request(path, reception, "PUT", corrected);
       assert.equal(refused.status, 403, JSON.stringify(refused.data));
-      assert.match(refused.data.error, /only to the owner/);
+      assert.match(refused.data.error, /no access to earlier days/);
       const correction = await request(path, owner, "PUT", corrected);
       assert.equal(correction.status, 200, JSON.stringify(correction.data));
       const saved = correction.data.appointment;

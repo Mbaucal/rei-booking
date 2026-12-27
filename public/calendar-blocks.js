@@ -111,7 +111,10 @@ export function calendarBlockHTML(item, role) {
   return `<button type="button" class="calendar-block ${b.blocksAvailability ? "is-blocking" : "is-note-only"}${short ? " is-short" : ""}${item.width < 100 ? " is-overlapping" : ""}" data-calendar-block="${escape(b.id)}" data-block-bed="${item.bed}" style="top:${calendarTop(b.start)}px;height:${calendarHeight(b.duration, 2)}px;left:calc(${item.left}% + 3px);width:calc(${item.width}% - 6px)" aria-label="${escape(`${kind}: ${title}. ${time}. ${b.duration} minutes.`)}"><span class="block-time"><span class="block-start">${calendarTime(b.start)}</span><span class="block-time-separator">–</span><span class="block-end">${calendarTime(b.start + b.duration)}</span></span><strong>${b.blocksAvailability ? "" : '<span aria-hidden="true">✎</span> '}${escape(preview)}</strong>${operator(role) && b.note ? `<span class="block-note">${escape(b.note)}</span>` : ""}</button>`;
 }
 
-export function calendarBlockDetailsHTML(block, { role, catalogue }) {
+export function calendarBlockDetailsHTML(
+  block,
+  { role, catalogue, canEdit = operator(role) },
+) {
   const resource = (
     block.resourceType === "room" ? catalogue.rooms : catalogue.therapists
   ).find((r) => r.id === block.resourceId);
@@ -122,5 +125,5 @@ export function calendarBlockDetailsHTML(block, { role, catalogue }) {
         ? " · All tables"
         : ` · Table ${block.bed + 1}`
       : "");
-  return `<article class="calendar-block-details"><p class="block-detail-time">${calendarTime(block.start)}–${calendarTime(block.start + block.duration)} <span>· ${block.duration} minutes</span></p><h3>${escape(calendarBlockLabel(block, role))}</h3><p>${escape(place)}</p><p class="block-detail-kind">${block.blocksAvailability ? "Blocked time · appointments cannot overlap this resource." : "Note only · appointments can still be booked."}</p>${operator(role) && block.note ? `<section><span class="appointment-detail-label">Note</span><p class="client-note">${escape(block.note)}</p></section>` : ""}${operator(role) ? '<div class="calendar-block-actions"><button type="button" class="btn primary" id="calendar-block-edit">Edit blocked time</button><button type="button" class="btn" id="calendar-block-reschedule">Move calendar entry</button><button type="button" class="btn danger" id="calendar-block-remove">Remove</button></div><p class="error" id="calendar-block-error" role="alert" hidden></p>' : ""}</article>`;
+  return `<article class="calendar-block-details"><p class="block-detail-time">${calendarTime(block.start)}–${calendarTime(block.start + block.duration)} <span>· ${block.duration} minutes</span></p><h3>${escape(calendarBlockLabel(block, role))}</h3><p>${escape(place)}</p><p class="block-detail-kind">${block.blocksAvailability ? "Blocked time · appointments cannot overlap this resource." : "Note only · appointments can still be booked."}</p>${operator(role) && block.note ? `<section><span class="appointment-detail-label">Note</span><p class="client-note">${escape(block.note)}</p></section>` : ""}${canEdit ? '<div class="calendar-block-actions"><button type="button" class="btn primary" id="calendar-block-edit">Edit blocked time</button><button type="button" class="btn" id="calendar-block-reschedule">Move calendar entry</button><button type="button" class="btn danger" id="calendar-block-remove">Remove</button></div><p class="error" id="calendar-block-error" role="alert" hidden></p>' : ""}</article>`;
 }

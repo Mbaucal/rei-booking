@@ -1,14 +1,19 @@
-const roleNames = {
-  therapist: "Therapist",
-  reception: "Reception",
-  owner: "Owner",
-};
+import {
+  permissionNames,
+  permissionSwitches,
+  readPermissionSwitches,
+  updatePermissionSwitches,
+} from "./permission-switches.js";
+import { accountRole } from "./permissions.js";
+
 const roleDescriptions = {
   none: "This account cannot sign in. The team profile and bookings are kept.",
   therapist:
     "View the whole salon calendar, rooms, treatments and requests. No client names, notes or financial information.",
   reception:
-    "Manage bookings from today on, with their prices, blocked time and clients. Sell and manage gift vouchers and massage packages, and view the treatment prices. No earlier days, sales totals, reports, bonuses or account management.",
+    "The daily work at the desk. The switches below decide what this account can do.",
+  starred:
+    "Sees the calendar with only the bookings, packages and vouchers that have a star, each in every detail. Changes nothing.",
   owner:
     "Full access, including reports, financial information and account management.",
 };
@@ -31,6 +36,7 @@ export function mountAccountAccess({
     busy = false,
     currentAccount = null,
     accounts = [],
+    permissions = [],
     selectedId = accountId,
     initialForm = "";
   const current = (version) =>
@@ -40,13 +46,18 @@ export function mountAccountAccess({
   const values = () => {
     const form = $("access-form");
     if (!form) return null;
-    return Object.fromEntries(
+    const fields = Object.fromEntries(
       ["name", "login", "permission", "therapistId", "password"].map((key) => [
         key,
         form.elements[key]?.value ?? "",
       ]),
     );
+    if (fields.permission === "reception")
+      fields.permissions = readPermissionSwitches(form);
+    return fields;
   };
+  // One of the owner's own permissions, by the value of its choice.
+  const named = (value) => permissions.find(({ id }) => `set:${id}` === value);
   const hasUnsavedChanges = () =>
     !!$("access-form") && JSON.stringify(values()) !== initialForm;
   function error(message) {
@@ -55,15 +66,28 @@ export function mountAccountAccess({
     $("access-error").scrollIntoView({ block: "nearest" });
   }
   function updateRole() {
-    const permission = $("access-role").value;
-    $("access-role-description").textContent = roleDescriptions[permission];
+    const permission = $("access-role").value,
+      own = named(permission);
+    $("access-role-description").textContent = own
+      ? "One of your own permissions. Change it in Accounts, for every account that has it."
+      : roleDescriptions[permission];
+    $("access-named").hidden = !own;
+    $("access-named").innerHTML = own
+      ? permissionNames(own.permissions)
+          .map((name) => `<li>${safe(name)}</li>`)
+          .join("") || "<li>Only the treatment list</li>"
+      : "";
     $("access-credentials").hidden = permission === "none" && !currentAccount;
+    $("access-permissions").hidden = permission !== "reception";
+    updatePermissionSwitches($("access-form"), busy);
     $("access-save").disabled =
       busy || (!currentAccount && permission === "none");
     $("access-password").required = !currentAccount && permission !== "none";
     if ($("access-profile"))
       $("access-profile").required = permission === "therapist";
-    $("access-discard").hidden = !hasUnsavedChanges();
+    const unsaved = hasUnsavedChanges();
+    $("access-discard").hidden = !unsaved;
+    if (unsaved) $("access-result").hidden = true;
   }
   function render(message = "") {
     currentAccount =
@@ -72,30 +96,38 @@ export function mountAccountAccess({
     const self = currentAccount?.id === ownerId;
     const permission = currentAccount
       ? currentAccount.active
-        ? currentAccount.role
+        ? currentAccount.permissionId
+          ? `set:${currentAccount.permissionId}`
+          : currentAccount.role
         : "none"
       : profile
         ? "none"
         : "reception";
+    const choice = ([value, label]) =>
+      `<option value="${safe(value)}" ${value === permission ? "selected" : ""} ${self && value !== "owner" ? "disabled" : ""}>${safe(label)}</option>`;
     const linkedId = profile?.id || currentAccount?.therapistId || "";
     const linkedProfile = profile || profiles.find((p) => p.id === linkedId);
     root.innerHTML = `<section class="account-access" aria-label="Access and permissions">
       <h3 class="form-section">Access &amp; permissions</h3>
       <p class="hint">${profile ? "Save account access here. Profile details, hours and bonuses are saved separately." : "Use an email address or a username. An email account is not required."}</p>
-      ${accounts.length > 1 ? `<label><span>Linked account</span><select id="access-account">${accounts.map((a) => `<option value="${safe(a.id)}" ${a.id === selectedId ? "selected" : ""}>${safe(a.name)} · ${safe(a.login)} · ${safe(roleNames[a.role])}${a.active ? "" : " · No access"}</option>`).join("")}</select></label>` : ""}
+      ${accounts.length > 1 ? `<label><span>Linked account</span><select id="access-account">${accounts.map((a) => `<option value="${safe(a.id)}" ${a.id === selectedId ? "selected" : ""}>${safe(a.name)} · ${safe(a.login)} · ${safe(accountRole(a))}${a.active ? "" : " · No access"}</option>`).join("")}</select></label>` : ""}
       <form id="access-form">
         <label><span>Permission</span><select name="permission" id="access-role">${[
           ["none", "No access"],
           ["therapist", "Therapist"],
           ["reception", "Reception"],
+          ["starred", "Starred only"],
           ["owner", "Owner"],
         ]
-          .map(
-            ([value, label]) =>
-              `<option value="${value}" ${value === permission ? "selected" : ""} ${self && value !== "owner" ? "disabled" : ""}>${label}</option>`,
-          )
-          .join("")}</select></label>
+          .map(choice)
+          .join(
+            "",
+          )}${permissions.length ? `<optgroup label="Your permissions">${permissions.map(({ id, name }) => choice([`set:${id}`, name])).join("")}</optgroup>` : ""}</select></label>
         <p id="access-role-description" class="hint"></p>
+        <ul id="access-named" class="permission-names" hidden></ul>
+        <div id="access-permissions" class="account-permissions" hidden>${permissionSwitches(currentAccount?.permissions)}
+          <p class="hint">Changes apply as soon as you save, without a new sign-in. Accounts, passwords, bonus rules, imports and report emails always stay with the owner.</p>
+        </div>
         <div id="access-credentials" class="account-access-fields">
           <label><span>Account name</span><input name="name" id="access-name" maxlength="100" value="${safe(currentAccount?.name || profile?.name || "")}" required></label>
           <label><span>Email or username</span><input name="login" id="access-login" maxlength="254" value="${safe(currentAccount?.login || "")}" autocomplete="off" autocapitalize="none" spellcheck="false" ${self ? "readonly" : ""} required></label>
@@ -106,11 +138,9 @@ export function mountAccountAccess({
           ${currentAccount?.mustChangePassword ? '<p class="hint">A password change is required at the next sign-in.</p>' : ""}
         </div>
         ${profile?.active === false ? '<p class="hint">This team profile is inactive. Activate it before enabling Therapist access.</p>' : ""}
-        <p id="access-error" class="error" role="alert" hidden></p>
-        <p id="access-result" class="hint" role="status" ${message ? "" : "hidden"}>${safe(message)}</p>
-        <div class="account-access-actions"><button class="btn primary" id="access-save" type="submit">Save access</button><button class="btn" id="access-discard" type="button" hidden>Discard access changes</button><button class="btn" id="access-reload" type="button" hidden>Reload access</button></div>
+        <div class="account-access-actions"><p id="access-error" class="error" role="alert" hidden></p><button class="btn primary" id="access-save" type="submit">Save access</button><button class="btn" id="access-discard" type="button" hidden>Discard access changes</button><button class="btn" id="access-reload" type="button" hidden>Reload access</button><p id="access-result" class="hint" role="status" ${message ? "" : "hidden"}>${safe(message)}</p></div>
       </form>
-      ${currentAccount?.active && ["therapist", "reception"].includes(currentAccount.role) && (currentAccount.role !== "therapist" || linkedProfile?.active !== false) ? '<button class="btn" id="access-preview" type="button">View as member</button><p class="hint">Check their view without their password. Preview does not save changes.</p>' : ""}
+      ${currentAccount?.active && currentAccount.role !== "owner" && (currentAccount.role !== "therapist" || linkedProfile?.active !== false) ? '<button class="btn" id="access-preview" type="button">View as member</button><p class="hint">Check their view without their password. Preview does not save changes.</p>' : ""}
     </section>`;
     initialForm = JSON.stringify(values());
     updateRole();
@@ -150,15 +180,21 @@ export function mountAccountAccess({
   }
   async function load(message = "") {
     const version = ++sequence;
-    root.innerHTML =
-      '<p class="hint" role="status">Loading account access…</p>';
+    // A saved form stays in place, and in view, until its new values arrive.
+    if (!message)
+      root.innerHTML =
+        '<p class="hint" role="status">Loading account access…</p>';
     try {
-      const result = profile
-        ? await api(`/therapists/${encodeURIComponent(profile.id)}/access`)
-        : selectedId
-          ? await api("/users")
-          : { users: [] };
+      const [result, own] = await Promise.all([
+        profile
+          ? api(`/therapists/${encodeURIComponent(profile.id)}/access`)
+          : selectedId
+            ? api("/users")
+            : { users: [] },
+        api("/permissions"),
+      ]);
       if (!current(version)) return;
+      permissions = own.permissions;
       accounts = profile
         ? result.accounts
         : (result.users || []).filter((a) => a.id === selectedId);
@@ -182,11 +218,16 @@ export function mountAccountAccess({
       return error(
         "Activate this team profile before enabling Therapist access.",
       );
+    const own = named(draft.permission);
     const body = {
       name: draft.name,
       login: draft.login,
-      role:
-        draft.permission === "none" ? currentAccount.role : draft.permission,
+      role: own
+        ? "reception"
+        : draft.permission === "none"
+          ? currentAccount.role
+          : draft.permission,
+      ...(draft.permission !== "none" && { permissionId: own?.id ?? null }),
       therapistId: profile?.id || draft.therapistId || null,
       ...(currentAccount
         ? {
@@ -195,6 +236,7 @@ export function mountAccountAccess({
           }
         : {}),
       ...(draft.password ? { password: draft.password } : {}),
+      ...(draft.permissions && { permissions: draft.permissions }),
     };
     const controls = [...form.querySelectorAll("input,select,button")],
       disabled = controls.map((c) => c.disabled);
@@ -215,6 +257,7 @@ export function mountAccountAccess({
       );
       if (!current(version)) return;
       selectedId = result.account?.id || result.id || currentAccount?.id;
+      initialForm = JSON.stringify(values());
       busy = false;
       await load("Access saved.");
       if (current(sequence)) await onSaved();

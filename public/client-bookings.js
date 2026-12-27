@@ -1,3 +1,5 @@
+import { starMark } from "./stars.js";
+
 const count = (value) =>
   Number.isSafeInteger(value) && value >= 0
     ? value.toLocaleString("en-GB")
@@ -26,7 +28,7 @@ export function renderClientBookings(
   const safe = (value) => esc(String(value ?? "")),
     summary = data.appointmentSummary,
     pagination = data.appointmentPagination,
-    // Only reception gets a first day: the rows start there, the counts do not.
+    // Without earlier days the rows start on the first open day, the counts do not.
     limited = Boolean(pagination.from && summary.total),
     heading = (a) => {
       const time = `${safe(prettyDate(a.date))} · ${safe(clock(a.start))}`;
@@ -38,14 +40,14 @@ export function renderClientBookings(
     <h3 class="form-section">Bookings in Rei</h3>
     <strong>${count(summary.completed)} completed ${summary.completed === 1 ? "visit" : "visits"}</strong>
     <p class="hint">${count(summary.total)} ${summary.total === 1 ? "booking" : "bookings"} · ${count(summary.cancelled)} cancelled · ${count(summary.noShow)} ${summary.noShow === 1 ? "no-show" : "no-shows"}</p>
-    ${limited ? '<p class="hint">The list starts today. Earlier bookings are open only to the owner.</p>' : ""}
+    ${limited ? '<p class="hint">The list starts today. Earlier bookings are not open to your account.</p>' : ""}
     <p id="client-bookings-loading" class="hint" role="status" hidden>Loading bookings…</p>
     <div id="client-bookings-error" class="client-history-error" role="alert" hidden></div>
     <div class="history">${
       data.appointments
         .map(
           (a) =>
-            `<article data-client-booking="${safe(a.id)}">${heading(a)}<p>${safe(a.serviceName)} · ${safe(a.duration)} min</p><p>${safe(therapistName(a.therapistId) || "Therapist unknown")} · ${safe(roomName(a.roomId) || "Room unknown")}</p><p><span class="status ${statuses.has(a.status) ? a.status : ""}">${safe(statusName(a.status))}</span>${a.requestedTherapistId ? " · ♥ Requested" : ""}</p></article>`,
+            `<article data-client-booking="${safe(a.id)}">${heading(a)}<p>${safe(a.serviceName)} · ${safe(a.duration)} min</p><p>${safe(therapistName(a.therapistId) || "Therapist unknown")} · ${safe(roomName(a.roomId) || "Room unknown")}</p><p><span class="status ${statuses.has(a.status) ? a.status : ""}">${safe(statusName(a.status))}</span>${a.requestedTherapistId ? " · ♥ Requested" : ""}${starMark(a)}</p></article>`,
         )
         .join("") ||
       `<p class="hint">${limited ? "No bookings for today or later." : "No appointments yet."}</p>`

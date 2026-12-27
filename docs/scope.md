@@ -4,13 +4,13 @@ All application UI is English. Conversations and planning can remain Serbian. Pr
 
 ## Active first slice
 
-| Linear | Scope                                   | Status in code                                                                                                                                   |
-| ------ | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| MBA-71 | Private repository and test environment | GitHub repository public; dedicated test Worker/D1 deployed; owner confirms hosted sign-in; device/backup acceptance pending                     |
-| MBA-72 | Calendar                                | Persistent day/calendar/API, therapist/room views, optional client, 5-minute edits, pointer drag, conflict protection; device acceptance pending |
-| MBA-73 | Clients and treatments                  | Persistent CRUD/search/history, treatment variants, private photos and client/history imports with review and deduplication                      |
-| MBA-74 | Permissions                             | Owner/reception/therapist API permissions; username access, Team account controls and read-only owner preview in v0.19                           |
-| MBA-79 | Team                                    | Profiles, weekly hours, dated time off, bonus configuration and account separation; private profile photos included                              |
+| Linear | Scope                                   | Status in code                                                                                                                                                                                                                      |
+| ------ | --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| MBA-71 | Private repository and test environment | GitHub repository public; dedicated test Worker/D1 deployed; owner confirms hosted sign-in; device/backup acceptance pending                                                                                                        |
+| MBA-72 | Calendar                                | Persistent day/calendar/API, therapist/room views, optional client, 5-minute edits, pointer drag, conflict protection; device acceptance pending                                                                                    |
+| MBA-73 | Clients and treatments                  | Persistent CRUD/search/history, treatment variants, private photos and client/history imports with review and deduplication                                                                                                         |
+| MBA-74 | Permissions                             | Owner/reception/therapist API permissions; username access, Team account controls and read-only owner preview in v0.19; switches per account, permissions with the owner's own name, and stars with a starred-only account in v0.25 |
+| MBA-79 | Team                                    | Profiles, weekly hours, dated time off, bonus configuration and account separation; private profile photos included                                                                                                                 |
 
 ## Reports and bonuses: MBA-80
 

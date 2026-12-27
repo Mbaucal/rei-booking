@@ -3,7 +3,7 @@ import { validityDate } from "./voucher-validity.js";
 const time = (minutes) =>
   `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
 const errorHTML = '<p class="error" role="alert" data-error hidden></p>';
-const statusLabel = (v) =>
+export const voucherStatusLabel = (v) =>
   ({
     issued: "Available",
     partially_redeemed: "Partly used",
@@ -27,9 +27,9 @@ const saleEndpoint =
 export const voucherEndpoint = saleEndpoint("vouchers");
 export const deliveryEndpoint = saleEndpoint("deliveries");
 
-export function redemptionHistoryHTML({ esc: e, money, stamp }, records) {
+export function redemptionHistoryHTML({ can, esc: e, money, stamp }, records) {
   const actor = (name) => (name ? ` by ${e(name)}` : "");
-  return `<h3>Voucher use history</h3><div class="history">${records.length ? records.map((r) => `<article><strong>${e(r.code)} · ${money(r.appliedCents)}</strong><p>${e(validityDate(r.date))} · ${time(r.start)} · ${e(r.serviceName)} · ${r.duration} min</p><p class="hint">Recorded ${e(stamp(r.createdAt))}${actor(r.createdBy)}</p>${r.reversedAt ? `<p>Reversed ${e(stamp(r.reversedAt))}${actor(r.reversedBy)}</p><p>${e(r.reason)}</p>` : `<button class="btn" type="button" data-reverse-use="${e(r.id)}">Correct this use</button>`}</article>`).join("") : '<p class="hint">No voucher use recorded.</p>'}</div>`;
+  return `<h3>Voucher use history</h3><div class="history">${records.length ? records.map((r) => `<article><strong>${e(r.code)} · ${money(r.appliedCents)}</strong><p>${e(validityDate(r.date))} · ${time(r.start)} · ${e(r.serviceName)} · ${r.duration} min</p><p class="hint">Recorded ${e(stamp(r.createdAt))}${actor(r.createdBy)}</p>${r.reversedAt ? `<p>Reversed ${e(stamp(r.reversedAt))}${actor(r.reversedBy)}</p><p>${e(r.reason)}</p>` : can("bookings") ? `<button class="btn" type="button" data-reverse-use="${e(r.id)}">Correct this use</button>` : ""}</article>`).join("") : '<p class="hint">No voucher use recorded.</p>'}</div>`;
 }
 
 export function wireRedemptionHistory(ctx, container, records, refresh) {
@@ -54,7 +54,7 @@ export function wireRedemptionHistory(ctx, container, records, refresh) {
           requestId: crypto.randomUUID(),
           reason: form.elements.reason.value,
           confirmed: form.elements.confirmed.checked,
-          ...(ctx.role === "reception" ? { voucherCode: r.code } : {}),
+          voucherCode: r.code,
         };
         busy = true;
         submit.disabled = true;
@@ -96,7 +96,7 @@ export function wireRedemptionHistory(ctx, container, records, refresh) {
 
 export async function openVoucherRedemption(ctx, options = {}) {
   const { api, esc: e, money, today, showDrawer, isCurrent, toast } = ctx;
-  const reception = ctx.role === "reception";
+  const anyDay = ctx.can("earlierDays");
   showDrawer(
     "Use a gift voucher",
     "Sales",
@@ -122,14 +122,13 @@ export async function openVoucherRedemption(ctx, options = {}) {
   };
   const refresh = () =>
     openVoucherRedemption(ctx, {
-      voucherId: voucher?.id,
       voucherCode: voucher?.code,
       appointmentId: appointment?.id,
       onSaved: options.onSaved,
     });
   function review() {
     $("[data-gift]").innerHTML = voucher
-      ? `<section class="sale-panel"><strong>${e(voucher.serviceName)}</strong><p>${e(voucher.code)} · ${e(statusLabel(voucher))}</p><p>${voucher.kind === "treatment" ? `${voucher.duration} min · One matching treatment` : `Remaining: ${money(voucher.remainingCents)}`}</p><p class="hint">${voucher.expiresOn ? `Valid through ${e(validityDate(voucher.expiresOn))}` : "No expiry"}</p></section>`
+      ? `<section class="sale-panel"><strong>${e(voucher.serviceName)}</strong><p>${e(voucher.code)} · ${e(voucherStatusLabel(voucher))}</p><p>${voucher.kind === "treatment" ? `${voucher.duration} min · One matching treatment` : `Remaining: ${money(voucher.remainingCents)}`}</p><p class="hint">${voucher.expiresOn ? `Valid through ${e(validityDate(voucher.expiresOn))}` : "No expiry"}</p></section>`
       : "";
     const target = $("[data-review]");
     if (!appointment) {
@@ -212,11 +211,11 @@ export async function openVoucherRedemption(ctx, options = {}) {
     renderHistory();
     clearError();
     // The date field stays in place: a date typed by hand changes several times
-    // before it is complete. Reception has only today's treatments to choose.
+    // before it is complete. Without earlier days only today's are offered.
     if (!$("[data-day]")) {
       $("[data-appointment]").innerHTML =
-        `${reception ? "" : `<label>Treatment date<input data-date type="date" value="${e(date)}" max="${today()}" required></label>`}<div data-day></div>`;
-      if (!reception)
+        `${anyDay ? `<label>Treatment date<input data-date type="date" value="${e(date)}" max="${today()}" required></label>` : ""}<div data-day></div>`;
+      if (anyDay)
         $("[data-date]").onchange = (event) => {
           if (event.target.value) void chooseDate(event.target.value);
         };
@@ -229,7 +228,7 @@ export async function openVoucherRedemption(ctx, options = {}) {
       );
       if (!alive() || n !== sequence) return;
       $("[data-day]").innerHTML =
-        `<label>${reception ? "Completed today" : "Completed appointment"}<select data-select><option value="">Select an appointment</option>${result.appointments.map((a) => `<option value="${e(a.id)}">${time(a.start)} · ${e(a.clientName)} · ${e(a.serviceName)} · ${e(a.therapistName)}</option>`).join("")}</select></label>${result.appointments.length ? "" : `<p class="hint">No completed appointments ${reception ? "today" : "on this date"}.</p>`}`;
+        `<label>${anyDay ? "Completed appointment" : "Completed today"}<select data-select><option value="">Select an appointment</option>${result.appointments.map((a) => `<option value="${e(a.id)}">${time(a.start)} · ${e(a.clientName)} · ${e(a.serviceName)} · ${e(a.therapistName)}</option>`).join("")}</select></label>${result.appointments.length ? "" : `<p class="hint">No completed appointments ${anyDay ? "on this date" : "today"}.</p>`}`;
       $("[data-select]").onchange = (event) =>
         selectAppointment(event.target.value);
     } catch (error) {
@@ -254,7 +253,7 @@ export async function openVoucherRedemption(ctx, options = {}) {
       payload = {
         requestId: crypto.randomUUID(),
         voucherId: voucher.id,
-        ...(reception ? { voucherCode: voucher.code } : {}),
+        voucherCode: voucher.code,
         appointmentId: appointment.id,
         appointmentVersion: appointment.version,
         appliedCents:
@@ -298,37 +297,32 @@ export async function openVoucherRedemption(ctx, options = {}) {
     }
   }
   let lookupSequence = 0;
+  async function findVoucher(code) {
+    const n = ++lookupSequence;
+    const result = await api(
+      "/sales/voucher-lookup?" + new URLSearchParams({ code }),
+    );
+    if (!alive() || n !== lookupSequence) return;
+    voucher = result.voucher;
+    review();
+  }
   $("[data-lookup]").onsubmit = async (event) => {
     event.preventDefault();
     if (busy || payload) return;
-    const n = ++lookupSequence,
-      code = event.currentTarget.elements.code.value;
     clearError();
     voucher = null;
     review();
     try {
-      const result = await api(
-        "/sales/voucher-lookup?" + new URLSearchParams({ code }),
-      );
-      if (!alive() || n !== lookupSequence) return;
-      voucher = result.voucher;
-      review();
+      await findVoucher(event.currentTarget.elements.code.value);
     } catch (error) {
       showError(error);
     }
   };
   try {
-    if (options.voucherId) {
-      const result = await api(
-        voucherEndpoint(
-          options.voucherId,
-          reception ? options.voucherCode : null,
-        ),
-      );
+    if (options.voucherCode) {
+      $("[data-lookup]").elements.code.value = options.voucherCode;
+      await findVoucher(options.voucherCode);
       if (!alive()) return;
-      voucher = result.voucher;
-      $("[data-lookup]").elements.code.value = voucher.code;
-      review();
     }
     if (options.appointmentId) await selectAppointment(options.appointmentId);
     else await chooseDate(today());

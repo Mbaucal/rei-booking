@@ -24,7 +24,7 @@ Date filters select the **original sale date in Europe/Belgrade**, with all late
 
 One immutable closure per voucher is guarded by the database. Balance, unused-voucher eligibility and remaining refund amount are checked in the same transaction as the closure. Corrected code creation is atomic with invalidating the old code. Simultaneous voucher use and closure cannot both succeed. Identical retried actions return the saved result, while changed payloads cannot reuse that request identifier. The browser offers **Retry same action** after an uncertain response; review the voucher before beginning another action.
 
-Role, session, origin and CSRF checks apply. The owner and reception can preview and confirm eligible changes. The audit records the original voucher, reason, staff member and time. Additive migration `0005_voucher_changes.sql` can be applied repeatedly and preserves existing records and account access.
+Role, permission, session, origin and CSRF checks apply. The owner and reception can preview and confirm eligible changes; a reception account without **Void and refund** can only correct details. The audit records the original voucher, reason, staff member and time. Additive migration `0005_voucher_changes.sql` can be applied repeatedly and preserves existing records and account access.
 
 Closed codes are rejected by voucher redemption and new email sends. Print previews mark them invalid. Previously accepted emails cannot be recalled, and an email already in flight may still arrive; its closed code remains unusable. The new code has its own independently addressed email preview. No actual email was sent during development.
 

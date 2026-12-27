@@ -20,7 +20,7 @@ Blocks are separate records, not zero-price appointments. They do not contribute
 
 ## Access and persistence
 
-Owners and reception staff can create, view, edit and remove blocks, reception from today on. Therapists see the time, resource and whether the entry reserves availability, with a generic label. Free-text titles and notes are excluded from therapist API responses because they can contain client details.
+Owners and reception staff can create, view, edit and remove blocks, reception from today on unless its account has access to earlier days. Therapists see the time, resource and whether the entry reserves availability, with a generic label. Free-text titles and notes are excluded from therapist API responses because they can contain client details.
 
 The server checks overlaps in both directions: a blocking entry cannot cover an existing appointment, and an appointment cannot take a blocked therapist or table. Another table in the same room remains available when only one table is blocked. Updates and removal require the current record version. Conflicting changes do not overwrite another user's work. Changes are recorded in the audit log.
 
