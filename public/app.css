@@ -1365,6 +1365,14 @@ tr:last-child td {
   justify-content: space-between;
   gap: 12px;
 }
+/* A long name or package ID wraps, and the buttons keep their size. */
+.drawer > header > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.drawer > header > .btn {
+  flex: none;
+}
 .drawer-content {
   padding: 24px;
   overflow: auto;
@@ -2279,10 +2287,6 @@ tr:last-child td {
   .package-row-identity strong {
     font-size: 16px;
   }
-}
-.drawer:has(.package-overview) > header > div {
-  min-width: 0;
-  overflow-wrap: anywhere;
 }
 .package-overview {
   display: grid;
@@ -4977,6 +4981,13 @@ body:has(.is-rescheduling) .calendar-today-floating {
   .event-client {
     font-size: 12px;
   }
+  /* Beside the time there is place for three marks. */
+  .event-markers:has(.star-mark):has(.request-heart):has(
+      .appointment-tag-indicator
+    )
+    > :is(.event-status, .resource-dot) {
+    display: none;
+  }
 }
 @container calendar-event (max-width: 75px) {
   .event-content {
@@ -4998,14 +5009,13 @@ body:has(.is-rescheduling) .calendar-today-floating {
   }
 }
 @container calendar-event (max-width: 62px) {
-  .calendar-event .event-markers:has(.request-heart, .star-mark) .resource-dot {
+  .calendar-event .event-markers:has(.request-heart, .star-mark) .resource-dot,
+  .event-markers:has(.request-heart, .appointment-tag-indicator) .star-mark {
     display: none;
   }
 }
 @container calendar-event (max-width: 54px) {
-  .event-markers:has(.appointment-tag-indicator)
-    :is(.request-heart, .star-mark),
-  .event-markers:has(.request-heart) .star-mark {
+  .event-markers:has(.appointment-tag-indicator) .request-heart {
     display: none;
   }
 }
@@ -5757,7 +5767,16 @@ body:has(.is-rescheduling) .calendar-today-floating {
   font-weight: 650;
 }
 .starred-records .history {
-  margin-top: 10px;
+  gap: 0;
+  margin-top: 8px;
+}
+.starred-records .history article {
+  padding: 10px 0;
+  border-width: 1px 0 0;
+  border-radius: 0;
+}
+.starred-records .history p {
+  margin: 3px 0 0;
 }
 @media (max-width: 700px) {
   .starred-toolbar > :is(.segments, input[type="search"]) {

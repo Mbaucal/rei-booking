@@ -36,11 +36,11 @@ export function starredView({ esc, clock, prettyDate, stamp, statusName }) {
     `<span class="status ${esc(kind)}">${esc(label)}</span>`;
   const row = (id, day, time, name, text, state, amount) =>
     `<li><button type="button" class="starred-row" data-starred-id="${esc(id)}"><span class="starred-when"><strong>${esc(day)}</strong>${time ? `<span>${esc(time)}</span>` : ""}</span><span class="starred-what"><strong>${esc(name)}</strong><span>${esc(text)}</span></span><span class="starred-state">${state}${amount === null ? "" : `<span>${esc(saleAmount(amount))}</span>`}</span></button></li>`;
-  const packageState = (item) => {
+  const packageState = (item, open = "") => {
     const [balance, note] = balanceLabel(item);
-    return item.voided || !item.remaining
-      ? badge(item.voided || item.refundedCents ? balance : note, "is-closed")
-      : badge(`${balance} left`);
+    return item.remaining && !item.voided
+      ? badge(open || note)
+      : badge(item.voided || item.refundedCents ? balance : note, "is-closed");
   };
   const voucherState = (voucher) =>
     badge(
@@ -66,7 +66,7 @@ export function starredView({ esc, clock, prettyDate, stamp, statusName }) {
         "",
         item.buyerName,
         joined(packageName(item), item.code),
-        packageState(item),
+        packageState(item, `${item.remaining} of ${item.total} left`),
         item.sale?.amountCents ?? null,
       ),
     vouchers: (v) =>
@@ -85,8 +85,8 @@ export function starredView({ esc, clock, prettyDate, stamp, statusName }) {
       ),
   };
 
-  const heading = (above, title, state) =>
-    `<header class="appointment-summary-heading"><p class="appointment-summary-date">${esc(above)}</p><div><h2>${title}</h2>${state}</div></header>`;
+  const heading = (title, state) =>
+    `<header class="appointment-summary-heading"><div><h2>${title}</h2>${state}</div></header>`;
   const person = (label, client, fallback) =>
     `<section class="appointment-summary-client"><span class="appointment-client-symbol" aria-hidden="true">${client ? esc(leadingGraphemes(client.name.trim(), 1).toUpperCase()) : "◇"}</span><div><span class="appointment-detail-label">${label}</span><h3>${esc(client?.name || fallback)}</h3>${[
       client?.phone,
@@ -130,7 +130,6 @@ export function starredView({ esc, clock, prettyDate, stamp, statusName }) {
     bookings: (a) =>
       page(
         heading(
-          prettyDate(a.date),
           `${clock(a.start)}<span>–</span>${clock(a.start + a.duration)}`,
           badge(statusName(a.status), a.status),
         ),
@@ -176,10 +175,7 @@ export function starredView({ esc, clock, prettyDate, stamp, statusName }) {
     packages: (item) =>
       page(
         heading(
-          item.sale
-            ? `Sold ${prettyDate(item.sale.date)}`
-            : `Issued ${stamp(item.createdAt)}`,
-          esc(packageName(item)),
+          `${item.remaining}<span>of</span>${item.total}`,
           packageState(item),
         ),
         person("Package owner", item.buyer, item.buyerName),
@@ -190,8 +186,6 @@ export function starredView({ esc, clock, prettyDate, stamp, statusName }) {
           ),
         ),
         facts([
-          ["Package ID", item.code],
-          ["Massages", `${item.remaining} of ${item.total} left`],
           [
             "Paid",
             item.sale &&
@@ -199,6 +193,10 @@ export function starredView({ esc, clock, prettyDate, stamp, statusName }) {
                 saleAmount(item.sale.amountCents),
                 paymentMethods[item.sale.paymentMethod],
               ),
+          ],
+          [
+            "Sold",
+            item.sale ? prettyDate(item.sale.date) : stamp(item.createdAt),
           ],
           [
             "Shared with",
@@ -233,11 +231,11 @@ export function starredView({ esc, clock, prettyDate, stamp, statusName }) {
       ),
     vouchers: (v) =>
       page(
-        heading(`Sold ${stamp(v.soldAt)}`, esc(v.code), voucherState(v)),
+        heading(esc(saleAmount(v.priceCents)), voucherState(v)),
         treatment(
-          "Voucher",
+          v.kind === "treatment" ? "Treatment" : "Voucher",
           [v.serviceName],
-          `<span>${v.duration ? `${esc(v.duration)} minutes` : ""}</span><span class="appointment-treatment-price">${esc(saleAmount(v.priceCents))}</span>`,
+          v.duration ? `<span>${esc(v.duration)} minutes</span>` : "",
         ),
         facts([
           ["For", v.recipientName],
@@ -256,7 +254,7 @@ export function starredView({ esc, clock, prettyDate, stamp, statusName }) {
               v.paymentReference,
             ),
           ],
-          ["Sale", v.saleReference],
+          ["Sold", joined(stamp(v.soldAt), v.saleReference)],
         ]),
         words("Message", v.message),
         `<section class="starred-records">${redemptionHistoryHTML({ can: () => false, esc, money: saleAmount, stamp }, v.uses)}</section>`,
@@ -280,10 +278,13 @@ export function starredView({ esc, clock, prettyDate, stamp, statusName }) {
   return {
     row: (section, item) => rows[section](item),
     details: (section, item) => details[section](item),
+    /** The heading of the drawer and the line above it. */
     title: (section, item) =>
-      section === "vouchers"
-        ? item.code
-        : item.clientName || item.buyerName || "Walk-in",
+      ({
+        bookings: () => ["Booking", prettyDate(item.date)],
+        packages: () => [packageName(item), `Package ID · ${item.code}`],
+        vouchers: () => [item.code, "Gift voucher"],
+      })[section](),
   };
 }
 
@@ -421,8 +422,7 @@ export function renderStarred(ctx) {
   async function open(item) {
     const from = section;
     showDrawer(
-      view.title(from, item),
-      `Starred ${sections[from][1]}`,
+      ...view.title(from, item),
       '<div id="starred-details" aria-live="polite"><p class="hint">Loading…</p></div>',
     );
     const place = $("starred-details"),
