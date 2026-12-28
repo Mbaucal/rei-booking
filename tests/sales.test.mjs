@@ -96,6 +96,7 @@ test("Sales Worker + D1: atomic checkout, immutable gifts and independently addr
         "calendar-blocks.mjs",
         "calendar-corrections.mjs",
         "calendar-corrections-schema.mjs",
+        "calendar-overlap-schema.mjs",
         "calendar-block-schema.mjs",
         "client-contacts.mjs",
         "client-bulk.mjs",

@@ -10,10 +10,13 @@ function validDate(value) {
 }
 
 // Suggestions are advisory. The API still validates availability atomically.
+// `hidden` is what an account with “Starred only” does not see. It stops no
+// booking, but what is free of it comes first.
 export function suggestBookingResources({
   catalogue,
   appointments,
   blocks = [],
+  hidden = [],
   selection,
   fixed = {},
   historicalCorrection = false,
@@ -57,22 +60,15 @@ export function suggestBookingResources({
       message: "This status does not reserve a therapist or table.",
     };
   const day = new Date(date + "T12:00:00Z").getUTCDay();
-  const overlaps = appointments.filter(
-    (a) =>
-      a.date === date &&
-      !released(a.status) &&
-      a.start < start + duration &&
-      a.start + a.duration > start,
-  );
+  const during = (entry) =>
+    entry.date === date &&
+    entry.start < start + duration &&
+    entry.start + entry.duration > start;
+  const overlaps = appointments.filter((a) => !released(a.status) && during(a));
   const blocking = historicalCorrection
     ? []
-    : blocks.filter(
-        (b) =>
-          b.blocksAvailability &&
-          b.date === date &&
-          b.start < start + duration &&
-          b.start + b.duration > start,
-      );
+    : blocks.filter((b) => b.blocksAvailability && during(b));
+  const unseen = hidden.filter(during);
   const availableTherapists = catalogue.therapists.filter((t) => {
     const hours = t.weekly[day];
     return (
@@ -121,17 +117,39 @@ export function suggestBookingResources({
         ? "This room and table are unavailable for the full treatment. Choose another time, room or table."
         : "No room and table are available for the full treatment. Choose another time or duration.",
     );
-  const therapist =
-    therapists.find((t) => t.id === selection.therapistId) || therapists[0];
-  const table =
-    tables.find(
+  const meets = {
+    therapist: (t) => unseen.some((entry) => entry.therapistId === t.id),
+    table: (t) =>
+      unseen.some((entry) => entry.roomId === t.roomId && entry.bed === t.bed),
+  };
+  const choose = (kind, places, selected) => {
+    const free = places.filter((place) => !meets[kind](place)),
+      list = free.length ? free : places;
+    return list.find(selected) || list[0];
+  };
+  const therapist = choose(
+      "therapist",
+      therapists,
+      (t) => t.id === selection.therapistId,
+    ),
+    table = choose(
+      "table",
+      tables,
       (t) => t.roomId === selection.roomId && t.bed === selection.bed,
-    ) || tables[0];
-  const room = catalogue.rooms.find((r) => r.id === table.roomId);
+    );
+  const room = catalogue.rooms.find((r) => r.id === table.roomId),
+    tableName = `${room.name} · Table ${table.bed + 1}`,
+    taken = [
+      ...(meets.therapist(therapist) ? [therapist.name] : []),
+      ...(meets.table(table) ? [tableName] : []),
+    ];
   return {
     available: true,
+    taken: taken.length > 0,
     selection: { ...selection, therapistId: therapist.id, ...table },
-    message: `${therapist.name} · ${room.name} · Table ${table.bed + 1} is available for the full treatment.`,
+    message: taken.length
+      ? `${taken.join(" and ")} ${taken.length > 1 ? "are" : "is"} already taken at this time, by something without a star. You can still save this booking.`
+      : `${therapist.name} · ${tableName} is available for the full treatment.`,
   };
 }
 
@@ -183,11 +201,12 @@ export function mountBookingAvailability({
       show("Earlier days are not open to your account.", "warning");
       return;
     }
-    const suggest = ({ appointments, blocks = [] }) =>
+    const suggest = ({ appointments, blocks, hidden }) =>
       suggestBookingResources({
         catalogue,
         appointments,
         blocks,
+        hidden,
         selection,
         historicalCorrection: isHistorical(selection.date),
         fixed: preserve
@@ -206,7 +225,10 @@ export function mountBookingAvailability({
       if (!current(request)) return;
       const result = suggest(data);
       if (result.available) applyResources(result.selection);
-      show(result.message, result.available ? "available" : "warning");
+      show(
+        result.message,
+        result.available && !result.taken ? "available" : "warning",
+      );
     } catch {
       if (current(request))
         show(

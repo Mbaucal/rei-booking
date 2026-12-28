@@ -392,30 +392,34 @@ async function starredAnswer(f, req, url) {
           { length: f.catalogue.rooms.find((r) => r.id === id).capacity },
           (_, bed) => bed,
         ),
-      booked = f.appointments
-        .filter((a) => then(a) && !["cancelled", "no_show"].includes(a.status))
-        .flatMap(({ therapistId, roomId, bed }) => [
-          { therapistId },
-          { roomId, bed },
-        ]),
-      closed = f.blocks
-        .filter((block) => then(block) && block.blocksAvailability)
-        .flatMap(({ resourceType, resourceId, bed }) =>
-          resourceType === "therapist"
-            ? { therapistId: resourceId }
-            : (bed === null ? tables(resourceId) : [bed]).map((one) => ({
-                roomId: resourceId,
-                bed: one,
-              })),
+      booked = (list) =>
+        list
+          .filter(
+            (a) => then(a) && !["cancelled", "no_show"].includes(a.status),
+          )
+          .flatMap(({ therapistId, roomId, bed }) => [
+            { therapistId },
+            { roomId, bed },
+          ]),
+      closed = (list) =>
+        list
+          .filter((block) => then(block) && block.blocksAvailability)
+          .flatMap(({ resourceType, resourceId, bed }) =>
+            resourceType === "therapist"
+              ? { therapistId: resourceId }
+              : (bed === null ? tables(resourceId) : [bed]).map((one) => ({
+                  roomId: resourceId,
+                  bed: one,
+                })),
+          ),
+      // What has a star stops this account. The rest is only told apart.
+      taken = (starred) => {
+        const of = (list) => list.filter((item) => !!item.starred === starred);
+        return [...booked(of(f.appointments)), ...closed(of(f.blocks))].map(
+          (place) => ({ ...time, ...place }),
         );
-    return [
-      {
-        appointments: [...booked, ...closed].map((place) => ({
-          ...time,
-          ...place,
-        })),
-      },
-    ];
+      };
+    return [{ appointments: taken(true), hidden: taken(false) }];
   }
   if (address === "GET /clients")
     return [
@@ -4454,7 +4458,7 @@ try {
     );
   for (const device of [desktop, phone])
     await scenario(
-      "an account with Starred only books around what it does not see",
+      "an account with Starred only books beside and over what it does not see",
       device,
       async ({ page, f }) => {
         starredSession(f);
@@ -4489,11 +4493,14 @@ try {
               ),
           said = (text) =>
             page.locator("#toast").filter({ hasText: text }).waitFor(),
-          free = (text) =>
+          answers = (state, text) =>
             page
-              .locator("#booking-availability")
+              .locator(`#booking-availability[data-state="${state}"]`)
               .filter({ hasText: text })
-              .waitFor();
+              .waitFor(),
+          free = (text) => answers("available", text),
+          unseen =
+            "at this time, by something without a star. You can still save";
         await page.goto(`${origin}#page=calendar&date=${date}`);
         await page.locator('[data-appointment="a1"]').first().waitFor();
         assert.deepEqual(await cards(), ["a1"]);
@@ -4503,7 +4510,8 @@ try {
         await control(page, "start").fill("10:00");
         await free("QA Therapist B · QA Single · Table 1 is available");
         await control(page, "therapistId").selectOption("tA");
-        await free("This therapist is unavailable");
+        await answers("warning", `QA Therapist A is already taken ${unseen}`);
+        await noPageOverflow(page, "Taken by something without a star");
         await control(page, "therapistId").selectOption("tC");
         await free("QA Therapist C · QA Single · Table 1 is available");
 
@@ -4536,6 +4544,51 @@ try {
         await page.locator('[data-appointment="new-1"]').first().waitFor();
         assert.deepEqual(await cards(), ["a1", "new-1"]);
 
+        // What it does not see stops nothing. Without another free table the form
+        // offers one of those, and says so.
+        await openAdd(page, "appointment");
+        await answers(
+          "warning",
+          `QA Couple · Table 1 is already taken ${unseen}`,
+        );
+        assert.deepEqual(
+          [
+            await control(page, "start").inputValue(),
+            await control(page, "therapistId").inputValue(),
+          ],
+          ["10:00", "tB"],
+        );
+        await control(page, "therapistId").selectOption("tA");
+        await answers(
+          "warning",
+          `QA Therapist A and QA Couple · Table 1 are already taken ${unseen}`,
+        );
+        await capture(page, `${device.name}-starred-over-unseen`);
+        await page.locator("#form-save").click();
+        await said("Appointment saved.");
+        const over = f.writes[1].body;
+        assert.deepEqual(
+          [over.therapistId, over.roomId, over.bed, over.start],
+          ["tA", "r1", 0, 600],
+        );
+        await page.locator('[data-appointment="new-2"]').first().waitFor();
+        assert.deepEqual(await cards(), ["a1", "new-1", "new-2"]);
+        assert.equal(
+          await page.locator(".calendar-event.is-clash").count(),
+          0,
+          "Nothing here tells that something else is there",
+        );
+        // What it sees still does.
+        await openAdd(page, "appointment");
+        await answers(
+          "warning",
+          `QA Couple · Table 2 is already taken ${unseen}`,
+        );
+        await control(page, "therapistId").selectOption("tA");
+        await answers("warning", "This therapist is unavailable");
+        await page.locator("#form-cancel").click();
+        await page.locator("#drawer").waitFor({ state: "hidden" });
+
         // The form of a saved booking has no fields for a new client, so its hint
         // says where they are. The client of the booking stays chosen.
         await page.locator('[data-appointment="a1"]').first().click();
@@ -4552,6 +4605,133 @@ try {
         // From now on the client is in the list as well.
         await navigate(page, "clients");
         await page.locator('[data-profile="c9"]').waitFor();
+      },
+    );
+  for (const device of [desktop, phone])
+    await scenario(
+      "two bookings at one time are marked, explained and taken apart in the main calendar",
+      device,
+      async ({ page, f, open }) => {
+        const other = "2026-10-02";
+        f.role = "reception";
+        f.permissions = { ...receptionPermissions };
+        f.appointments = [
+          booking("first", "tA", "r1", 0),
+          {
+            ...booking("second", "tA", "r1", 1, 630),
+            serviceName: "QA Longer Massage",
+            starred: true,
+          },
+          booking("beside", "tB", "r2", 0, 615),
+          { ...booking("closed", "tB", "r1", 1, 780), starred: true },
+          booking("alone", "tC", "r1", 0, 780),
+          booking("later", "tA", "r1", 0, 600, 60, other),
+        ];
+        f.blocks = [
+          calendarBlock("break", {
+            title: "QA break",
+            start: 810,
+            duration: 60,
+            resourceType: "therapist",
+            resourceId: "tB",
+            bed: null,
+          }),
+        ];
+        const card = (id) =>
+            page.locator(`#calendar-body [data-appointment="${id}"]`).first(),
+          marked = () =>
+            page
+              .locator("#calendar-body .calendar-event.is-clash")
+              .evaluateAll((all) =>
+                [...new Set(all.map((el) => el.dataset.appointment))].sort(),
+              ),
+          drawer = page.locator("#drawer"),
+          note = drawer.locator(".appointment-clashes"),
+          close = async () => {
+            await page.locator("#drawer-close").click();
+            await drawer.waitFor({ state: "hidden" });
+          },
+          // On a phone the key is among the view options.
+          keyNames = async (shown) => {
+            const phoneKey = device === phone;
+            if (phoneKey) await page.locator("#calendar-view-options").click();
+            const key = page.locator(
+              `${phoneKey ? "#drawer " : ""}.calendar-clash-key`,
+            );
+            await key.waitFor({ state: shown ? "visible" : "hidden" });
+            if (phoneKey) await close();
+          };
+        await open();
+        await selectMode(page, "therapists");
+        await card("first").waitFor();
+        assert.deepEqual(await marked(), ["closed", "first", "second"]);
+        for (const [id, name] of [
+          ["first", true],
+          ["closed", true],
+          ["beside", false],
+          ["alone", false],
+        ])
+          assert.equal(
+            (await card(id).getAttribute("aria-label")).includes(
+              "Double booked",
+            ),
+            name,
+            id,
+          );
+        // Side by side, so that both can be pressed.
+        const [left, right] = await Promise.all(
+          ["first", "second"].map((id) => card(id).boundingBox()),
+        );
+        assert.ok(
+          left.x + left.width <= right.x + 1 ||
+            right.x + right.width <= left.x + 1,
+          JSON.stringify([left, right]),
+        );
+        await capture(page, `${device.name}-double-booked`);
+        await keyNames(true);
+
+        await card("first").click();
+        await note.waitFor();
+        assert.match(
+          await note.innerText(),
+          /^Double booked\s+10:30–11:30 QA Longer Massage · same therapist$/,
+        );
+        await noPageOverflow(page, "Double booked");
+        await capture(page, `${device.name}-double-booked-details`);
+        await close();
+        await card("closed").click();
+        await note.waitFor();
+        assert.match(
+          await note.innerText(),
+          /13:30–14:30 Blocked time: QA break · same therapist$/,
+        );
+        await close();
+        await card("alone").click();
+        await page.locator("#appointment-summary-edit").waitFor();
+        assert.equal(await note.count(), 0);
+        await close();
+
+        // Someone else takes the second one.
+        await card("second").click();
+        await page.locator("#appointment-summary-edit").click();
+        await control(page, "therapistId").selectOption("tC");
+        await page.locator("#form-save").click();
+        await page
+          .locator("#toast")
+          .filter({ hasText: "Appointment saved." })
+          .waitFor();
+        await drawer.waitFor({ state: "hidden" });
+        await page
+          .locator('#calendar-body [data-appointment="first"].is-clash')
+          .waitFor({ state: "detached" });
+        assert.deepEqual(await marked(), ["closed"]);
+        assert.equal(f.writes.length, 1);
+
+        // A day without any does not name the mark.
+        await page.locator("#calendar-date").fill(other);
+        await card("later").waitFor();
+        assert.deepEqual(await marked(), []);
+        await keyNames(false);
       },
     );
   for (const device of [desktop, phone])

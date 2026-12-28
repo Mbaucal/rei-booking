@@ -33,9 +33,9 @@ const roomCapacity = (table) =>
   table === "appointments"
     ? "NEW.bed>=(SELECT capacity FROM rooms WHERE id=NEW.room_id)"
     : "NEW.resource_type='room' AND NEW.bed IS NOT NULL AND NEW.bed>=(SELECT capacity FROM rooms WHERE id=NEW.resource_id)";
-const resourceMatch = (block, appointment) =>
+export const resourceMatch = (block, appointment) =>
   `((${block}.resource_type='therapist' AND ${block}.resource_id=${appointment}.therapist_id) OR (${block}.resource_type='room' AND ${block}.resource_id=${appointment}.room_id AND (${block}.bed IS NULL OR ${block}.bed=${appointment}.bed)))`;
-const overlaps = (a, b) =>
+export const overlaps = (a, b) =>
   `${a}.date=${b}.date AND ${a}.start_minute<${b}.start_minute+${b}.duration AND ${a}.start_minute+${a}.duration>${b}.start_minute`;
 const appointmentJSON = (row) => `json_object(
  'date',${row}.date,'start',${row}.start_minute,'duration',${row}.duration,'therapist',${row}.therapist_id,
@@ -62,16 +62,26 @@ BEFORE ${op} ON appointments BEGIN
   )
  );
 END`;
-const appointmentBlockValidate = (
-  op,
-) => `CREATE TRIGGER IF NOT EXISTS appointment_calendar_block_${op.toLowerCase()}
+// src/calendar-overlap-schema.mjs sets these two again, with one more condition on
+// what stands in the way: `also(row, clash)`, for a booking `a` or blocked time `b`.
+const nothingElse = () => "";
+export const appointmentBlockValidate = (op, also = nothingElse) => {
+  const clash = (booking) =>
+    `${overlaps("b", booking)} AND ${resourceMatch("b", booking)}`;
+  return `CREATE TRIGGER IF NOT EXISTS appointment_calendar_block_${op.toLowerCase()}
 BEFORE ${op} ON appointments WHEN ${appointmentOccupies}${op === "UPDATE" ? ` AND ${appointmentSchedulingChanged}` : ""} BEGIN
  SELECT RAISE(ABORT,'calendar_block_conflict') WHERE ${checkAvailability("appointment")} AND EXISTS (
   SELECT 1 FROM calendar_blocks b WHERE b.deleted_at IS NULL AND b.blocks_availability=1
-  AND ${overlaps("b", "NEW")} AND ${resourceMatch("b", "NEW")}
+  AND ${clash("NEW")}${also("b", clash)}
  );
 END`;
-const blockValidate = (op) => {
+};
+export const blockValidate = (op, also = nothingElse) => {
+  const withBooking = (block) =>
+      `${overlaps("a", block)} AND ${resourceMatch(block, "a")}`,
+    withBlock = (block) =>
+      `${overlaps("b", block)} AND b.resource_type=${block}.resource_type AND b.resource_id=${block}.resource_id
+  AND (${block}.resource_type='therapist' OR b.bed IS NULL OR ${block}.bed IS NULL OR b.bed=${block}.bed)`;
   const applies = `NEW.blocks_availability=1${op === "UPDATE" ? ` AND ${blockSchedulingChanged}` : ""} AND ${checkAvailability("calendar_blocks")}`;
   return `CREATE TRIGGER IF NOT EXISTS calendar_block_validate_${op.toLowerCase()}
 BEFORE ${op} ON calendar_blocks WHEN NEW.deleted_at IS NULL BEGIN
@@ -79,12 +89,11 @@ BEFORE ${op} ON calendar_blocks WHEN NEW.deleted_at IS NULL BEGIN
  SELECT RAISE(ABORT,'room_capacity') WHERE ${roomCapacity("calendar_blocks")};
  SELECT RAISE(ABORT,'calendar_block_conflict') WHERE ${applies} AND EXISTS (
   SELECT 1 FROM appointments a WHERE a.status NOT IN ('cancelled','no_show')
-  AND ${overlaps("a", "NEW")} AND ${resourceMatch("NEW", "a")}
+  AND ${withBooking("NEW")}${also("a", withBooking)}
  );
  SELECT RAISE(ABORT,'calendar_block_conflict') WHERE ${applies} AND EXISTS (
   SELECT 1 FROM calendar_blocks b WHERE b.id!=NEW.id AND b.deleted_at IS NULL AND b.blocks_availability=1
-  AND ${overlaps("b", "NEW")} AND b.resource_type=NEW.resource_type AND b.resource_id=NEW.resource_id
-  AND (NEW.resource_type='therapist' OR b.bed IS NULL OR NEW.bed IS NULL OR b.bed=NEW.bed)
+  AND ${withBlock("NEW")}${also("b", withBlock)}
  );
 END`;
 };

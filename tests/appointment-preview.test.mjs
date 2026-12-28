@@ -170,6 +170,45 @@ test("reception sees booking prices; previews are noninteractive and omit privat
   );
 });
 
+test("what has the same therapist or table meanwhile is named on top, for everyone", () => {
+  const clash = (extra) => ({
+      entry: { start: 840, duration: 60 },
+      name: "Thai <massage>",
+      therapist: true,
+      table: false,
+      ...extra,
+    }),
+    html = (clashes, options) =>
+      appointmentDetailsHTML(appointment, {
+        role: "owner",
+        catalogue,
+        clashes,
+        ...options,
+      });
+  for (const options of [{}, { variant: "preview" }, { role: "therapist" }]) {
+    const all = html(
+      [
+        clash(),
+        clash({ therapist: false, table: true }),
+        clash({ table: true, name: "Blocked time" }),
+      ],
+      options,
+    );
+    assert.equal(all.match(/Double booked/g).length, 1);
+    assert.ok(all.indexOf("Double booked") < all.indexOf("Treatment"));
+    assert.deepEqual(
+      [...all.matchAll(/<li>(.*?)<\/li>/g)].map(([, row]) => row),
+      [
+        "<strong>14:00–15:00</strong> Thai &lt;massage&gt; · same therapist",
+        "<strong>14:00–15:00</strong> Thai &lt;massage&gt; · same table",
+        "<strong>14:00–15:00</strong> Blocked time · same therapist and table",
+      ],
+    );
+    assert.doesNotMatch(html([], options), /Double booked/);
+  }
+  assert.doesNotMatch(html(undefined), /Double booked/);
+});
+
 test("appointment summaries show package coverage only to booking operators", () => {
   const booking = {
     ...appointment,

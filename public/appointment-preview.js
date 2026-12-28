@@ -68,6 +68,16 @@ const statusIcons = {
   cancelled: '<circle cx="12" cy="12" r="9"/><path d="m6 18 12-12"/>',
 };
 
+// What else has this therapist or this table meanwhile (`bookingClashes`).
+function clashesHTML(clashes) {
+  if (!clashes.length) return "";
+  const rows = clashes.map(({ entry, name, therapist, table }) => {
+    const shared = [therapist && "therapist", table && "table"].filter(Boolean);
+    return `<li><strong>${escape(clock(entry.start))}–${escape(clock(entry.start + entry.duration))}</strong> ${escape(name)} · same ${shared.join(" and ")}</li>`;
+  });
+  return `<section class="appointment-clashes"><svg viewBox="0 0 24 24" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 3.6 21.8 20.4H2.2Z" fill="currentColor" stroke="currentColor"/><path d="M12 9.4v5M12 17.6v.1"/></svg><div><h3>Double booked</h3><ul>${rows.join("")}</ul></div></section>`;
+}
+
 // The next step of a visit, next to its current status: one tap instead of the
 // whole form.
 function quickStatusesHTML(current, quickStatuses) {
@@ -125,6 +135,7 @@ export function appointmentDetailsHTML(
     canBook = true,
     quickStatuses = [],
     readOnly = false,
+    clashes = [],
   },
 ) {
   if (isImportedAppointment(appointment))
@@ -163,6 +174,7 @@ export function appointmentDetailsHTML(
     `<div><dt>${escape(name)}</dt><dd>${escape(value)}</dd></div>`;
   return `<article class="appointment-summary${preview ? " is-preview" : ""}" style="--service:${color}">
     <header class="appointment-summary-heading"><p class="appointment-summary-date">${escape(dateLabel(a.date))}${preview ? starMark(a) : ""}</p><div><h2>${escape(clock(a.start))}<span>–</span>${escape(clock(a.start + a.duration))}</h2><span class="appointment-status status-${Object.hasOwn(statuses, a.status) ? a.status : "unknown"}">${escape(status)}</span></div></header>
+    ${clashesHTML(clashes)}
     ${!preview && operator ? quickStatusesHTML(a.status, quickStatuses) : ""}
     ${operator && showClientName ? `<section class="appointment-summary-client"><span class="appointment-client-symbol" aria-hidden="true">${a.clientId ? escape(leadingGraphemes(clientName.trim(), 1).toUpperCase()) : "◇"}</span><div><span class="appointment-detail-label">Client</span><h3>${escape(clientName)}${preview && a.hasTags === true ? appointmentTagIndicator({ accessible: true }) : ""}</h3></div></section>` : ""}
     ${preview && operator && showTags && a.hasTags === true ? tagsRegion : ""}
@@ -204,6 +216,7 @@ export function mountAppointmentPreview({
   loadClientContext,
   loadTags,
   showClientNames = () => true,
+  clashesOf = () => [],
   isCurrent,
   isBusy = () => false,
 }) {
@@ -366,6 +379,7 @@ export function mountAppointmentPreview({
           variant: "preview",
           showClientName: showClientNames(),
           showTags: withTags,
+          clashes: clashesOf(appointment),
         });
     positionCard();
     for (let node = root; node; node = node.parentElement)

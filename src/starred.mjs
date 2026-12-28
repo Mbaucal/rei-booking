@@ -30,7 +30,12 @@ import { ensurePhotoSchema } from "./photo-schema.mjs";
 import { belgradeMidnight, belgradeToday, shiftDate } from "./reports.mjs";
 import { voucherView, withOpenLinks } from "./sales.mjs";
 import { fail, readJSON } from "./security.mjs";
-import { ensureStarSchema, requireSeen, starStatements } from "./stars.mjs";
+import {
+  ensureStarSchema,
+  requireSeen,
+  seen,
+  starStatements,
+} from "./stars.mjs";
 import { ensureTagSchema } from "./tag-schema.mjs";
 import { ensureVoucherChangeSchema } from "./voucher-change-schema.mjs";
 import { redemptionHistory } from "./voucher-redemption.mjs";
@@ -344,10 +349,11 @@ async function importedBooking(db, id) {
 
 /**
  * Which therapists and tables are taken at one time, each of them once: neither by
- * whom, nor how often, nor whether by a booking or by blocked time. Without it the
- * account would only learn that when saving.
+ * whom, nor how often, nor whether by a booking or by blocked time. Only what the
+ * account sees stops it. The rest is “hidden”: it can book there all the same, and
+ * without this answer it would not know that two will meet.
  */
-async function takenThen(db, params) {
+async function takenThen(db, user, params) {
   const date = isoDate(params.get("date")),
     start = integer(Number(params.get("start")), 0, 1435, "start time"),
     duration = integer(Number(params.get("duration")), 5, 1440, "duration"),
@@ -355,35 +361,66 @@ async function takenThen(db, params) {
   const [bookings, blocks] = await db.batch([
     stmt(
       db,
-      `SELECT therapist_id,room_id,bed FROM appointments WHERE date=? AND start_minute<? AND start_minute+duration>?
- AND status NOT IN ('cancelled','no_show')`,
+      `SELECT a.therapist_id,a.room_id,a.bed,${seen(user, "appointment", "a.id")} AS seen FROM appointments a
+ WHERE a.date=? AND a.start_minute<? AND a.start_minute+a.duration>? AND a.status NOT IN ('cancelled','no_show')`,
       ...during,
     ),
     stmt(
       db,
-      `SELECT b.resource_id,b.bed,r.capacity FROM calendar_blocks b LEFT JOIN rooms r ON b.resource_type='room' AND r.id=b.resource_id
+      `SELECT b.resource_id,b.bed,r.capacity,${seen(user, "block", "b.id")} AS seen
+ FROM calendar_blocks b LEFT JOIN rooms r ON b.resource_type='room' AND r.id=b.resource_id
  WHERE b.date=? AND b.start_minute<? AND b.start_minute+b.duration>? AND b.blocks_availability=1 AND b.deleted_at IS NULL`,
       ...during,
     ),
   ]);
-  const taken = new Set(),
-    take = (place) => taken.add(JSON.stringify(place));
+  const taken = { appointments: new Set(), hidden: new Set() },
+    take = (row, place) =>
+      taken[row.seen ? "appointments" : "hidden"].add(JSON.stringify(place));
   for (const row of bookings.results) {
-    take({ therapistId: row.therapist_id });
-    take({ roomId: row.room_id, bed: row.bed });
+    take(row, { therapistId: row.therapist_id });
+    take(row, { roomId: row.room_id, bed: row.bed });
   }
   // On an earlier day blocked time stands in nobody's way.
   for (const row of date < belgradeToday() ? [] : blocks.results) {
-    if (!row.capacity) take({ therapistId: row.resource_id });
+    if (!row.capacity) take(row, { therapistId: row.resource_id });
     // Without a table the whole room is closed.
     for (let bed = 0; bed < row.capacity; bed++)
-      if ((row.bed ?? bed) === bed) take({ roomId: row.resource_id, bed });
+      if ((row.bed ?? bed) === bed) take(row, { roomId: row.resource_id, bed });
   }
-  return {
-    appointments: [...taken]
+  const places = (keys) =>
+    [...keys]
       .sort()
-      .map((place) => ({ date, start, duration, ...JSON.parse(place) })),
+      .map((place) => ({ date, start, duration, ...JSON.parse(place) }));
+  return {
+    appointments: places(taken.appointments),
+    hidden: places(taken.hidden),
   };
+}
+
+/**
+ * The table for a booking that such an account moves. The page offers one that is
+ * free as far as it can tell. When something has it all the same, and nothing has
+ * the other one in that room, the booking goes there.
+ */
+export async function freeTable(db, id, booking) {
+  const { date, start_minute: start, duration, room_id: room, bed } = booking,
+    { results } = await stmt(
+      db,
+      `SELECT t.value AS bed,(EXISTS(SELECT 1 FROM appointments a WHERE a.date=?1 AND a.start_minute<?3 AND a.start_minute+a.duration>?2
+ AND a.room_id=r.id AND a.bed=t.value AND a.id!=?5 AND a.status NOT IN ('cancelled','no_show'))
+ OR EXISTS(SELECT 1 FROM calendar_blocks b WHERE b.date=?1 AND b.start_minute<?3 AND b.start_minute+b.duration>?2
+ AND b.resource_type='room' AND b.resource_id=r.id AND (b.bed IS NULL OR b.bed=t.value)
+ AND b.blocks_availability=1 AND b.deleted_at IS NULL AND b.date>=?6)) AS taken
+ FROM rooms r JOIN json_each('[0,1]') t ON t.value<r.capacity WHERE r.id=?4`,
+      date,
+      start,
+      start + duration,
+      room,
+      id,
+      belgradeToday(),
+    ).all(),
+    taken = new Map(results.map((row) => [row.bed, !!row.taken]));
+  return taken.get(bed) && taken.get(1 - bed) === false ? 1 - bed : bed;
 }
 
 /**
@@ -531,7 +568,7 @@ export async function starredRoutes(request, db, user) {
     });
   if (path === "/calendar-free" && method === "GET") {
     requirePermission(user, "bookings");
-    return Response.json(await takenThen(db, searchParams));
+    return Response.json(await takenThen(db, user, searchParams));
   }
   const address = `${method} ${path}`,
     route = openAddress(address);

@@ -81,6 +81,7 @@ test("real Worker + D1: authenticated booking workflow, privacy and persistence"
       "calendar-blocks.mjs",
       "calendar-corrections.mjs",
       "calendar-corrections-schema.mjs",
+      "calendar-overlap-schema.mjs",
       "calendar-block-schema.mjs",
       "client-contacts.mjs",
       "client-bulk.mjs",

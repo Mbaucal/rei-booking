@@ -81,7 +81,7 @@ import {
 } from "./bonus-rules.mjs";
 import { ensureCalendarBlockSchema } from "./calendar-block-schema.mjs";
 import { calendarBlockRoutes, listCalendarBlocks } from "./calendar-blocks.mjs";
-import { ensureCalendarCorrectionSchema } from "./calendar-corrections-schema.mjs";
+import { ensureCalendarOverlapSchema } from "./calendar-overlap-schema.mjs";
 import {
   calendarCorrection,
   calendarCorrectionResponse,
@@ -106,7 +106,7 @@ import {
   starColumn,
   starStatements,
 } from "./stars.mjs";
-import { soldWithStar, starredRoutes } from "./starred.mjs";
+import { freeTable, soldWithStar, starredRoutes } from "./starred.mjs";
 import { appointmentTagStatements, tagRoutes } from "./tags.mjs";
 import { ensureTagSchema } from "./tag-schema.mjs";
 import {
@@ -466,6 +466,16 @@ async function appointmentResponse(db, user, id, status) {
     status,
   );
 }
+const holdsPlace = ({ status }) => !["cancelled", "no_show"].includes(status);
+/** Comes to its table at another time, or from another room, without a new choice. */
+const movesTable = (old, booking) =>
+  holdsPlace(booking) &&
+  (old.room_id !== booking.room_id ||
+    (old.bed === booking.bed &&
+      (!holdsPlace(old) ||
+        ["date", "start_minute", "duration"].some(
+          (key) => old[key] !== booking[key],
+        ))));
 async function saveAppointment(db, user, body, id) {
   requirePermission(user, "bookings");
   await ensureMassagePackageSchema(db);
@@ -582,6 +592,8 @@ async function saveAppointment(db, user, body, id) {
       updated_by: user.id,
       mutation_id: randomUUID(),
     };
+  if (user.starredOnly && old && movesTable(old, values))
+    values.bed = await freeTable(db, id, values);
   const recordId = id || randomUUID(),
     keys = Object.keys(values);
   const tagQueries =
@@ -599,7 +611,7 @@ async function saveAppointment(db, user, body, id) {
     destinationDate: date,
     time,
   });
-  await ensureCalendarCorrectionSchema(db);
+  await ensureCalendarOverlapSchema(db);
   const correctionQueries = calendarCorrectionStatements(db, correction, {
     entity: "appointment",
     id: recordId,
@@ -741,7 +753,7 @@ async function routes(request, env) {
   if (path === "/api/v1/reports/performance")
     return performanceApi(request, env);
   if (path === "/api/health" && method === "GET")
-    return json({ ok: true, version: "0.27.0", environment: env.APP_ENV });
+    return json({ ok: true, version: "0.28.0", environment: env.APP_ENV });
   if (path === "/api/login" && method === "POST") return login(request, env);
   const tokenHash = sessionTokenHash(request);
   const [principal, savedPreview, access] = await Promise.all([

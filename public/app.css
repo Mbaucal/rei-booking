@@ -28,6 +28,7 @@
   --calendar-column-line: #d6dad4;
   --calendar-no-show-fill: #fcf0ed;
   --calendar-no-show-edge: #a32740;
+  --calendar-clash-edge: #b3261e;
   --soft: #f3eee2;
   --sage: #e7eee8;
   --hover: #f7f5ec;
@@ -1135,6 +1136,15 @@ main {
 .calendar-event.dragging {
   opacity: 0.35;
 }
+/* It shares its therapist or its table with something else at that time. */
+.calendar-event.is-clash {
+  box-shadow: inset 0 0 0 2px var(--calendar-clash-edge);
+}
+.calendar-event.is-clash:hover {
+  box-shadow:
+    inset 0 0 0 2px var(--calendar-clash-edge),
+    0 3px 10px #16302a2e;
+}
 /* The outline is a shadow, so that these cards keep room for all four lines. */
 .calendar-event.is-released {
   --released-edge: #c4c8bf;
@@ -1269,6 +1279,14 @@ main {
 .calendar-no-show-swatch {
   background: var(--calendar-no-show-fill);
   border: 1px solid var(--calendar-no-show-edge);
+}
+.calendar-clash-swatch {
+  background: var(--calendar-block-fill);
+  border: 2px solid var(--calendar-clash-edge);
+}
+/* The key names it only on a day that has one. */
+body:not(:has(.calendar-event.is-clash)) .calendar-clash-key {
+  display: none;
 }
 .treatment-colour-options {
   border: 0;
@@ -3581,6 +3599,33 @@ input[type="file"]::file-selector-button {
   height: 72%;
   fill: currentColor;
 }
+.appointment-clashes {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 11px 13px;
+  border-radius: 9px;
+  background: var(--bad-fill);
+  color: var(--bad-ink);
+  font-size: 13px;
+}
+.appointment-clashes > svg {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  fill: none;
+  stroke: var(--bad-fill);
+}
+.appointment-clashes h3 {
+  margin: 0;
+  color: inherit;
+  font-size: 14px;
+}
+.appointment-clashes ul {
+  margin: 2px 0 0;
+  padding: 0;
+  list-style: none;
+}
 .star-toggle {
   margin-inline-start: auto;
   color: var(--gold-ink);
@@ -5202,11 +5247,30 @@ body:has(.is-rescheduling) .calendar-today-floating {
     .star-mark {
     display: none;
   }
+  /* Two marks leave no place for the dot beside the time. */
+  .calendar-event
+    .event-markers:has(.star-mark):has(
+      .request-heart,
+      .appointment-tag-indicator
+    )
+    .resource-dot,
+  .calendar-event
+    .event-markers:has(.request-heart):has(.appointment-tag-indicator)
+    .resource-dot {
+    display: none;
+  }
 }
 @container calendar-event (max-width: 62px) {
   .calendar-event .event-markers:has(.request-heart, .star-mark) .resource-dot,
   .event-markers:has(.request-heart, .appointment-tag-indicator) .star-mark {
     display: none;
+  }
+  /* Of two that meet, the star tells which one somebody added without seeing. */
+  .is-clash .event-markers:has(.star-mark) .request-heart {
+    display: none;
+  }
+  .is-clash .event-markers:not(:has(.appointment-tag-indicator)) .star-mark {
+    display: inline-grid;
   }
 }
 @container calendar-event (max-width: 54px) {

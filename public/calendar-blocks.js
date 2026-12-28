@@ -20,6 +20,48 @@ const escape = (value) =>
 const operator = (role) => role === "owner" || role === "reception";
 const overlaps = (a, b) =>
   a.start < b.start + b.duration && b.start < a.start + a.duration;
+const holdsPlace = (a) =>
+  a.imported !== true && !["cancelled", "no_show"].includes(a.status);
+
+/**
+ * What else has the therapist or the table of a booking at the same time. An
+ * account with “Starred only” can book over what it does not see; nobody else can.
+ * Blocked time stands in nobody's way on an earlier day.
+ */
+export function bookingClashes(booking, { appointments, blocks, past }) {
+  if (!holdsPlace(booking)) return [];
+  const others = [
+    ...appointments
+      .filter((a) => a.id !== booking.id && holdsPlace(a))
+      .map((entry) => ({
+        entry,
+        name: entry.serviceName,
+        therapist: entry.therapistId === booking.therapistId,
+        table: entry.roomId === booking.roomId && entry.bed === booking.bed,
+      })),
+    ...blocks
+      .filter((b) => b.blocksAvailability && !past)
+      .map((entry) => ({
+        entry,
+        name: ["Blocked time", entry.title].filter(Boolean).join(": "),
+        therapist:
+          entry.resourceType === "therapist" &&
+          entry.resourceId === booking.therapistId,
+        table:
+          entry.resourceType === "room" &&
+          entry.resourceId === booking.roomId &&
+          [null, booking.bed].includes(entry.bed),
+      })),
+  ];
+  return others
+    .filter(
+      ({ entry, therapist, table }) =>
+        (therapist || table) &&
+        entry.date === booking.date &&
+        overlaps(entry, booking),
+    )
+    .sort((a, b) => a.entry.start - b.entry.start);
+}
 
 // Visual lanes describe overlapping entries in the whole resource column.
 // Physical table assignments remain on the records, independent of card width.

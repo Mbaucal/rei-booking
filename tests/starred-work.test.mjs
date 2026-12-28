@@ -757,24 +757,6 @@ test("An account with Starred only works with the whole app on the real Worker +
       status: "cancelled",
     });
 
-    // Of a taken time it hears no more than that.
-    const { error } = await send(
-      "info",
-      "POST",
-      "/appointments",
-      booking({ start: 720 }),
-      409,
-    );
-    assert.match(error, /booked|taken|busy|available/i);
-    assert.doesNotMatch(error, /plain|person/i);
-    await send(
-      "info",
-      "POST",
-      "/calendar-blocks",
-      rest({ start: 720, title: "Fictional" }),
-      409,
-    );
-
     // A star that is taken off takes the booking away from it.
     await star(`/appointments/${mine.id}`, false);
     await send(
@@ -787,30 +769,279 @@ test("An account with Starred only works with the whole app on the real Worker +
     assert.deepEqual((await calendar("info", date)).appointments, []);
   });
 
+  // Changes a booking as it is now, whoever saved it last.
+  const saved = async (id, date) =>
+      (await calendar("owner", date)).appointments.find((a) => a.id === id),
+    alter = async (who, { id, date }, values, status) =>
+      (
+        await send(
+          who,
+          "PUT",
+          `/appointments/${id}`,
+          { ...(await saved(id, date)), ...values },
+          status,
+        )
+      ).appointment,
+    places = (list) =>
+      list.map((a) => [a.start, a.duration, a.therapistId, a.roomId, a.bed]);
+
+  await t.test(
+    "it books over what it does not see, and the salon sees both",
+    async () => {
+      const date = coming(),
+        theirs = await book("desk", { date, clientId: plainId }),
+        mine = await book("info", { date, start: 630 });
+      assert.deepEqual(places((await calendar("info", date)).appointments), [
+        [630, 60, ana, "r1", 0],
+      ]);
+      const both = (await calendar("desk", date)).appointments;
+      assert.deepEqual(places(both), [
+        [600, 60, ana, "r1", 0],
+        [630, 60, ana, "r1", 0],
+      ]);
+      assert.deepEqual(
+        both.map((a) => [a.id, a.starred]),
+        [
+          [theirs.id, false],
+          [mine.id, true],
+        ],
+      );
+
+      // What it sees stops it, as everything stops everyone else. The answer names
+      // nobody.
+      const taken = [
+        ["info", { start: 640, roomId: "r3" }],
+        ["info", { start: 640, therapistId: bea }],
+        ["desk", { start: 610, roomId: "r3" }],
+        ["desk", { start: 675, roomId: "r3" }],
+        ["owner", { start: 610, therapistId: bea }],
+        ["owner", { start: 675, therapistId: bea }],
+      ];
+      for (const [who, extra] of taken) {
+        const { error } = await send(
+          who,
+          "POST",
+          "/appointments",
+          booking({ date, clientId: null, ...extra }),
+          409,
+        );
+        assert.equal(
+          error,
+          "That therapist or table is already booked. Choose another time or resource.",
+        );
+      }
+      // A setting left over from another role opens nothing.
+      const leftover = "account_permissions WHERE user_id='owner'";
+      assert.equal(await sql(`SELECT 1 FROM ${leftover}`).first(), null);
+      await sql(
+        "INSERT INTO account_permissions(user_id,starred_only,updated_at) VALUES('owner',1,'2026-12-28')",
+      ).run();
+      await book("owner", { date, start: 610, roomId: "r3" }, 409);
+      await sql(`DELETE FROM ${leftover}`).run();
+      // One right after the other is no overlap.
+      await book("info", { date, start: 690 });
+      await book("desk", { date, start: 750 });
+      assert.equal((await calendar("owner", date)).appointments.length, 4);
+
+      // Without its star it is one more thing that the account does not see.
+      await star(`/appointments/${mine.id}`, false);
+      await book("info", { date, start: 630, roomId: "r3" });
+      await book("desk", { date, start: 630, roomId: "r2" }, 409);
+    },
+  );
+
+  await t.test("either of two that meet can still be changed", async () => {
+    // In the room with one table, so that both of them stay on it.
+    const single = { date: coming(), roomId: "r3" },
+      { date } = single,
+      theirs = await book("desk", single),
+      mine = await book("info", { ...single, start: 630 }),
+      later = await book("desk", { ...single, start: 720 });
+    // Everything short of meeting something else.
+    for (const booked of [theirs, mine])
+      for (const values of [
+        { status: "confirmed", note: "Fictional" },
+        { duration: 55 },
+        { start: booked.start + 5 },
+        { status: "done" },
+      ])
+        await alter("desk", booked, values);
+    await alter("desk", mine, { duration: 90 }, 409);
+    await alter("desk", theirs, { start: 700 }, 409);
+    await alter("info", mine, { duration: 90 });
+    assert.deepEqual(places((await calendar("owner", date)).appointments), [
+      [605, 55, ana, "r3", 0],
+      [635, 90, ana, "r3", 0],
+      [720, 60, ana, "r3", 0],
+    ]);
+
+    // Reception takes them apart, first the therapist and then the table.
+    await alter("desk", mine, { therapistId: bea });
+    await alter("desk", mine, { therapistId: ana }, 409);
+    await alter("desk", mine, { roomId: "r2" });
+    await alter("desk", mine, { roomId: "r3" }, 409);
+    await alter("desk", mine, { therapistId: ana }, 409);
+
+    // Given back its place, a cancelled booking is a new one.
+    await alter("info", mine, { roomId: "r3", therapistId: ana });
+    await alter("desk", mine, { status: "cancelled" });
+    await alter("desk", mine, { status: "booked" }, 409);
+    await alter("info", mine, { status: "booked" });
+    await alter("desk", later, { status: "no_show" });
+    await alter("desk", later, { status: "booked" }, 409);
+    await alter("desk", mine, { duration: 60 });
+    await alter("desk", later, { status: "booked" });
+  });
+
+  await t.test("blocked time and bookings can meet the same way", async () => {
+    const date = coming(),
+      later = coming(),
+      stops = "This time conflicts with an appointment or blocked time.",
+      refused = async (who, path, body, method = "POST") =>
+        assert.ok(
+          (await send(who, method, path, body, 409)).error.startsWith(stops),
+        );
+    const theirs = await book("desk", { date }),
+      mine = await block("info", { date, start: 630, duration: 90 });
+    assert.deepEqual((await calendar("info", date)).appointments, []);
+    assert.deepEqual(
+      (await calendar("owner", date)).blocks.map((b) => [b.id, b.starred]),
+      [[mine.id, true]],
+    );
+    await refused("info", "/appointments", booking({ date, start: 660 }));
+    await refused("desk", "/appointments", booking({ date, start: 660 }));
+    await refused("desk", "/calendar-blocks", rest({ date, start: 615 }));
+    await refused("info", "/calendar-blocks", rest({ date, start: 700 }));
+    // Under it the booking stays as good as any other.
+    await alter("desk", theirs, { status: "confirmed" });
+    await alter("desk", theirs, { duration: 90 });
+    await alter("desk", theirs, { start: 615, roomId: "r3" });
+    // And so does the blocked time above it, up to the next booking.
+    await book("desk", { date, start: 780 });
+    const longer = { ...mine, title: "Fictional", duration: 120 };
+    const { block: now } = await send(
+      "desk",
+      "PUT",
+      `/calendar-blocks/${mine.id}`,
+      longer,
+    );
+    await refused(
+      "desk",
+      `/calendar-blocks/${mine.id}`,
+      { ...now, duration: 180 },
+      "PUT",
+    );
+    await send("info", "PUT", `/calendar-blocks/${mine.id}`, {
+      ...now,
+      duration: 180,
+    });
+
+    // The other way round: a room that the salon has closed.
+    const closed = { resourceType: "room", resourceId: "r1" };
+    await block("owner", { ...closed, date: later, start: 600 });
+    await refused("desk", "/appointments", booking({ date: later }));
+    const inside = await book("info", { date: later });
+    await alter("desk", inside, { status: "confirmed", duration: 45 });
+    await alter("desk", inside, { start: 660 });
+    await refused(
+      "desk",
+      `/appointments/${inside.id}`,
+      { ...(await saved(inside.id, later)), start: 615 },
+      "PUT",
+    );
+  });
+
+  await t.test(
+    "a table it cannot know to be taken gives way to a free one",
+    async () => {
+      const date = coming(),
+        mine = await book("info", { date, start: 600 }),
+        table = async (values) => (await alter("info", mine, values)).bed;
+      await book("desk", { date, start: 720, therapistId: bea });
+      // Moved there, at another time or from another room.
+      assert.equal(await table({ start: 720 }), 1);
+      assert.equal(await table({ start: 840 }), 1);
+      assert.equal(await table({ start: 840, roomId: "r2", bed: 0 }), 0);
+      assert.equal(await table({ start: 720, roomId: "r1", bed: 0 }), 1);
+      // Chosen by hand in the same room, and then left alone.
+      assert.equal(await table({ bed: 0 }), 0);
+      assert.equal(await table({ note: "Fictional", status: "confirmed" }), 0);
+      assert.equal(await table({ duration: 75 }), 1);
+      // With nothing free it stays where it was put.
+      await block("desk", {
+        date,
+        start: 960,
+        resourceType: "room",
+        resourceId: "r1",
+      });
+      assert.equal(await table({ start: 960, duration: 60 }), 1);
+      // A room with one table has no other, and a wrong table is still refused.
+      await book("desk", { date, start: 1080, therapistId: bea, roomId: "r3" });
+      assert.equal(await table({ start: 1080, roomId: "r3", bed: 0 }), 0);
+      await alter("info", mine, { start: 1200, roomId: "r3", bed: 1 }, 400);
+      // On an earlier day blocked time stands in nobody's way.
+      const past = { date: shiftDate(today, -3), start: 600 };
+      await block("owner", {
+        ...past,
+        resourceType: "room",
+        resourceId: "r1",
+        bed: 0,
+      });
+      const done = await book("info", { ...past, start: 720, status: "done" });
+      assert.equal((await alter("info", done, { start: 600 })).bed, 0);
+      // Everyone else is told, and chooses.
+      const other = await book("desk", { date, start: 660, roomId: "r2" });
+      await alter("desk", other, { start: 720, roomId: "r1" }, 409);
+    },
+  );
+
   await t.test(
     "it learns who is free at one time, and nothing else",
     async () => {
       const free = (query, status) =>
         get("info", `/calendar-free?${new URLSearchParams(query)}`, status);
-      const taken = async (query, places) =>
+      // Only what it sees stops it. The rest is told apart.
+      const taken = async (query, { seen = [], hidden = [] }) => {
+        const then = (list) => list.map((place) => ({ ...query, ...place }));
         assert.deepEqual(await free(query), {
-          appointments: places.map((place) => ({ ...query, ...place })),
+          appointments: then(seen),
+          hidden: then(hidden),
         });
+      };
       const time = { date: day, start: 740, duration: 30 },
         table = (bed) => ({ roomId: "r1", bed });
-      await taken(time, [table(0), { therapistId: ana }]);
+      await taken(time, { hidden: [table(0), { therapistId: ana }] });
+      await taken(
+        { ...time, start: 620 },
+        {
+          seen: [table(0), { therapistId: ana }],
+        },
+      );
       // Blocked time is taken like any other.
-      await taken({ date: day, start: 1035, duration: 5 }, [
-        { therapistId: ana },
-      ]);
+      await taken(
+        { date: day, start: 1035, duration: 5 },
+        {
+          hidden: [{ therapistId: ana }],
+        },
+      );
+      await taken(
+        { date: day, start: 930, duration: 5 },
+        {
+          seen: [{ therapistId: ana }],
+        },
+      );
       // The whole day tells neither how often nor why.
-      await taken({ date: day, start: 600, duration: 720 }, [
-        table(0),
-        { therapistId: ana },
-      ]);
+      const all = [table(0), { therapistId: ana }];
+      await taken(
+        { date: day, start: 600, duration: 720 },
+        {
+          seen: all,
+          hidden: all,
+        },
+      );
       // Next to it is free, and so is a cancelled booking.
-      for (const start of [660, 780, 960])
-        await taken({ date: day, start, duration: 60 }, []);
+      for (const start of [660, 780])
+        await taken({ date: day, start, duration: 60 }, {});
 
       const date = coming(),
         closed = { date, resourceType: "room", resourceId: "r1" };
@@ -821,9 +1052,14 @@ test("An account with Starred only works with the whole app on the real Worker +
         start: 840,
         blocksAvailability: false,
       });
-      await taken({ date, start: 600, duration: 60 }, [table(0), table(1)]);
-      await taken({ date, start: 720, duration: 60 }, [table(1)]);
-      await taken({ date, start: 840, duration: 60 }, []);
+      await taken(
+        { date, start: 600, duration: 60 },
+        {
+          hidden: [table(0), table(1)],
+        },
+      );
+      await taken({ date, start: 720, duration: 60 }, { hidden: [table(1)] });
+      await taken({ date, start: 840, duration: 60 }, {});
       // On an earlier day blocked time stands in nobody's way.
       const earlier = {
         date: shiftDate(today, -2),
@@ -831,9 +1067,9 @@ test("An account with Starred only works with the whole app on the real Worker +
         duration: 60,
       };
       await block("owner", earlier);
-      await taken(earlier, []);
+      await taken(earlier, {});
       await book("info", { ...earlier, status: "done" });
-      await taken(earlier, [table(0), { therapistId: ana }]);
+      await taken(earlier, { seen: [table(0), { therapistId: ana }] });
       for (const wrong of [
         { ...time, date: "2026-02-30" },
         { ...time, start: "ten" },
