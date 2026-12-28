@@ -1,6 +1,6 @@
 # Rei Booking
 
-Current implementation release, **0.28.0** — 28 December 2026.
+Current implementation release, **0.28.0** — 29 December 2026.
 
 An English-language internal booking application for Rei Thailand Massage. This is a working development slice with a real server and persistent database. The test Worker is deployed, the database tables exist, and the owner confirmed successful hosted sign-in. This is **not the complete approved product**. The approved v11 prototype remains the reference for the remaining screens and workflows.
 
