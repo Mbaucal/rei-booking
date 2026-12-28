@@ -1236,7 +1236,7 @@ test("Stars and the account that sees only them on the real Worker + D1", async 
       assert.equal(own.rooms.length > 0 && own.services.length > 0, true);
       assert.doesNotMatch(
         JSON.stringify(own),
-        /bonus|Full|303|example\.test|private/i,
+        /bonus|Full|\+381|example\.test|private/i,
       );
       // The portraits of the team are open, and those of the clients it sees.
       const { error } = await send(
