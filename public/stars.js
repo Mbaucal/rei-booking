@@ -1,5 +1,5 @@
-// A star shows a booking, a package or a voucher, with everything that belongs
-// to it, to the accounts with “Starred only”.
+// A star shows a booking, a package, a voucher or blocked time, with everything
+// that belongs to it, to the accounts with “Starred only”.
 export const starIcon =
   '<svg viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m12 3.2 2.7 5.6 6.1.8-4.5 4.2 1.1 6.1-5.4-3-5.4 3 1.1-6.1-4.5-4.2 6.1-.8Z"/></svg>';
 

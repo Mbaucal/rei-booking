@@ -4,6 +4,7 @@ import { fail, digest } from "./security.mjs";
 import { characters, integer, text } from "./domain.mjs";
 import { requireOpenDays } from "./reception-days.mjs";
 import { belgradeToday } from "./reports.mjs";
+import { seen } from "./stars.mjs";
 
 const stmt = (db, sql, ...args) => db.prepare(sql).bind(...args);
 const one = (db, sql, ...args) => stmt(db, sql, ...args).first();
@@ -90,12 +91,12 @@ const appointmentView = (a) => ({
   coveredCents: a.covered_cents,
   uncoveredCents: a.net_cents - a.covered_cents,
 });
-export async function redemptionAppointments(db, date) {
+export async function redemptionAppointments(db, user, date) {
   return (
     await all(
       db,
       APPOINTMENTS +
-        " WHERE a.date=? AND a.status='done' AND a.date<=? ORDER BY a.start_minute,a.id",
+        ` WHERE a.date=? AND a.status='done' AND a.date<=? AND ${seen(user, "appointment", "a.id")} ORDER BY a.start_minute,a.id`,
       date,
       belgradeToday(),
     )

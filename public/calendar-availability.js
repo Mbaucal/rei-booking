@@ -61,7 +61,6 @@ export function suggestBookingResources({
     (a) =>
       a.date === date &&
       !released(a.status) &&
-      a.id !== selection.id &&
       a.start < start + duration &&
       a.start + a.duration > start,
   );
@@ -184,20 +183,28 @@ export function mountBookingAvailability({
       show("Earlier days are not open to your account.", "warning");
       return;
     }
-    show("Checking availability…", "loading");
-    try {
-      const data = await loadAppointments(selection.date);
-      if (!current(request)) return;
-      const result = suggestBookingResources({
+    const suggest = ({ appointments, blocks = [] }) =>
+      suggestBookingResources({
         catalogue,
-        appointments: Array.isArray(data) ? data : data.appointments,
-        blocks: Array.isArray(data) ? [] : data.blocks || [],
+        appointments,
+        blocks,
         selection,
         historicalCorrection: isHistorical(selection.date),
         fixed: preserve
           ? { therapistId: true, roomId: true, bed: true }
           : fixed,
       });
+    // What an empty day would not allow needs no look at this one.
+    const alone = suggest({ appointments: [] });
+    if (!alone.available) {
+      show(alone.message, "warning");
+      return;
+    }
+    show("Checking availability…", "loading");
+    try {
+      const data = await loadAppointments(selection);
+      if (!current(request)) return;
+      const result = suggest(data);
       if (result.available) applyResources(result.selection);
       show(result.message, result.available ? "available" : "warning");
     } catch {

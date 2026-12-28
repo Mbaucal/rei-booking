@@ -101,10 +101,12 @@ import {
   changeStar,
   ensureStarSchema,
   newStar,
+  requireSeen,
+  seen,
   starColumn,
   starStatements,
 } from "./stars.mjs";
-import { starredRoutes } from "./starred.mjs";
+import { soldWithStar, starredRoutes } from "./starred.mjs";
 import { appointmentTagStatements, tagRoutes } from "./tags.mjs";
 import { ensureTagSchema } from "./tag-schema.mjs";
 import {
@@ -118,6 +120,7 @@ import { emailWebhook } from "./voucher-email.mjs";
 import {
   belgradeToday,
   bonusInput,
+  csvFile,
   reportOptions,
   reportCSV,
 } from "./reports.mjs";
@@ -325,6 +328,19 @@ async function auditedWrite(
   ]);
   if (!result[0].meta.changes) fail(409, CONFLICT_MESSAGE);
 }
+// A client that an account with "Starred only" adds stays open to it.
+const ownClient = (db, user, id, time) =>
+  user.starredOnly
+    ? starStatements(db, user, "client", id, true, { time })
+    : [];
+// What stands in the way of new working hours may be closed to such an account.
+const hoursError = (user, error) =>
+  user.starredOnly && String(error?.message).includes("existing_appointments")
+    ? new HttpError(
+        409,
+        "Existing appointments conflict with these working hours. If you do not see them, ask the owner to move them first.",
+      )
+    : error;
 async function saveEntity(db, user, entity, body, id) {
   const config = {
     clients: { parse: clientInput, table: "clients" },
@@ -430,11 +446,17 @@ async function saveEntity(db, user, entity, body, id) {
         ...(photo
           ? [photoStatement(db, user, entity, recordId, photo, true)]
           : []),
+        ...(entity === "clients" && !id
+          ? ownClient(db, user, recordId, time)
+          : []),
       ],
     );
   if (entity === "clients")
-    await contactWrite(db, { ...values, instagram }, id || "", write);
-  else await write();
+    await contactWrite(db, user, { ...values, instagram }, id || "", write);
+  else
+    await write().catch((error) => {
+      throw hoursError(user, error);
+    });
   return json({ id: recordId }, id ? 200 : 201);
 }
 async function appointmentResponse(db, user, id, status) {
@@ -473,6 +495,7 @@ async function saveAppointment(db, user, body, id) {
         409,
         "This booking request was already saved with different details.",
       );
+    await requireSeen(db, user, "appointment", receipt.appointment_id);
     return appointmentResponse(db, user, receipt.appointment_id, 200);
   }
   const alreadySaved = await replayPackageBooking();
@@ -537,6 +560,7 @@ async function saveAppointment(db, user, body, id) {
         instagram: instagramHandle(body.newClient.instagram),
       }
     : null;
+  if (body.clientId) await requireSeen(db, user, "client", body.clientId);
   const time = now(),
     values = {
       client_id: newClient?.id || body.clientId || null,
@@ -567,7 +591,7 @@ async function saveAppointment(db, user, body, id) {
           id: recordId,
           mutationId: values.mutation_id,
           clientId: values.client_id,
-          actorId: user.id,
+          user,
           time,
         });
   const correction = calendarCorrection(body.correctionReason, {
@@ -618,7 +642,7 @@ ON CONFLICT(appointment_id) DO UPDATE SET mode=excluded.mode,regular_rate=exclud
     recordId,
     values.mutation_id,
   );
-  const paymentQueries = await appointmentPaymentStatements(db, body, {
+  const paymentQueries = await appointmentPaymentStatements(db, user, body, {
     recordId,
     mutationId: values.mutation_id,
     clientId: values.client_id,
@@ -652,7 +676,7 @@ ON CONFLICT(appointment_id) DO UPDATE SET mode=excluded.mode,regular_rate=exclud
     if (newClient) {
       const { instagram, ...clientFields } = newClient;
       const clientKeys = Object.keys(clientFields);
-      const results = await contactWrite(db, newClient, "", () =>
+      const results = await contactWrite(db, user, newClient, "", () =>
         db.batch([
           stmt(
             db,
@@ -677,6 +701,7 @@ ON CONFLICT(appointment_id) DO UPDATE SET mode=excluded.mode,regular_rate=exclud
             time,
           ),
           ...instagramStatement(db, newClient.id, instagram),
+          ...ownClient(db, user, newClient.id, time),
         ]),
       );
       saved = results[1 + correctionQueries.length].results[0];
@@ -716,7 +741,7 @@ async function routes(request, env) {
   if (path === "/api/v1/reports/performance")
     return performanceApi(request, env);
   if (path === "/api/health" && method === "GET")
-    return json({ ok: true, version: "0.26.0", environment: env.APP_ENV });
+    return json({ ok: true, version: "0.27.0", environment: env.APP_ENV });
   if (path === "/api/login" && method === "POST") return login(request, env);
   const tokenHash = sessionTokenHash(request);
   const [principal, savedPreview, access] = await Promise.all([
@@ -782,8 +807,12 @@ async function routes(request, env) {
   }
   if (!effective.preview && user.must_change_password)
     fail(403, "Change your temporary password before continuing.");
-  // An account with "Starred only" goes no further than this line.
-  if (user.role === "starred") return starredRoutes(request, db, user);
+  // An account with "Starred only" passes this line only with an address that is
+  // open to it, for something it may see.
+  if (user.starredOnly) {
+    const answer = await starredRoutes(request, db, user);
+    if (answer) return answer;
+  }
   const reportAccessResponse = await reportAccessRoutes(request, env, user);
   if (reportAccessResponse) return reportAccessResponse;
   const accountResponse = await accountAccessRoutes(request, db, user);
@@ -852,18 +881,19 @@ async function routes(request, env) {
   ) {
     requirePermission(user, "reports");
     const options = reportOptions(url.searchParams);
-    const { report } = await loadPerformanceReport(db, options);
+    const { report } = await loadPerformanceReport(db, options, user);
     if (path.endsWith(".csv"))
       return new Response(
         reportCSV(
           report,
           url.searchParams.get("view") || "summary",
           url.searchParams.get("bonuses") !== "0",
+          user.starredOnly,
         ),
         {
           headers: {
             "Content-Type": "text/csv; charset=utf-8",
-            "Content-Disposition": `attachment; filename="rei-appointments-${options.from}-${options.to}.csv"`,
+            "Content-Disposition": `attachment; filename="${csvFile(user, "appointments")}-${options.from}-${options.to}.csv"`,
           },
         },
       );
@@ -877,6 +907,7 @@ async function routes(request, env) {
     return json({
       matches: await clientMatches(
         db,
+        user,
         { phone, instagram, email: mail },
         url.searchParams.get("exclude") || "",
       ),
@@ -906,7 +937,7 @@ async function routes(request, env) {
       );
     const rows = await all(
       db,
-      `SELECT c.id,c.name,c.phone,c.email,c.note,c.version,c.created_at,COALESCE(i.instagram,'') AS instagram FROM clients c LEFT JOIN client_instagram i ON i.client_id=c.id WHERE ${[...columns, "c.phone_key", "i.instagram"].map((column) => contains(column)).join(" OR ")} ORDER BY c.name LIMIT 100`,
+      `SELECT c.id,c.name,c.phone,c.email,c.note,c.version,c.created_at,COALESCE(i.instagram,'') AS instagram FROM clients c LEFT JOIN client_instagram i ON i.client_id=c.id WHERE (${[...columns, "c.phone_key", "i.instagram"].map((column) => contains(column)).join(" OR ")}) AND ${seen(user, "client", "c.id")} ORDER BY c.name LIMIT 100`,
       ...columns.map(() => q),
       clientPhoneKey(q, { partial: true }) || null,
       profile ? profile[1] : q.replace(/^@/, ""),
@@ -960,14 +991,14 @@ async function routes(request, env) {
           COALESCE(SUM(status='cancelled'),0) AS cancelled,
           COALESCE(SUM(status='no_show'),0) AS noShow,
           COALESCE(SUM(date>=?),0) AS listed
-         FROM appointments WHERE client_id=?`,
+         FROM appointments a WHERE a.client_id=? AND ${seen(user, "appointment", "a.id")}`,
         from ?? "",
         client.id,
       ),
       stmt(
         db,
         `SELECT ${APP_PAYMENT_COLUMNS}${starColumn(user, "appointment", "a.id")} ${APP_PAYMENT_FROM}
-         WHERE a.client_id=? AND a.date>=? ORDER BY a.date DESC,a.start_minute DESC,a.id DESC LIMIT ? OFFSET ?`,
+         WHERE a.client_id=? AND a.date>=? AND ${seen(user, "appointment", "a.id")} ORDER BY a.date DESC,a.start_minute DESC,a.id DESC LIMIT ? OFFSET ?`,
         client.id,
         from ?? "",
         pageSize,
@@ -996,21 +1027,24 @@ async function routes(request, env) {
       await ensureStarSchema(db);
     }
     requireOpenDays(user, from);
-    const [rows, blocks, history] = await Promise.all([
+    const [rows, blocks, history, sold] = await Promise.all([
       all(
         db,
-        (operator ? selectForBooking(user) : APP_SELECT) +
-          " WHERE a.date BETWEEN ? AND ? ORDER BY a.date,a.start_minute",
+        `${operator ? selectForBooking(user) : APP_SELECT}
+         WHERE a.date BETWEEN ? AND ? AND ${seen(user, "appointment", "a.id")}
+         ORDER BY a.date,a.start_minute`,
         from,
         to,
       ),
-      listCalendarBlocks(db, user.role, from, to),
+      listCalendarBlocks(db, user, from, to),
       loadCalendarHistory(db, { from, to }, user),
+      user.starredOnly && soldWithStar(db, { from, to }),
     ]);
     return json({
       appointments: rows.map((a) => projectAppointment(a, user.role, true)),
       blocks,
       history,
+      ...sold,
     });
   }
   if (path === "/api/appointments" && method === "POST")

@@ -48,10 +48,13 @@ test("a refresh opens the same tab with the same choices", () => {
     ],
   ])
     assert.deepEqual(kept(page, shown), shown, page);
+  const starred = {
+    role: "reception",
+    starredOnly: true,
+    permissions: { calendar: true },
+  };
   for (const tab of ["packages", "vouchers"])
-    assert.deepEqual(view("#page=starred&tab=" + tab, { role: "starred" }), {
-      tab,
-    });
+    assert.deepEqual(view("#page=starred&tab=" + tab, starred), { tab });
 });
 
 test("the first choice of every list, a search and anything unknown stay out of the address", () => {

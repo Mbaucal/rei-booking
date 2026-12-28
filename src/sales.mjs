@@ -8,7 +8,13 @@ import { fail, digest, readJSON } from "./security.mjs";
 import { can, refusePermission, requirePermission } from "./permissions.mjs";
 import { text, integer, isoDate, clientInput, contains } from "./domain.mjs";
 import { requireOpenDays } from "./reception-days.mjs";
-import { belgradeToday, csvCell } from "./reports.mjs";
+import {
+  belgradeToday,
+  csvCell,
+  csvFile,
+  ONLY_STARRED,
+  STARRED_COLUMN,
+} from "./reports.mjs";
 import { ensureSalesSchema } from "./sales-schema.mjs";
 import { ensureVoucherChangeSchema } from "./voucher-change-schema.mjs";
 import { changeVoucher, correctionDetails } from "./voucher-changes.mjs";
@@ -17,6 +23,8 @@ import { createGiftLink } from "./voucher-gift-link.mjs";
 import {
   changeStar,
   newStar,
+  requireSeen,
+  seen,
   starColumn,
   starStatements,
   starView,
@@ -215,8 +223,10 @@ function operationalVoucherView(row) {
 const saleDate = (time) => belgradeToday(new Date(time));
 // An account without access to earlier sales finds every voucher that still has
 // value, and those sold, issued, used or closed today. The rest is history: it
-// opens by the complete code only.
-const salesDay = (user) => (can(user, "salesHistory") ? null : belgradeToday());
+// opens by the complete code only. One with "Starred only" works with every
+// voucher that has a star, from any day.
+const salesDay = (user) =>
+  can(user, "salesHistory") || user.starredOnly ? null : belgradeToday();
 const USED_ON =
   "EXISTS(SELECT 1 FROM voucher_redemptions r WHERE r.voucher_id=v.id AND r.redeemed_on=?) AS used_today";
 const receptionFinds = (row, today, code) =>
@@ -235,11 +245,13 @@ async function saleDetail(db, user, id, today = null, optional = false) {
   }
   const vouchers = await all(
     db,
-    `SELECT v.*${starColumn(user, "voucher", "v.id")} FROM voucher_register v WHERE v.sale_id=?
+    `SELECT v.*${starColumn(user, "voucher", "v.id")} FROM voucher_register v WHERE v.sale_id=? AND ${seen(user, "voucher", "v.id")}
 ORDER BY CASE WHEN code GLOB 'R-[0-9]*' AND code=printf('R-%05d',CAST(substr(code,3) AS INTEGER))
  THEN CAST(substr(code,3) AS INTEGER) END,id`,
     id,
   );
+  if (!vouchers.length) fail(404, "Sale not found.");
+  const views = vouchers.map((row) => voucherView(row, Boolean(today)));
   return {
     sale: {
       id: sale.id,
@@ -249,7 +261,14 @@ ORDER BY CASE WHEN code GLOB 'R-[0-9]*' AND code=printf('R-%05d',CAST(substr(cod
       buyerEmail: sale.buyer_email,
       paymentMethod: sale.payment_method,
       ...(!today && { paymentReference: sale.payment_reference }),
-      totalCents: sale.total_cents,
+      // Of a sale with more vouchers, those without a star are left out.
+      totalCents: user.starredOnly
+        ? vouchers.reduce(
+            (sum, v) =>
+              sum + (v.closure_kind === "replaced" ? 0 : v.price_cents),
+            0,
+          )
+        : sale.total_cents,
       netCents: vouchers.reduce((sum, v) => sum + v.net_sale_cents, 0),
       voidedCents: vouchers.reduce(
         (sum, v) =>
@@ -262,7 +281,23 @@ ORDER BY CASE WHEN code GLOB 'R-[0-9]*' AND code=printf('R-%05d',CAST(substr(cod
         0,
       ),
       createdAt: sale.created_at,
-      vouchers: vouchers.map((row) => voucherView(row, Boolean(today))),
+      vouchers: views.map((view) => withOpenLinks(user, view, views)),
+    },
+  };
+}
+// A corrected voucher names the one before and after it, for an account with
+// "Starred only" when that one has a star too.
+export function withOpenLinks(user, voucher, vouchers = []) {
+  if (!user.starredOnly || !(voucher.replacesId || voucher.closure))
+    return voucher;
+  const open = new Set(vouchers.map(({ id }) => id)),
+    known = (id) => (open.has(id) ? id : null);
+  return {
+    ...voucher,
+    replacesId: known(voucher.replacesId),
+    closure: voucher.closure && {
+      ...voucher.closure,
+      replacementId: known(voucher.closure.replacementId),
     },
   };
 }
@@ -294,6 +329,7 @@ export async function checkout(db, user, body) {
   };
   const existing = await lookup();
   if (existing) return replayReceipt(existing);
+  if (input.buyerId) await requireSeen(db, user, "client", input.buyerId);
   const items = await Promise.all(input.items.map((i) => hydrateItem(db, i)));
   const total = integer(
     items.reduce((sum, i) => sum + i.priceCents, 0),
@@ -410,10 +446,13 @@ export async function checkout(db, user, body) {
   );
   try {
     if (input.newBuyer)
-      await contactWrite(db, buyer, "", () =>
+      await contactWrite(db, user, buyer, "", () =>
         db.batch([
           ...queries,
           ...instagramStatement(db, buyer.id, buyer.instagram || ""),
+          ...(user.starredOnly
+            ? starStatements(db, user, "client", buyer.id, true, { time })
+            : []),
         ]),
       );
     else await db.batch(queries);
@@ -469,6 +508,7 @@ ${USED_ON}${starColumn(user, "voucher", "v.id")}
 FROM voucher_register v JOIN sales s ON s.id=v.sale_id
 WHERE (?='' OR ${["v.code", "s.buyer_name", "v.recipient_name"].map((column) => contains(column)).join(" OR ")})
 AND (? IS NULL OR s.created_at>=datetime(?,'-1 day')) AND (? IS NULL OR s.created_at<=datetime(?,'+2 days'))
+AND ${seen(user, "voucher", "v.id")}
 ORDER BY s.created_at DESC,v.id DESC LIMIT 10001`,
     today,
     ...Array(4).fill(q),
@@ -492,7 +532,9 @@ ORDER BY s.created_at DESC,v.id DESC LIMIT 10001`,
       );
     })
     .map((r) => ({
-      ...(today ? operationalVoucherView(r) : voucherView(r)),
+      ...(today
+        ? operationalVoucherView(r)
+        : withOpenLinks(user, voucherView(r))),
       reference: r.reference,
       soldAt: r.sale_created_at,
       buyerName: r.buyer_name,
@@ -535,7 +577,8 @@ ORDER BY s.created_at DESC,v.id DESC LIMIT 10001`,
     ),
   };
 }
-function vouchersCSV(rows) {
+function vouchersCSV(rows, starredOnly) {
+  const records = (value) => (starredOnly ? [value] : []);
   return (
     "\uFEFF" +
     [
@@ -565,6 +608,7 @@ function vouchersCSV(rows) {
         "Refund method",
         "Refund reference",
         "Replacement voucher ID",
+        ...records(STARRED_COLUMN),
       ],
       ...rows.map((v) => [
         v.reference,
@@ -596,6 +640,7 @@ function vouchersCSV(rows) {
         v.closure?.paymentMethod,
         v.closure?.paymentReference,
         v.closure?.replacementId,
+        ...records(ONLY_STARRED),
       ]),
     ]
       .map((r) => r.map(csvCell).join(","))
@@ -605,14 +650,21 @@ function vouchersCSV(rows) {
 async function findVoucher(db, user, id, today, code) {
   const row = await one(
     db,
-    `SELECT v.*,${USED_ON}${starColumn(user, "voucher", "v.id")} FROM voucher_register v WHERE v.id=?`,
+    `SELECT v.*,${USED_ON}${starColumn(user, "voucher", "v.id")} FROM voucher_register v WHERE v.id=? AND ${seen(user, "voucher", "v.id")}`,
     today,
     id,
   );
-  if (!row || (today && !receptionFinds(row, today, code)))
-    fail(404, "Voucher not found. Check the complete code.");
+  if (!row || (today && !receptionFinds(row, today, code))) noVoucher(user);
   return row;
 }
+// The same answer whether the voucher has no star or does not exist.
+const noVoucher = (user) =>
+  fail(
+    404,
+    user.starredOnly
+      ? "No voucher with a star was found. Check the complete code, or ask the owner to give this voucher a star."
+      : "Voucher not found. Check the complete code.",
+  );
 
 // A client pays for a visit with a voucher they already have. That belongs to
 // the booking, so it needs bookings and no access to voucher sales.
@@ -682,18 +734,20 @@ export async function salesRoutes(request, env, user) {
     ).toUpperCase();
     const row = await one(
       db,
-      "SELECT * FROM voucher_register WHERE code=?",
+      `SELECT v.* FROM voucher_register v WHERE v.code=? AND ${seen(user, "voucher", "v.id")}`,
       code,
     );
-    if (!row) fail(404, "Voucher not found. Check the complete code.");
+    if (!row) noVoucher(user);
     return json({
-      voucher: today ? operationalVoucherView(row) : voucherView(row),
+      voucher: today
+        ? operationalVoucherView(row)
+        : withOpenLinks(user, voucherView(row)),
     });
   }
   if (path === "/api/sales/redemption-appointments" && method === "GET") {
     const date = isoDate(url.searchParams.get("date"));
     requireOpenDays(user, date);
-    return json({ appointments: await redemptionAppointments(db, date) });
+    return json({ appointments: await redemptionAppointments(db, user, date) });
   }
   const appointment = path.match(/^\/api\/sales\/appointments\/([^/]+)$/);
   if (appointment && method === "GET") {
@@ -707,7 +761,7 @@ export async function salesRoutes(request, env, user) {
   }
   if (path === "/api/sales/redemptions" && method === "POST") {
     const body = await readJSON(request, 4096);
-    if (today)
+    if (today || user.starredOnly)
       await findVoucher(
         db,
         user,
@@ -715,6 +769,7 @@ export async function salesRoutes(request, env, user) {
         today,
         body.voucherCode,
       );
+    await requireSeen(db, user, "appointment", body.appointmentId);
     const result = await redeemVoucher(db, user, body, Boolean(today));
     return json(result, result.replayed ? 200 : 201);
   }
@@ -802,10 +857,10 @@ ON CONFLICT(id) DO UPDATE SET design_json=excluded.design_json,version=voucher_s
     if (exporting) requirePermission(user, "salesHistory");
     const result = await register(db, user, url.searchParams, exporting, today);
     if (exporting)
-      return new Response(vouchersCSV(result.vouchers), {
+      return new Response(vouchersCSV(result.vouchers, user.starredOnly), {
         headers: {
           "Content-Type": "text/csv; charset=utf-8",
-          "Content-Disposition": 'attachment; filename="rei-gift-vouchers.csv"',
+          "Content-Disposition": `attachment; filename="${csvFile(user, "gift-vouchers")}.csv"`,
         },
       });
     return json(result);
@@ -834,10 +889,17 @@ ON CONFLICT(id) DO UPDATE SET design_json=excluded.design_json,version=voucher_s
           await readJSON(request, 4096),
         ),
       );
-    if (!voucher[2] && method === "GET")
+    if (!voucher[2] && method === "GET") {
+      const { sale } = await saleDetail(
+        db,
+        user,
+        row.sale_id,
+        today,
+        Boolean(today),
+      );
       return json({
-        voucher: value,
-        ...(await saleDetail(db, user, row.sale_id, today, Boolean(today))),
+        voucher: withOpenLinks(user, value, sale?.vouchers),
+        ...(sale && { sale }),
         preview: voucherContent(value, env.APP_ORIGIN),
         deliveries: (
           await all(
@@ -859,6 +921,7 @@ ON CONFLICT(id) DO UPDATE SET design_json=excluded.design_json,version=voucher_s
           Boolean(today),
         ),
       });
+    }
   }
   const delivery = path.match(/^\/api\/sales\/deliveries\/([^/]+)(\/send)?$/);
   if (delivery && method === (delivery[2] ? "POST" : "GET")) {

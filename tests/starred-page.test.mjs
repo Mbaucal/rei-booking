@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import {
+  closedClientsHint,
+  closedClientsHintBeside,
+} from "../public/client-matches.js";
 import { permissionFormHTML } from "../public/permission-sets.js";
 import {
   permissionNames,
@@ -9,6 +13,7 @@ import {
   accountRole,
   can,
   receptionPermissions,
+  starredPermissions,
 } from "../public/permissions.js";
 import {
   canOpenPage,
@@ -23,6 +28,19 @@ globalThis.location = { hash: "" };
 const { starredView } = await import("../public/starred.js");
 
 const KEYS = Object.keys(receptionPermissions);
+// The session of an account with “Starred only”, as the server gives it.
+const account = (choices = {}) => ({
+  role: "reception",
+  starredOnly: true,
+  permissions: {
+    calendar: true,
+    earlierDays: true,
+    salesHistory: true,
+    stars: false,
+    ...starredPermissions,
+    ...choices,
+  },
+});
 const esc = (value) =>
   String(value).replace(
     /[&<>"']/g,
@@ -44,6 +62,18 @@ const words = (html) =>
     .replace(/\s+/g, " ")
     .trim();
 const WILD = `<img src=x onerror="alert('x')">`;
+// What is added to an open booking, by the place where it is added.
+const added = (item) => {
+  const places = {},
+    place = (name) => ({
+      insertAdjacentHTML(position, html) {
+        assert.equal(position, "beforeend");
+        places[name] = (places[name] || "") + html;
+      },
+    });
+  view.complete({ ...place("summary"), querySelector: place }, item);
+  return places;
+};
 
 test("every permission has one switch, with its own name", () => {
   const html = permissionSwitches();
@@ -72,6 +102,33 @@ test("every permission has one switch, with its own name", () => {
   );
 });
 
+test("the switches of Starred only stand beside the others in one form", () => {
+  const own = permissionSwitches(undefined, "starred"),
+    both = permissionSwitches() + own,
+    names = [...own.matchAll(/ name="([^"]+)"/g)].map(([, name]) => name),
+    ids = [...both.matchAll(/ id="([^"]+)"/g)].map(([, id]) => id);
+  assert.deepEqual(
+    names.toSorted(),
+    Object.keys(starredPermissions)
+      .map((key) => `starred-${key}`)
+      .toSorted(),
+  );
+  assert.equal(new Set(ids).size, ids.length);
+  // What an account can always do, or never, has no switch.
+  assert.doesNotMatch(
+    own,
+    /See the calendar|Earlier days|Mark with a star|Earlier sales/,
+  );
+  // Everything is on until the owner turns it off.
+  assert.equal(own.split(" checked").length - 1, names.length);
+  const one = permissionSwitches(
+    { ...starredPermissions, reports: false },
+    "starred",
+  );
+  assert.equal(one.split(" checked").length - 1, names.length - 1);
+  assert.match(one, /name="starred-reports"[^>]*-hint" >/);
+});
+
 test("the owner's own name for a permission is only text", () => {
   const html = permissionFormHTML(
     { name: WILD, permissions: receptionPermissions, accounts: 2 },
@@ -91,24 +148,47 @@ test("the owner's own name for a permission is only text", () => {
   );
 });
 
-test("an account with Starred only has the calendar and its lists", () => {
-  const user = { role: "starred" };
-  for (const page of [
-    "dashboard",
-    "clients",
-    "team",
-    "services",
-    "sales",
-    "reports",
-    "users",
-  ])
+test("an account with Starred only has the pages of its functions and the list of what has a star", () => {
+  const every = [
+      "dashboard",
+      "calendar",
+      "starred",
+      "clients",
+      "team",
+      "services",
+      "sales",
+      "reports",
+      "voucher-reports",
+    ],
+    opened = (user) => every.filter((page) => canOpenPage(page, user)),
+    user = account(),
+    none = Object.fromEntries(
+      Object.keys(starredPermissions).map((key) => [key, false]),
+    );
+  assert.deepEqual(opened(user), every);
+  // Accounts and the monthly emails stay with the owner.
+  for (const page of ["users", "report-access"])
     assert.equal(canOpenPage(page, user), false, page);
-  for (const page of ["calendar", "starred"])
-    assert.equal(canOpenPage(page, user), true, page);
+  // The list of treatments is the same for everyone.
+  assert.deepEqual(opened(account(none)), ["calendar", "starred", "services"]);
+  assert.deepEqual(opened(account({ ...none, reports: true })), [
+    "dashboard",
+    "calendar",
+    "starred",
+    "services",
+    "reports",
+    "voucher-reports",
+  ]);
   for (const role of ["owner", "reception", "therapist"])
     assert.equal(canOpenPage("starred", { role }), false, role);
+  // The dashboard of the whole salon stays with the owner.
+  assert.equal(
+    canOpenPage("dashboard", { ...user, starredOnly: false }),
+    false,
+  );
   for (const compact of [true, false])
-    assert.equal(homePage(user, compact), "calendar");
+    for (const one of [user, account(none)])
+      assert.equal(homePage(one, compact), "calendar");
   // Every day is open to it, also one that has passed.
   const open = (hash) => {
     const { page, date } = readPageLocation(hash, {
@@ -124,8 +204,11 @@ test("an account with Starred only has the calendar and its lists", () => {
     "2027-07-01",
   ]);
   assert.deepEqual(open("#page=starred"), ["starred", "2027-07-16"]);
-  assert.deepEqual(open("#page=reports"), ["calendar", "2027-07-16"]);
-  for (const key of KEYS) assert.equal(can(user, key), false, key);
+  assert.deepEqual(open("#page=reports"), ["reports", "2027-07-16"]);
+  assert.deepEqual(open("#page=users"), ["calendar", "2027-07-16"]);
+  for (const key of KEYS) assert.equal(can(user, key), key !== "stars", key);
+  // The list of the owner, and the account itself.
+  assert.equal(accountRole({ role: "starred" }), "Starred only");
   assert.equal(accountRole(user), "Starred only");
   assert.equal(
     accountRole({ role: "reception", permissionName: "Vikend" }),
@@ -134,6 +217,24 @@ test("an account with Starred only has the calendar and its lists", () => {
   assert.equal(
     accountRole({ role: "reception", permissionName: null }),
     "Reception",
+  );
+});
+
+test("the hint about a client who is not listed names only what the account has", () => {
+  const listed = "Only clients who have something with a star are listed. ",
+    beside = (choices) =>
+      closedClientsHintBeside((key) => can(account(choices), key));
+  assert.equal(
+    closedClientsHint("choose “Create a new client”"),
+    `${listed}For anyone else, choose “Create a new client” and type their full phone, email or Instagram.`,
+  );
+  assert.equal(
+    beside(),
+    `${listed}For anyone else, first choose “+ New client” in Clients and type their full phone, email or Instagram.`,
+  );
+  assert.equal(
+    beside({ clients: false }),
+    `${listed}Ask the owner about anyone else.`,
   );
 });
 
@@ -211,25 +312,12 @@ test("what has a star is shown complete and only as text", () => {
       closure: null,
       uses: [],
     };
-  const complete = {
-    ...booking,
-    client: { name: WILD, phone: WILD, email: WILD, instagram: WILD },
-    requestedTherapistName: WILD,
-    bed: 1,
-    grossCents: 590000,
-    payment: { method: "package", name: WILD, code: WILD },
-    vouchers: [{ code: WILD, appliedCents: 100000 }],
-    tags: [WILD],
-    note: WILD,
-    createdAt: "2026-09-29T08:00:00Z",
-  };
-  for (const [section, item, full] of [
-    ["bookings", booking, complete],
-    ["packages", pack, pack],
-    ["vouchers", voucher, voucher],
+  for (const [section, item] of [
+    ["packages", pack],
+    ["vouchers", voucher],
   ]) {
     const row = view.row(section, item),
-      details = view.details(section, full);
+      details = view.details(section, item);
     for (const html of [row, details]) {
       assert.doesNotMatch(html, /<img/, section);
       assert.doesNotMatch(words(html), /undefined|null|NaN|\[object/, section);
@@ -238,8 +326,50 @@ test("what has a star is shown complete and only as text", () => {
     // There is nothing to press or to fill in.
     assert.doesNotMatch(details, /<(button|input|select|textarea|a) /, section);
   }
-  assert.match(words(view.details("bookings", complete)), /Table 2/);
   assert.match(words(view.details("packages", pack)), /9 of 10/);
+  assert.match(words(view.row("bookings", booking)), /<img src=x/);
+  assert.doesNotMatch(view.row("bookings", booking), /<img/);
+});
+
+test("an open booking gets the contact, the payment and the vouchers", () => {
+  const complete = {
+      kind: "booking",
+      client: { name: WILD, phone: WILD, email: WILD, instagram: WILD },
+      grossCents: 590000,
+      netCents: 590000,
+      payment: { method: "cash" },
+      vouchers: [
+        { code: WILD, appliedCents: 100000 },
+        { code: "R-2", appliedCents: 200000 },
+      ],
+      note: WILD,
+    },
+    places = added(complete),
+    client = places[".appointment-summary-client > :last-child"],
+    facts = places[".appointment-summary-resources"];
+  for (const html of [client, facts]) {
+    assert.doesNotMatch(html, /<img/);
+    assert.match(words(html), /<img src=x/);
+    assert.doesNotMatch(words(html), /undefined|null|NaN|\[object/);
+  }
+  assert.equal(client.split('class="starred-contact"').length - 1, 3);
+  assert.match(
+    words(facts).replace(/\u00a0/g, " "),
+    /^Payment Cash Voucher .+ · RSD 1,000, R-2 · RSD 2,000$/,
+  );
+  // The usual details have its note and price, and a line for the package.
+  assert.deepEqual(Object.keys(places), [
+    ".appointment-summary-client > :last-child",
+    ".appointment-summary-resources",
+  ]);
+  assert.equal(
+    added({
+      ...complete,
+      payment: { method: "package", name: WILD, code: WILD },
+      vouchers: [],
+    })[".appointment-summary-resources"],
+    "",
+  );
 });
 
 test("what is not known leaves no empty place", () => {
@@ -264,20 +394,15 @@ test("what is not known leaves no empty place", () => {
     note: "",
     createdAt: null,
   };
-  const text = words(view.details("bookings", imported));
-  assert.match(text, /Walk-in/);
-  assert.match(text, /Treatment not recorded/);
-  assert.match(text, /Therapist Fictional Ana/);
-  assert.doesNotMatch(
-    text,
-    /undefined|null|NaN|RSD|Room|Requested|Payment|Voucher|Tags|note|Booked on/,
-  );
-  // The price before the discount is only there when it is a different one.
+  assert.equal(Object.values(added(imported)).join(""), "");
+  // The usual details of an imported booking name no price and no note.
   const priced = (grossCents) =>
     words(
-      view.details("bookings", { ...imported, netCents: 400000, grossCents }),
+      Object.values(
+        added({ ...imported, netCents: 400000, grossCents, note: WILD }),
+      ).join(" "),
     );
-  assert.match(priced(470000), /Full price/);
+  assert.match(priced(470000), /RSD.4,000.*Full price.*<img src=x/);
   assert.doesNotMatch(priced(400000), /Full price/);
   assert.doesNotMatch(priced(null), /Full price/);
 

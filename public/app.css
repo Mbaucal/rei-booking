@@ -428,6 +428,24 @@ main {
 .page-tabs[hidden] {
   display: none;
 }
+/* An account with “Starred only” sees a part of the salon, and every page says so. */
+.page-scope {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+.page-scope[hidden] {
+  display: none;
+}
+.page-scope .star-mark {
+  margin: 0;
+}
+.page-top > .page-scope {
+  margin-inline-start: auto;
+}
 .toolbar {
   display: flex;
   align-items: center;
@@ -981,6 +999,40 @@ main {
 }
 .block-note {
   margin-top: 2px;
+}
+/* The star keeps its corner, like on a booking; the text ends before it. */
+.calendar-block > .star-mark {
+  position: absolute;
+  top: 2px;
+  right: 3px;
+  display: grid;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+}
+.calendar-block:has(> .star-mark) > .block-time {
+  padding-right: 16px;
+}
+.calendar-block.is-short:has(> .star-mark) {
+  padding-right: 21px;
+}
+.calendar-block.is-short > .star-mark {
+  top: calc(50% - 8px);
+}
+.calendar-block.is-short:has(> .star-mark) > .block-time {
+  padding-right: 0;
+}
+@container calendar-block (max-width: 90px) {
+  .calendar-block:has(> .star-mark) :is(.block-time-separator, .block-end) {
+    display: none;
+  }
+}
+@container calendar-block (max-height: 17px) {
+  .calendar-block.is-short > .star-mark {
+    top: calc(50% - 6px);
+    width: 12px;
+    height: 12px;
+  }
 }
 .calendar-block:hover {
   box-shadow: inset 0 0 0 1px var(--block-edge);
@@ -1773,6 +1825,7 @@ input[type="file"]::file-selector-button {
   }
   .page-tabs {
     flex: 1 0 100%;
+    order: 1;
   }
   .page-tabs a {
     min-height: 42px;
@@ -5872,6 +5925,9 @@ label:has([name="bonusMode"]) + .fields {
 .calendar-stars > strong {
   color: var(--ink);
   font-weight: 600;
+}
+.calendar-stars > strong > .star-mark {
+  margin: 0 7px 0 0;
 }
 .calendar-stars > button {
   display: inline-flex;

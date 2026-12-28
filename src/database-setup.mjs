@@ -11,22 +11,19 @@ const compact = (sql) =>
     .trim();
 const known = new WeakMap();
 
-/** Name and definition of everything the database holds, read once per server. */
-export function databaseObjects(db) {
-  let pending = known.get(db);
-  if (!pending) {
-    pending = db
-      .batch([
-        db.prepare("SELECT name,sql FROM sqlite_schema WHERE sql IS NOT NULL"),
-      ])
-      .then(([{ results }]) => new Map(results.map((o) => [o.name, o.sql])))
-      .catch((error) => {
-        known.delete(db);
-        throw error;
-      });
-    known.set(db, pending);
+/**
+ * Name and definition of everything the database holds, read once per server. Only
+ * a finished answer is shared: one that is still on its way belongs to the request
+ * that asked, and cannot be waited for by another.
+ */
+export async function databaseObjects(db) {
+  if (!known.has(db)) {
+    const [{ results }] = await db.batch([
+      db.prepare("SELECT name,sql FROM sqlite_schema WHERE sql IS NOT NULL"),
+    ]);
+    known.set(db, new Map(results.map((o) => [o.name, o.sql])));
   }
-  return pending;
+  return known.get(db);
 }
 
 /** Runs set-up statements. The next step reads again what is there. */

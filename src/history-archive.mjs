@@ -863,7 +863,13 @@ async function confirm(db, user, body) {
 
 // Matches Reports: a corrected amount wins, a source amount repeated on several
 // service lines is unknown, and a visit that is also a Rei booking is left out.
-async function clientHistoryNetSales(db, clientId, includedStatuses, revision) {
+async function clientHistoryNetSales(
+  db,
+  user,
+  clientId,
+  includedStatuses,
+  revision,
+) {
   if (!includedStatuses.length)
     return { sourceNetSales: [], unavailableMoneyRows: 0 };
   await ensureHistorySalonSchema(db);
@@ -874,7 +880,7 @@ async function clientHistoryNetSales(db, clientId, includedStatuses, revision) {
     ),
     stmt(
       db,
-      `${clientHistoryCandidates}, eligible AS (
+      `${clientHistoryCandidates(user)}, eligible AS (
         SELECT h.record_json,json_extract(c.override_json,'$.netCents') AS corrected,
           (SELECT COUNT(*) FROM history_archive x WHERE x.source=h.source AND x.ref_hash=h.ref_hash)>1 AS repeated
         FROM client_history h LEFT JOIN history_appointment_corrections c ON c.id=h.correction_id
@@ -959,7 +965,7 @@ async function clientHistory(db, user, clientId, url) {
   if (user.role === "owner") {
     const size = await stmt(
       db,
-      `${clientHistoryCandidates}
+      `${clientHistoryCandidates(user)}
        SELECT COALESCE(SUM(n),0) AS bytes FROM (SELECT length(CAST(record_json AS BLOB)) AS n FROM client_history ORDER BY date DESC,start_minute DESC,id LIMIT 25 OFFSET ?)`,
       clientId,
       page * 25,
@@ -975,18 +981,18 @@ async function clientHistory(db, user, clientId, url) {
   const [count, groups, data, clock] = await db.batch([
     stmt(
       db,
-      `${clientHistoryCandidates} SELECT COUNT(*) AS total,COALESCE(SUM(date>=?2),0) AS listed FROM client_history`,
+      `${clientHistoryCandidates(user)} SELECT COUNT(*) AS total,COALESCE(SUM(date>=?2),0) AS listed FROM client_history`,
       clientId,
       from ?? "",
     ),
     stmt(
       db,
-      `${clientHistoryCandidates} SELECT status_label AS status,COUNT(*) AS count FROM client_history GROUP BY status_label ORDER BY status_label LIMIT 201`,
+      `${clientHistoryCandidates(user)} SELECT status_label AS status,COUNT(*) AS count FROM client_history GROUP BY status_label ORDER BY status_label LIMIT 201`,
       clientId,
     ),
     stmt(
       db,
-      `${clientHistoryCandidates}
+      `${clientHistoryCandidates(user)}
       SELECT h.id,h.date,h.start_minute,h.duration,h.source_status,h.status_label,h.correction_status,h.completion_state,h.imported_at,
         COALESCE(s.name,json_extract(h.record_json,'$.sourceServiceLabel')) AS service_name,
         COALESCE(t.name,json_extract(h.record_json,'$.sourceTherapistLabel')) AS therapist_name,
@@ -1029,7 +1035,7 @@ async function clientHistory(db, user, clientId, url) {
     .map((g) => g.status);
   const visits = await stmt(
     db,
-    `${clientHistoryCandidates}
+    `${clientHistoryCandidates(user)}
     SELECT COUNT(*) AS total, ${archiveClock} AS revision FROM (
       SELECT source,ref_hash FROM client_history
       WHERE status_label IN (SELECT value FROM json_each(?))
@@ -1044,6 +1050,7 @@ async function clientHistory(db, user, clientId, url) {
     user.role === "owner"
       ? await clientHistoryNetSales(
           db,
+          user,
           clientId,
           includedStatuses,
           visits.revision,

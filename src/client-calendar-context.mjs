@@ -9,6 +9,7 @@ import {
 } from "./history-reports.mjs";
 import { requirePermission } from "./permissions.mjs";
 import { fail } from "./security.mjs";
+import { seen } from "./stars.mjs";
 import {
   ensureClientStaffAlertSchema,
   MAX_STAFF_ALERT_LENGTH,
@@ -45,11 +46,12 @@ export function writeStaffAlert(db, clientId, alert) {
     .bind(clientId, alert);
 }
 
-const selectArchivedVisits = `${clientHistoryCandidates}
+const selectArchivedVisits = (user) => `${clientHistoryCandidates(user)}
 SELECT h.source,h.ref_hash,h.source_status,h.completion_state,h.correction_status,
  MAX(EXISTS (
   SELECT 1 FROM appointments a WHERE a.client_id=h.client_id AND a.date=h.date
    AND a.start_minute<h.start_minute+h.duration AND h.start_minute<a.start_minute+a.duration
+   AND ${seen(user, "appointment", "a.id")}
  )) AS native_overlap
 FROM client_history h
 GROUP BY h.source,h.ref_hash,h.source_status,h.completion_state,h.correction_status`;
@@ -66,11 +68,12 @@ export async function clientCalendarContext(db, user, clientId) {
     db
       .prepare(
         `SELECT COALESCE(s.alert,'') AS staffAlert,
-     (SELECT COUNT(*) FROM appointments a WHERE a.client_id=c.id AND a.status='no_show') AS nativeNoShows
+     (SELECT COUNT(*) FROM appointments a WHERE a.client_id=c.id AND a.status='no_show'
+      AND ${seen(user, "appointment", "a.id")}) AS nativeNoShows
      FROM clients c LEFT JOIN client_staff_alerts s ON s.client_id=c.id WHERE c.id=?`,
       )
       .bind(clientId),
-    db.prepare(selectArchivedVisits).bind(clientId),
+    db.prepare(selectArchivedVisits(user)).bind(clientId),
   ]);
   const client = clientResult.results[0];
   if (!client) fail(404, "Client not found.");

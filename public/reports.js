@@ -366,7 +366,7 @@ export async function renderReports(ctx, dashboard = false, snapshot = null) {
     if (split)
       $("report-note").textContent += sales
         ? " Money received adds treatments paid directly to packages and gift vouchers sold in this period, after refunds and voids. A treatment paid with a package or voucher is not counted as received again."
-        : " Money received covers the whole salon, so it is hidden while a therapist, treatment, status or request filter is used.";
+        : ` Money received covers ${ctx.starredOnly ? "everything with a star" : "the whole salon"}, so it is hidden while a therapist, treatment, status or request filter is used.`;
     const bonus = viewState.bonuses,
       details = viewState.view === "details";
     let heads,

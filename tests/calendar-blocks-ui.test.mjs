@@ -53,6 +53,18 @@ test("a lone room appointment or note fills the column regardless of its physica
   }
 });
 
+test("a star on blocked time is seen and has a name", () => {
+  const entry = (extra) =>
+    calendarBlockHTML(
+      { record: { ...block, ...extra }, left: 0, width: 100, bed: null },
+      "reception",
+    );
+  assert.match(entry({ starred: true }), /minutes\. Starred\."/);
+  assert.match(entry({ starred: true }), /class="star-mark"/);
+  assert.doesNotMatch(entry({ starred: false }), /star-mark|Starred/);
+  assert.doesNotMatch(entry(), /star-mark|Starred/);
+});
+
 test("simultaneous room appointments share the column independent of bed number", () => {
   const items = calendarResourceItems(room, [
     { ...appointment, id: "a2", bed: 0 },

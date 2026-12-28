@@ -175,7 +175,7 @@ test("therapists never receive client identity in HTML, even with an owner-shape
     assert.match(html, /Original treatment/);
     assert.match(html, /90 minutes/);
   }
-  for (const role of ["owner", "reception", "starred"])
+  for (const role of ["owner", "reception"])
     for (const html of [
       calendarHistoryDetailsHTML(history, { role }),
       calendarHistoryEventHTML(history, role),
@@ -190,7 +190,7 @@ test("only explicitly linked imported clients offer a profile action and hover r
     [{ ...history, clientId: null }, { role: "owner" }],
     [history, { role: "owner", variant: "preview" }],
     [history, { role: "therapist" }],
-    [history, { role: "starred", canEdit: true }],
+    [history, { role: "therapist", canEdit: true, inCalendar: false }],
   ])
     assert.doesNotMatch(calendarHistoryDetailsHTML(...props), /<button/);
   assert.match(
@@ -210,6 +210,22 @@ test("only explicitly linked imported clients offer a profile action and hover r
       { role: "owner" },
     ),
     /No specific therapist request/,
+  );
+});
+
+test("an imported booking is corrected in its calendar, and a list leads there", () => {
+  const actions = (props) =>
+    [
+      ...calendarHistoryDetailsHTML(
+        { ...history, readOnly: false },
+        { role: "reception", canEdit: true, ...props },
+      ).matchAll(/id="appointment-summary-([\w-]+)"/g),
+    ].map(([, id]) => id);
+  assert.deepEqual(actions(), ["edit-imported", "client"]);
+  assert.deepEqual(actions({ inCalendar: false }), ["show", "client"]);
+  assert.deepEqual(
+    actions({ inCalendar: false, canEdit: false, clientLink: false }),
+    ["show"],
   );
 });
 

@@ -9,6 +9,7 @@ import { ACCOUNT_PERMISSIONS_SCHEMA } from "../src/account-access-schema.mjs";
 import {
   PERMISSION_NEEDS,
   RECEPTION_PERMISSIONS,
+  STARRED_PERMISSIONS,
   can,
   permissionsInput,
   receptionPermissions,
@@ -53,8 +54,12 @@ test("the page and the server agree on every permission", () => {
     Object.entries(page.receptionPermissions),
     Object.entries(RECEPTION_PERMISSIONS),
   );
+  assert.deepEqual(
+    Object.entries(page.starredPermissions),
+    Object.entries(STARRED_PERMISSIONS),
+  );
   assert.deepEqual(page.permissionNeeds, PERMISSION_NEEDS);
-  for (const role of ["owner", "reception", "therapist", "starred"])
+  for (const role of ["owner", "reception", "therapist"])
     for (const permissions of [
       undefined,
       all(true),
@@ -81,10 +86,11 @@ test("a choice the owner never made follows the usual permissions", () => {
   );
   for (const key of KEYS) {
     assert.equal(can({ role: "owner" }, key), true);
-    for (const role of ["therapist", "starred"]) {
-      assert.equal(can({ role }, key), false);
-      assert.equal(can({ role, permissions: all(true) }, key), false);
-    }
+    assert.equal(can({ role: "therapist" }, key), false);
+    assert.equal(
+      can({ role: "therapist", permissions: all(true) }, key),
+      false,
+    );
     assert.equal(can({ role: "reception" }, key), RECEPTION_PERMISSIONS[key]);
     for (const value of [true, false])
       assert.equal(

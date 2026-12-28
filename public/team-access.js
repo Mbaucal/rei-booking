@@ -13,7 +13,7 @@ const roleDescriptions = {
   reception:
     "The daily work at the desk. The switches below decide what this account can do.",
   starred:
-    "Sees the calendar with only the bookings, packages and vouchers that have a star, each in every detail. Changes nothing.",
+    "Sees everything about what has a star, on every day, and nothing else. What this account adds gets a star by itself. The switches below decide what it can do.",
   owner:
     "Full access, including reports, financial information and account management.",
 };
@@ -52,8 +52,8 @@ export function mountAccountAccess({
         form.elements[key]?.value ?? "",
       ]),
     );
-    if (fields.permission === "reception")
-      fields.permissions = readPermissionSwitches(form);
+    if (["reception", "starred"].includes(fields.permission))
+      fields.permissions = readPermissionSwitches(form, fields.permission);
     return fields;
   };
   // One of the owner's own permissions, by the value of its choice.
@@ -78,8 +78,10 @@ export function mountAccountAccess({
           .join("") || "<li>Only the treatment list</li>"
       : "";
     $("access-credentials").hidden = permission === "none" && !currentAccount;
-    $("access-permissions").hidden = permission !== "reception";
-    updatePermissionSwitches($("access-form"), busy);
+    for (const kind of ["reception", "starred"]) {
+      $(`access-${kind}`).hidden = permission !== kind;
+      updatePermissionSwitches($("access-form"), busy, kind);
+    }
     $("access-save").disabled =
       busy || (!currentAccount && permission === "none");
     $("access-password").required = !currentAccount && permission !== "none";
@@ -125,9 +127,19 @@ export function mountAccountAccess({
           )}${permissions.length ? `<optgroup label="Your permissions">${permissions.map(({ id, name }) => choice([`set:${id}`, name])).join("")}</optgroup>` : ""}</select></label>
         <p id="access-role-description" class="hint"></p>
         <ul id="access-named" class="permission-names" hidden></ul>
-        <div id="access-permissions" class="account-permissions" hidden>${permissionSwitches(currentAccount?.permissions)}
-          <p class="hint">Changes apply as soon as you save, without a new sign-in. Accounts, passwords, bonus rules, imports and report emails always stay with the owner.</p>
-        </div>
+        ${[
+          ["reception", currentAccount?.permissions, ""],
+          [
+            "starred",
+            currentAccount?.starredPermissions,
+            "Lists, totals and reports hold only what has a star. ",
+          ],
+        ]
+          .map(
+            ([kind, chosen, hint]) =>
+              `<div id="access-${kind}" class="account-permissions" hidden>${permissionSwitches(chosen, kind)}<p class="hint">${hint}Changes apply as soon as you save, without a new sign-in. Accounts, passwords, bonus rules, imports and report emails always stay with the owner.</p></div>`,
+          )
+          .join("")}
         <div id="access-credentials" class="account-access-fields">
           <label><span>Account name</span><input name="name" id="access-name" maxlength="100" value="${safe(currentAccount?.name || profile?.name || "")}" required></label>
           <label><span>Email or username</span><input name="login" id="access-login" maxlength="254" value="${safe(currentAccount?.login || "")}" autocomplete="off" autocapitalize="none" spellcheck="false" ${self ? "readonly" : ""} required></label>

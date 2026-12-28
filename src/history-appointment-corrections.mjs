@@ -14,7 +14,7 @@ import {
 import { requirePermission } from "./permissions.mjs";
 import { requireOpenDays } from "./reception-days.mjs";
 import { digest, fail, readJSON } from "./security.mjs";
-import { changeStar } from "./stars.mjs";
+import { changeStar, requireSeen } from "./stars.mjs";
 
 const conflict = "This imported appointment changed. Reopen it before saving.";
 const placeId = (value, label) =>
@@ -289,6 +289,8 @@ async function normalizeChanges(db, body, appointment, role) {
 async function saveAppointment(db, user, body, appointment) {
   const { row, values, overrides: previous } = appointment;
   if (body.version !== version(row)) fail(409, conflict);
+  if (body.changes?.clientId)
+    await requireSeen(db, user, "client", body.changes.clientId);
   const edits = await normalizeChanges(db, body, appointment, user.role);
   requireOpenDays(user, edits.date);
   if (!Object.keys(edits).length)

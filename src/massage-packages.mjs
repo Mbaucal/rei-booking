@@ -9,6 +9,8 @@ import {
   changeStar,
   ensureStarSchema,
   newStar,
+  requireSeen,
+  seen,
   starColumn,
   starStatements,
   starView,
@@ -83,9 +85,11 @@ export function packageView(row) {
   };
 }
 // An account without access to earlier sales works with the packages still in
-// use: massages left, booked from today on, or sold or closed today.
+// use: massages left, booked from today on, or sold or closed today. One with
+// "Starred only" works with every package that has a star.
 function packageScope(user) {
-  if (can(user, "salesHistory")) return { where: "1", values: [] };
+  if (can(user, "salesHistory"))
+    return { where: seen(user, "package", "p.id"), values: [] };
   const first = belgradeToday(),
     start = belgradeMidnight(first);
   return {
@@ -250,6 +254,9 @@ function saleInput(input) {
     fail(400, "Choose a package payment method.");
   return { amountCents, paymentMethod };
 }
+async function requireClients(db, user, clientIds) {
+  for (const id of clientIds) await requireSeen(db, user, "client", id);
+}
 async function issuePackage(db, user, input) {
   const buyerClientId = text(input.buyerClientId, 100, "buyer"),
     services = serviceIds(input.serviceIds),
@@ -269,6 +276,10 @@ async function issuePackage(db, user, input) {
         ...(starred ? { starred } : {}),
       }),
     );
+  await requireClients(db, user, [
+    buyerClientId,
+    ...shared.map(({ clientId }) => clientId),
+  ]);
   const replay = async () => {
     const row = await db
       .prepare(
@@ -369,6 +380,12 @@ async function editPackage(db, user, id, input) {
     version = integer(input.version, 1, 100000000, "package version");
   if (version !== previous.version)
     fail(409, "This package changed. Refresh and review it.");
+  if (shared)
+    await requireClients(
+      db,
+      user,
+      shared.map(({ clientId }) => clientId),
+    );
   const renamed = name !== previous.name;
   if (!renamed && shared === null)
     return Response.json({ package: await readPackage(db, user, id) });
@@ -633,7 +650,7 @@ export async function massagePackageRoutes(request, db, user) {
     const { results } = await db
       .prepare(
         `SELECT p.id,p.code,${packageName},p.remaining,p.total FROM massage_package_balances p ${nameJoin}
-    WHERE p.remaining>0 AND EXISTS (
+    WHERE p.remaining>0 AND ${seen(user, "package", "p.id")} AND EXISTS (
      SELECT 1 FROM massage_package_services s WHERE s.package_id=p.id AND s.service_id=? AND s.duration=?
     ) AND (p.buyer_client_id=? OR EXISTS (
      SELECT 1 FROM massage_package_shared h WHERE h.package_id=p.id AND h.client_id=? AND h.session_limit>(
@@ -700,6 +717,7 @@ export async function massagePackageRoutes(request, db, user) {
 
 export async function appointmentPaymentStatements(
   db,
+  user,
   body,
   { recordId, mutationId, clientId },
 ) {
@@ -716,6 +734,18 @@ export async function appointmentPaymentStatements(
     }
   }
   await ensureMassagePackageSchema(db);
+  // The package that already pays for this booking may stay as it is.
+  if (
+    packageId &&
+    user.starredOnly &&
+    !(await db
+      .prepare(
+        "SELECT 1 FROM appointment_package_payments WHERE appointment_id=? AND package_id=?",
+      )
+      .bind(recordId, packageId)
+      .first())
+  )
+    await requireSeen(db, user, "package", packageId);
   // An omitted payment keeps the saved choice, while the new appointment state
   // can still return a cancelled use or validate a reopened appointment.
   return [

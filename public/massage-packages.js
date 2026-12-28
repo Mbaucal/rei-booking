@@ -1,3 +1,4 @@
+import { closedClientsHintBeside } from "./client-matches.js";
 import { mountPackageConfirmation } from "./package-confirmation.js";
 import { starMark } from "./stars.js";
 
@@ -80,6 +81,8 @@ export function renderMassagePackages({
   showStar,
   closeDrawer,
   toast,
+  starredOnly = false,
+  openItem = null,
   packageRequests = { issue: null, visits: new Map() },
 }) {
   const $ = (id) => document.getElementById(id);
@@ -99,7 +102,10 @@ export function renderMassagePackages({
   $("package-filter").oninput = drawRegister;
   $("package-refresh").onclick = () => void load();
   issueLabel();
-  void load();
+  void load().then(() => {
+    const item = packages.find(({ id }) => id === openItem?.id);
+    if (item && isCurrent()) openForm(item);
+  });
   packageRequests.issue?.action?.then(() => {
     if (isCurrent()) void load();
   }, issueLabel);
@@ -773,7 +779,7 @@ ${
           const choices = clients.filter(allowed);
           status.textContent = choices.length
             ? "Choose a matching client."
-            : "No matching clients to select.";
+            : `No matching clients to select.${starredOnly ? ` ${closedClientsHintBeside(can)}` : ""}`;
           for (const client of choices) {
             const button = document.createElement("button");
             button.type = "button";

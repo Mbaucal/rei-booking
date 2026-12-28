@@ -20,7 +20,7 @@ Blocks are separate records, not zero-price appointments. They do not contribute
 
 ## Access and persistence
 
-Owners and reception staff can create, view, edit and remove blocks, reception from today on unless its account has access to earlier days. Therapists see the time, resource and whether the entry reserves availability, with a generic label. Free-text titles and notes are excluded from therapist API responses because they can contain client details.
+Owners and reception staff can create, view, edit and remove blocks, reception from today on unless its account has access to earlier days. A [star](team-access.md#stars-and-starred-only) shows an entry to an account with **Starred only** as well, which sees no other blocked time and gives a star to every entry it adds. Therapists see the time, resource and whether the entry reserves availability, with a generic label. Free-text titles and notes are excluded from therapist API responses because they can contain client details.
 
 The server checks overlaps in both directions: a blocking entry cannot cover an existing appointment, and an appointment cannot take a blocked therapist or table. Another table in the same room remains available when only one table is blocked. Updates and removal require the current record version. Conflicting changes do not overwrite another user's work. Changes are recorded in the audit log.
 
@@ -34,6 +34,7 @@ The additive `0011_calendar_blocks.sql` migration is also initialized by authent
 | Create            | `POST /api/calendar-blocks`                              | `{ block }`    |
 | Update            | `PUT /api/calendar-blocks/:id`                           | `{ block }`    |
 | Remove            | `DELETE /api/calendar-blocks/:id` with `{ version }`     | `{ ok: true }` |
+| Star              | `PUT /api/calendar-blocks/:id/star` with `{ starred }`   | `{ starred }`  |
 
 `GET /api/appointments` also returns a separate `blocks` array for the requested date range. Block fields are `id`, `date`, `start`, `duration`, `resourceType`, `resourceId`, `bed` and `blocksAvailability`. Authorized staff also receive `version`, the free-text fields `title` and `note`, and creation/update timestamps. Times are minutes since local midnight, in five-minute steps. A room `bed` of `null` covers all tables; therapist blocks use `null`.
 

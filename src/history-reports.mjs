@@ -6,6 +6,7 @@ import {
   historySalonLabelKey,
   resolveHistoryNetSales,
 } from "./history-salon.mjs";
+import { seen } from "./stars.mjs";
 
 const MAX_ROWS = 50000;
 const foldedStatus = (value) =>
@@ -56,18 +57,20 @@ const stmt = (db, sql, ...args) => db.prepare(sql).bind(...args);
 
 // Find candidates through the three client indexes before evaluating overlays.
 // A later correction can reassign or unlink an earlier match.
-export const clientHistoryCandidates = `WITH candidates(id) AS (
+export const clientHistoryCandidates = (user) => `WITH candidates(id) AS (
   SELECT id FROM history_archive WHERE client_id=?1
   UNION SELECT archive_id FROM history_archive_client_links WHERE client_id=?1
   UNION SELECT archive_id FROM history_appointment_corrections
     WHERE json_type(override_json,'$.clientId')='text' AND json_extract(override_json,'$.clientId')=?1
 ), client_history AS (
-  SELECT h.* FROM candidates CROSS JOIN history_appointments_effective h ON h.id=candidates.id WHERE h.client_id=?1
+  SELECT h.* FROM candidates CROSS JOIN history_appointments_effective h ON h.id=candidates.id
+  WHERE h.client_id=?1 AND ${seen(user, "imported", "h.id")}
 )`;
 
 // Reads a bounded report projection, never full raw source rows or client identity.
 // The shared salon context initializes the archive schema on a fresh database.
-export async function loadHistoricalReportRows(db, { from, to }) {
+// With `user` the report is for that account, which may see only what has a star.
+export async function loadHistoricalReportRows(db, { from, to }, user = {}) {
   from = isoDate(from);
   to = isoDate(to);
   if (from > to) fail(400, "Choose a valid historical report period.");
@@ -76,7 +79,7 @@ export async function loadHistoricalReportRows(db, { from, to }) {
   const [range, selected, labels, revisions] = await db.batch([
     stmt(
       db,
-      "SELECT COUNT(*) AS totalRows, MIN(date) AS minDate, MAX(date) AS maxDate FROM history_appointments_effective",
+      `SELECT COUNT(*) AS totalRows, MIN(date) AS minDate, MAX(date) AS maxDate FROM history_appointments_effective WHERE ${seen(user, "imported", "history_appointments_effective.id")}`,
     ),
     stmt(
       db,
@@ -97,19 +100,19 @@ export async function loadHistoricalReportRows(db, { from, to }) {
       json_extract(h.record_json,'$.sourceCreatedAt') AS source_created_at,
       json_extract(h.record_json,'$.sourceCancelledAt') AS source_cancelled_at,
       (SELECT COUNT(*) FROM history_archive x WHERE x.source=h.source AND x.ref_hash=h.ref_hash) AS reference_lines,
-      EXISTS(SELECT 1 FROM appointments a WHERE a.client_id=h.client_id AND a.date=h.date AND a.start_minute<h.start_minute+h.duration AND h.start_minute<a.start_minute+a.duration) AS native_overlap
+      EXISTS(SELECT 1 FROM appointments a WHERE a.client_id=h.client_id AND a.date=h.date AND a.start_minute<h.start_minute+h.duration AND h.start_minute<a.start_minute+a.duration AND ${seen(user, "appointment", "a.id")}) AS native_overlap
       FROM history_appointments_effective h
       LEFT JOIN therapists t ON t.id=h.correction_therapist_id
       LEFT JOIN services s ON s.id=h.correction_service_id
       LEFT JOIN rooms r ON r.id=h.correction_room_id
       LEFT JOIN history_appointment_corrections c ON c.id=h.correction_id
-      WHERE h.date>=? AND h.date<=? ORDER BY h.date,h.start_minute,h.id LIMIT 50001`,
+      WHERE h.date>=? AND h.date<=? AND ${seen(user, "imported", "h.id")} ORDER BY h.date,h.start_minute,h.id LIMIT 50001`,
       from,
       to,
     ),
     stmt(
       db,
-      `SELECT source,json_extract(record_json,'$.sourceTherapistLabel') AS therapist_label,json_extract(record_json,'$.sourceServiceLabel') AS service_label,duration FROM history_archive_effective GROUP BY source,therapist_label,service_label,duration LIMIT 50001`,
+      `SELECT source,json_extract(record_json,'$.sourceTherapistLabel') AS therapist_label,json_extract(record_json,'$.sourceServiceLabel') AS service_label,duration FROM history_archive_effective WHERE ${seen(user, "imported", "history_archive_effective.id")} GROUP BY source,therapist_label,service_label,duration LIMIT 50001`,
     ),
     stmt(
       db,

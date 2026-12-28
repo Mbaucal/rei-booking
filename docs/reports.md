@@ -2,6 +2,8 @@
 
 Release 0.2 implements the previously approved report prototype with authenticated Worker/D1 data. The interface is English and all period labels use Europe/Belgrade. The JSON/CSV routes answer to the owner, and to a reception account only when the owner allows it **Reports**; Team bonus settings are never sent to other roles. Client identities, contacts and appointment notes are excluded from report payloads and exports.
 
+For an account with **Starred only** every report, comparison and total counts only the bookings, packages and vouchers that have a star. The page says so beside its title. Its CSV files start with `rei-starred-` and repeat it in their last column, **Records**, so that such a file is not taken for the numbers of the whole salon.
+
 ## Periods and totals
 
 Opening detailed reports from Dashboard carries the loaded period and data source into Summary, clears earlier therapist/treatment/status/request filters, and preserves the comparison rule (including calendar-month comparisons). The action waits for the selected Dashboard report to finish loading. **Show imported dates** opens the archive date range with the same source and cleared detail filters.

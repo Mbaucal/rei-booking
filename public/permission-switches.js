@@ -1,7 +1,13 @@
-import { can, permissionNeeds, receptionPermissions } from "./permissions.js";
+import {
+  can,
+  permissionNeeds,
+  receptionPermissions,
+  starredPermissions,
+} from "./permissions.js";
 
 // The switches of an account and of a permission made by the owner: the same
-// choices, with the same words.
+// choices, with the same words. “Starred only” has fewer of them, under names of
+// their own, so that both kinds fit into one form.
 const groups = [
   [
     "Calendar",
@@ -89,34 +95,54 @@ const groups = [
     ],
   ],
 ];
-const keys = Object.keys(receptionPermissions);
+const kinds = { reception: receptionPermissions, starred: starredPermissions },
+  names = (kind) =>
+    Object.keys(kinds[kind]).map((key) => [
+      key,
+      kind === "reception" ? key : `${kind}-${key}`,
+    ]);
 
-export const permissionSwitches = (chosen = receptionPermissions) =>
-  groups
+export function permissionSwitches(chosen, kind = "reception") {
+  const values = chosen ?? kinds[kind],
+    own = Object.fromEntries(names(kind));
+  return groups
+    .map(([title, items]) => [title, items.filter(([key]) => own[key])])
+    .filter(([, items]) => items.length)
     .map(
       ([title, items]) =>
         `<fieldset class="permission-group"><legend>${title}</legend>${items
-          .map(
-            ([key, label, hint]) =>
-              `<label class="permission"><strong id="permission-${key}">${label}</strong><input type="checkbox" role="switch" name="${key}" aria-labelledby="permission-${key}" aria-describedby="permission-${key}-hint" ${chosen[key] ? "checked" : ""}><span class="hint" id="permission-${key}-hint">${hint}</span></label>`,
-          )
+          .map(([key, label, hint]) => {
+            const id = `permission-${own[key]}`;
+            return `<label class="permission"><strong id="${id}">${label}</strong><input type="checkbox" role="switch" name="${own[key]}" aria-labelledby="${id}" aria-describedby="${id}-hint" ${values[key] ? "checked" : ""}><span class="hint" id="${id}-hint">${hint}</span></label>`;
+          })
           .join("")}</fieldset>`,
     )
     .join("");
+}
 
-export const readPermissionSwitches = (form) =>
-  Object.fromEntries(keys.map((key) => [key, form.elements[key].checked]));
+export const readPermissionSwitches = (form, kind = "reception") =>
+  Object.fromEntries(
+    names(kind).map(([key, name]) => [key, form.elements[name].checked]),
+  );
 
 /**
  * Without the calendar there is nothing to book, and without vouchers and
  * packages nothing to refund. Such a choice is kept, and counts again together
  * with the one it needs.
  */
-export function updatePermissionSwitches(form, busy = false) {
-  const user = { role: "reception", permissions: readPermissionSwitches(form) };
-  for (const [key, needed] of Object.entries(permissionNeeds))
-    form.elements[key].disabled =
-      busy || !needed.some((other) => can(user, other));
+export function updatePermissionSwitches(
+  form,
+  busy = false,
+  kind = "reception",
+) {
+  const user = {
+    role: "reception",
+    permissions: { calendar: true, ...readPermissionSwitches(form, kind) },
+  };
+  for (const [key, name] of names(kind))
+    if (permissionNeeds[key])
+      form.elements[name].disabled =
+        busy || !permissionNeeds[key].some((other) => can(user, other));
 }
 
 /** What a permission opens, in the words of its switches. */

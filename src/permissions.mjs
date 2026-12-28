@@ -18,6 +18,21 @@ export const RECEPTION_PERMISSIONS = Object.freeze({
   teamHours: false,
   reports: false,
 });
+// The same for an account with “Starred only”, about the things that have a
+// star. It sees all of those on every day and nothing else, so the calendar, the
+// earlier days and the earlier sales are no choice there. What it adds itself
+// gets a star without asking.
+export const STARRED_PERMISSIONS = Object.freeze({
+  bookings: true,
+  prices: true,
+  clients: true,
+  vouchers: true,
+  packages: true,
+  refunds: true,
+  treatments: true,
+  teamHours: true,
+  reports: true,
+});
 // These count only together with any one of the permissions beside them.
 export const PERMISSION_NEEDS = Object.freeze({
   bookings: ["calendar"],
@@ -42,18 +57,32 @@ const subjects = {
   reports: "reports",
 };
 
-/** Every permission of an account: the saved choice, or else the usual one. */
-export function receptionPermissions(saved = null) {
-  const chosen = saved ? JSON.parse(saved) : {};
-  return Object.fromEntries(
-    Object.entries(RECEPTION_PERMISSIONS).map(([key, usual]) => [
+const withChoices = (permissions, chosen = {}) =>
+  Object.fromEntries(
+    Object.entries(permissions).map(([key, usual]) => [
       key,
       typeof chosen[key] === "boolean" ? chosen[key] : usual,
     ]),
   );
-}
+const savedChoices = (saved) => (saved ? JSON.parse(saved) : {});
 
-/** The current permissions with the owner's changes. */
+/** Every permission of an account: the saved choice, or else the usual one. */
+export const receptionPermissions = (saved = null) =>
+  withChoices(RECEPTION_PERMISSIONS, savedChoices(saved));
+/** The same for “Starred only”. */
+export const starredPermissions = (saved = null) =>
+  withChoices(STARRED_PERMISSIONS, savedChoices(saved).starred);
+/**
+ * An account keeps both choices. The one for its other kind waits until the
+ * owner gives that kind back.
+ */
+export const permissionsToSave = (saved, starredOnly, chosen) =>
+  JSON.stringify({
+    ...savedChoices(saved),
+    ...(starredOnly ? { starred: chosen } : chosen),
+  });
+
+/** The current permissions with the owner's changes, for either kind of account. */
 export function permissionsInput(input, current) {
   const changes =
     input && typeof input === "object" && !Array.isArray(input)
@@ -63,8 +92,7 @@ export function permissionsInput(input, current) {
     !changes.length ||
     changes.some(
       ([key, value]) =>
-        !Object.hasOwn(RECEPTION_PERMISSIONS, key) ||
-        typeof value !== "boolean",
+        !Object.hasOwn(current, key) || typeof value !== "boolean",
     )
   )
     fail(400, "Choose what this account may do.");
