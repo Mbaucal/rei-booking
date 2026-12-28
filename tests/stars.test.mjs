@@ -10,6 +10,7 @@ import {
 } from "../src/permissions.mjs";
 import { belgradeToday, shiftDate } from "../src/reports.mjs";
 import { digest, hashPassword, token } from "../src/security.mjs";
+import { CALENDAR_OVERLAP_SCHEMA } from "../src/calendar-overlap-schema.mjs";
 import { STAR_SCHEMA, STARRED_WORK_SCHEMA } from "../src/star-schema.mjs";
 import { newStar, seen, starColumn, starView } from "../src/stars.mjs";
 import { DEFAULT_DESIGN } from "../src/voucher-render.mjs";
@@ -43,6 +44,7 @@ test("the star migrations match the automatic schema", async () => {
   for (const [file, schema] of [
     ["0039_stars.sql", STAR_SCHEMA],
     ["0040_starred_work.sql", STARRED_WORK_SCHEMA],
+    ["0041_calendar_overlaps.sql", CALENDAR_OVERLAP_SCHEMA],
   ])
     assert.equal(
       await readFile(`migrations/${file}`, "utf8"),
@@ -1234,7 +1236,7 @@ test("Stars and the account that sees only them on the real Worker + D1", async 
       assert.equal(own.rooms.length > 0 && own.services.length > 0, true);
       assert.doesNotMatch(
         JSON.stringify(own),
-        /bonus|Full|303|example\.test|private/i,
+        /bonus|Full|\+381|example\.test|private/i,
       );
       // The portraits of the team are open, and those of the clients it sees.
       const { error } = await send(

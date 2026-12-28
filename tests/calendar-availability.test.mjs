@@ -198,6 +198,72 @@ test("what is taken by a booking that is not shown has no id, and still is not f
     assert.equal(suggest(taken, fixed).available, false);
 });
 
+test("what is taken without a star stops nothing, and what is free of it comes first", () => {
+  const then = { date, start: 840, duration: 60 },
+    person = (therapistId) => ({ ...then, therapistId }),
+    table = (roomId, bed) => ({ ...then, roomId, bed }),
+    note = (what) =>
+      `${what} already taken at this time, by something without a star. You can still save this booking.`,
+    look = (hidden, fixed = {}, appointments = []) => {
+      const { selection: chosen, ...result } = suggestBookingResources({
+        catalogue: catalogue(),
+        appointments,
+        hidden,
+        fixed,
+        selection: selection(),
+      });
+      return {
+        ...result,
+        chosen: [chosen.therapistId, chosen.roomId, chosen.bed],
+      };
+    };
+  const first = [person("t1"), table("r1", 0)];
+  assert.deepEqual(look(first), {
+    available: true,
+    taken: false,
+    message: "t2 · Room 1 · Table 2 is available for the full treatment.",
+    chosen: ["t2", "r1", 1],
+  });
+  // Chosen by hand, it stays and says so.
+  for (const [fixed, what, chosen] of [
+    [{ therapistId: true }, "t1 is", ["t1", "r1", 1]],
+    [{ roomId: true, bed: true }, "Room 1 · Table 1 is", ["t2", "r1", 0]],
+    [
+      { therapistId: true, roomId: true, bed: true },
+      "t1 and Room 1 · Table 1 are",
+      ["t1", "r1", 0],
+    ],
+  ])
+    assert.deepEqual(look(first, fixed), {
+      available: true,
+      taken: true,
+      message: note(what),
+      chosen,
+    });
+  // On a full day nothing is moved out of its way.
+  const everywhere = [
+    ...["t1", "t2", "t3"].map(person),
+    ...[
+      ["r1", 0],
+      ["r1", 1],
+      ["r2", 0],
+    ].map((place) => table(...place)),
+  ];
+  assert.deepEqual(look(everywhere).chosen, ["t1", "r1", 0]);
+  assert.equal(look(everywhere).message, note("t1 and Room 1 · Table 1 are"));
+  // What the account sees comes before all of that.
+  assert.deepEqual(look(everywhere, {}, [booking()]).chosen, ["t2", "r1", 1]);
+  assert.equal(
+    look(everywhere, { therapistId: true }, [booking()]).available,
+    false,
+  );
+  // Another time has nothing to do with it.
+  assert.equal(
+    look([{ ...person("t1"), start: 900 }], { therapistId: true }).taken,
+    false,
+  );
+});
+
 function deferred() {
   let resolve, reject;
   const promise = new Promise((yes, no) => {
@@ -328,6 +394,23 @@ test("only a time that can be booked is asked for, with its length", async () =>
   h.requests[1].resolve([]);
   await flush();
   assert.equal(h.feedback.dataset.state, "available");
+});
+
+test("a time that is taken without a star is filled in with a warning", async () => {
+  const h = harness({ therapistId: "t1" }),
+    then = { date, start: 840, duration: 60 };
+  h.requests[0].resolve({
+    appointments: [],
+    hidden: [
+      { ...then, therapistId: "t1" },
+      { ...then, roomId: "r1", bed: 0 },
+    ],
+  });
+  await flush();
+  assert.equal(h.feedback.dataset.state, "warning");
+  assert.match(h.feedback.textContent, /^t1 is already taken .* still save/);
+  assert.equal(h.elements.therapistId.value, "t1");
+  assert.equal(h.elements.bed.value, "1");
 });
 
 test("explicit choices during a pending request supersede it, remain selected on conflict and leave client/note/request untouched", async () => {

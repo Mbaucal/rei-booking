@@ -91,10 +91,16 @@ With every switch off the account only looks: it has **Calendar**, **Starred** a
 
 Four things follow from seeing only what has a star:
 
-- **A time can be taken by a booking that the account does not see.** The calendar does not draw it. The booking form marks a therapist or table that is taken at the chosen time, without saying by whom, and a booking or a move onto that time is refused.
+- **The account can book over something that it does not see.** Its calendar does not draw a booking or blocked time without a star, and neither stops it. A new booking gets a therapist and a table that are free of those too, when there are any. Otherwise the form says what is already taken, without saying by whom, and still saves. A booking that is moved takes the other table of the room by itself when only that one is free. In everyone else's calendar the two stand side by side, see [double bookings](#double-bookings). What has a star stops the account as it stops everyone.
 - **A client can already exist without being open to the account.** A search by name does not find them. Their whole phone number, email or Instagram does, in the form of a booking, a sale or a new client: the account then sees the name and opens the client with **Use this client** or **Open profile**, so that nobody is entered twice. The audit log keeps this.
 - **A day off can meet a booking that the account does not see.** The change is refused, and the message says that the owner can move the booking.
 - **Voucher numbers run through the whole salon.** When R-00012 is followed by R-00015, the account can tell that two more were sold, but not which.
+
+### Double bookings
+
+Only an account with **Starred only** can put a booking or blocked time over another one, because it does not know that something is there. The owner, reception and therapists see both in the calendar, side by side, and what the account added has a star. Each booking whose therapist or table is taken by something else at the same time has a red outline, and its details say **Double booked** and name the other one: its time, its treatment, and whether they share the therapist, the table or both.
+
+Reception or the owner then moves, shortens or cancels one of the two. Until then both can still be confirmed, completed and edited, and both count in the reports. A cancelled one is restored only when its time is free again.
 
 To open such an account: **Accounts → + Account**, enter a name, an email address or username and an initial password, and choose **Starred only**. **View as member** shows what it sees.
 

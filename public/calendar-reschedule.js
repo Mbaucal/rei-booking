@@ -455,7 +455,7 @@ export function mountCalendarReschedule({
       if (!template) continue;
       const preview = template.cloneNode(true);
       preview.removeAttribute("id");
-      preview.classList.remove("is-reschedule-source");
+      preview.classList.remove("is-reschedule-source", "is-clash");
       preview.classList.add(
         "calendar-reschedule-preview",
         "is-reschedule-selected",

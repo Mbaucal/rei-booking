@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { text, integer, isoDate } from "./domain.mjs";
 import { fail, readJSON } from "./security.mjs";
-import { ensureCalendarCorrectionSchema } from "./calendar-corrections-schema.mjs";
+import { ensureCalendarOverlapSchema } from "./calendar-overlap-schema.mjs";
 import {
   calendarCorrection,
   calendarCorrectionStatements,
@@ -146,7 +146,7 @@ export async function calendarBlockRoutes(request, db, user) {
     destinationDate: values?.date,
     time,
   });
-  await ensureCalendarCorrectionSchema(db);
+  await ensureCalendarOverlapSchema(db);
   const correctionQueries = calendarCorrectionStatements(db, correction, {
     entity: "block",
     id: recordId,

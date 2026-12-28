@@ -80,6 +80,7 @@ test("Voucher Worker + D1: balances, linked treatments, concurrent use and corre
         "calendar-blocks.mjs",
         "calendar-corrections.mjs",
         "calendar-corrections-schema.mjs",
+        "calendar-overlap-schema.mjs",
         "calendar-block-schema.mjs",
         "client-contacts.mjs",
         "client-bulk.mjs",

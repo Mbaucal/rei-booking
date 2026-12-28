@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  bookingClashes,
   calendarResourceItems,
   calendarBlockHTML,
   calendarBlockDetailsHTML,
@@ -51,6 +52,71 @@ test("a lone room appointment or note fills the column regardless of its physica
     assert.equal(items[0].width, 100);
     assert.equal(items[0].bed, bed);
   }
+});
+
+test("a booking tells what else has its therapist or its table meanwhile", () => {
+  const clashes = (others, { blocks = [], past = false, ...extra } = {}) =>
+    bookingClashes(
+      { ...appointment, ...extra },
+      { appointments: [appointment, ...others], blocks, past },
+    ).map(({ entry, name, therapist, table }) => [
+      entry.id,
+      name,
+      therapist,
+      table,
+    ]);
+  const other = (extra) => ({
+      ...appointment,
+      id: "a2",
+      serviceName: "Fictional massage",
+      ...extra,
+    }),
+    elsewhere = { roomId: "r2", therapistId: "t2" };
+  for (const [extra, shared] of [
+    [{}, [true, true]],
+    [{ roomId: "r2" }, [true, false]],
+    [{ bed: 1 }, [true, false]],
+    [{ therapistId: "t2" }, [false, true]],
+    [{ start: 715, status: "done" }, [true, true]],
+  ])
+    assert.deepEqual(clashes([other(extra)]), [
+      ["a2", "Fictional massage", ...shared],
+    ]);
+  for (const extra of [
+    elsewhere,
+    { therapistId: "t2", bed: 1 },
+    { start: 720 },
+    { start: 600 },
+    { date: "2026-10-01" },
+    { status: "cancelled" },
+    { status: "no_show" },
+    { imported: true },
+  ])
+    assert.deepEqual(clashes([other(extra)]), [], JSON.stringify(extra));
+  for (const extra of [{ status: "cancelled" }, { imported: true }])
+    assert.deepEqual(clashes([other()], extra), []);
+
+  // Blocked time counts too, but a note does not, and on an earlier day neither.
+  const closed = { ...block, blocksAvailability: true, title: "Fictional" },
+    person = { ...closed, resourceType: "therapist", resourceId: "t1" };
+  for (const [blocks, expected] of [
+    [[closed], [["b1", "Blocked time: Fictional", false, true]]],
+    [[{ ...closed, bed: 0 }], [["b1", "Blocked time: Fictional", false, true]]],
+    [[{ ...person, title: undefined }], [["b1", "Blocked time", true, false]]],
+    [[{ ...closed, bed: 1 }], []],
+    [[{ ...person, resourceId: "t2" }], []],
+    [[block], []],
+  ]) {
+    assert.deepEqual(clashes([], { blocks }), expected);
+    assert.deepEqual(clashes([], { blocks, past: true }), []);
+  }
+  // In the order of the day.
+  assert.deepEqual(
+    clashes([other({ start: 700 }), other({ id: "a3", start: 610 })], {
+      blocks: [person],
+    }).map(([id]) => id),
+    ["a3", "b1", "a2"],
+  );
 });
 
 test("a star on blocked time is seen and has a name", () => {

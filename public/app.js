@@ -21,6 +21,7 @@ import {
 import { bookingSummaryHTML } from "./booking-presentation.js";
 import { mountCalendarInteractions } from "./calendar-interactions.js";
 import {
+  bookingClashes,
   calendarResourceItems,
   calendarBlockHTML,
   calendarBlockDetailsHTML,
@@ -1432,7 +1433,7 @@ function mobileAddMenu() {
 function calendarLegendHTML() {
   // The marks come first: a card names its treatment, but not its marks.
   return (
-    `${can("stars") ? `<span>${starSign}Starred</span>` : ""}<span>${requestedTherapistHeart()}Requested therapist</span><span>${bookingStatusMark("confirmed")}Confirmed</span><span>${bookingStatusMark("done")}Completed</span><span><i class="calendar-block-swatch" aria-hidden="true"></i>Blocked time</span><span><i class="calendar-note-swatch" aria-hidden="true"></i>Note only</span><span><i class="calendar-no-show-swatch" aria-hidden="true"></i>No show</span>` +
+    `<span class="calendar-clash-key"><i class="calendar-clash-swatch" aria-hidden="true"></i>Double booked</span>${can("stars") ? `<span>${starSign}Starred</span>` : ""}<span>${requestedTherapistHeart()}Requested therapist</span><span>${bookingStatusMark("confirmed")}Confirmed</span><span>${bookingStatusMark("done")}Completed</span><span><i class="calendar-block-swatch" aria-hidden="true"></i>Blocked time</span><span><i class="calendar-note-swatch" aria-hidden="true"></i>Note only</span><span><i class="calendar-no-show-swatch" aria-hidden="true"></i>No show</span>` +
     calendarTreatmentKey(state.catalogue.services.filter((s) => s.active))
       .map(
         ({ name, colour }) =>
@@ -2157,6 +2158,7 @@ function renderCalendar() {
       ? ({ id, clientId }) => loadAppointmentTags(api, id, clientId)
       : undefined,
     showClientNames: showCalendarClientNames,
+    clashesOf,
     isCurrent: current,
     isBusy: () =>
       !!calendarReschedule?.isActive() ||
@@ -2223,6 +2225,12 @@ function availability(r) {
     )
     .join("");
 }
+const clashesOf = (booking) =>
+  bookingClashes(booking, {
+    appointments: state.appointments,
+    blocks: state.blocks,
+    past: isPastDay(booking.date),
+  });
 function eventHTML(a, r, layout, colours) {
   const showClientNames = showCalendarClientNames();
   if (isImportedAppointment(a))
@@ -2236,11 +2244,13 @@ function eventHTML(a, r, layout, colours) {
     canSeeClient = operator(),
     client = canSeeClient ? a.clientName || "Walk-in" : "",
     hasTags = canSeeClient && a.hasTags === true,
+    clash = clashesOf(a).length > 0,
     label = calendarEventLabelAttributes(
       [
         a.serviceName || "Treatment not recorded",
         `${clock(a.start)}–${clock(a.start + a.duration)}`,
         `${a.duration} minutes`,
+        ...(clash ? ["Double booked"] : []),
         ...(a.requestedTherapistId ? ["Requested therapist"] : []),
         ...(bookingStatusMarkName(a.status)
           ? [bookingStatusMarkName(a.status)]
@@ -2267,7 +2277,7 @@ function eventHTML(a, r, layout, colours) {
       bookingStatusMark(a.status),
       dot,
     ].join("");
-  return `<div class="calendar-event is-native${width < 100 ? " is-overlapping" : ""}" role="button" tabindex="0" data-appointment="${esc(a.id)}" style="top:${calendarTop(a.start)}px;height:${calendarHeight(a.duration, 3)}px;left:calc(${left}% + 3px);width:calc(${width}% - 6px);--service:${esc(calendarTreatmentColour(a.color))}" ${label}>${calendarEventContent(a, { client, markers, meta: `${dot}<span class="event-room">${esc(resource)}</span>` })}</div>`;
+  return `<div class="calendar-event is-native${width < 100 ? " is-overlapping" : ""}${clash ? " is-clash" : ""}" role="button" tabindex="0" data-appointment="${esc(a.id)}" style="top:${calendarTop(a.start)}px;height:${calendarHeight(a.duration, 3)}px;left:calc(${left}% + 3px);width:calc(${width}% - 6px);--service:${esc(calendarTreatmentColour(a.color))}" ${label}>${calendarEventContent(a, { client, markers, meta: `${dot}<span class="event-room">${esc(resource)}</span>` })}</div>`;
 }
 function updateClock() {
   if ($("calendar-today-floating"))
@@ -3338,6 +3348,7 @@ function appointmentDetails(a, options = {}) {
           clientLink: !fromClient && can("clients"),
           canBook: can("bookings"),
           readOnly: !!state.preview,
+          clashes: inCalendar ? clashesOf(a) : [],
           quickStatuses:
             state.preview || !can("bookings")
               ? []
