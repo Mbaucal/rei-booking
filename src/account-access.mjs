@@ -10,7 +10,12 @@ import {
 } from "./security.mjs";
 import { ensureAccountAccessSchema } from "./account-access-schema.mjs";
 import { databaseObjects } from "./database-setup.mjs";
-import { permissionsInput, receptionPermissions } from "./permissions.mjs";
+import {
+  permissionsInput,
+  permissionsToSave,
+  receptionPermissions,
+  starredPermissions,
+} from "./permissions.mjs";
 
 const stmt = (db, sql, ...args) => db.prepare(sql).bind(...args);
 const one = (db, sql, ...args) => stmt(db, sql, ...args).first();
@@ -51,13 +56,29 @@ function bodyLogin(body, fallback) {
     fail(400, "Enter one login identifier.");
   return loginIdentifier(body.login ?? body.email ?? fallback);
 }
+/** The kind of account, as the owner chooses it. */
+const accountKind = (row) =>
+  row.role === "reception" && row.starred_only ? "starred" : row.role;
 /**
- * What an account is to the rest of the app. "starred" is a role that no other
- * route knows, so everything except the starred things is closed to it.
+ * What an account is to the rest of the app. With "Starred only" it works like
+ * Reception, on every day, with nothing but the things that have a star.
+ * `starredOnly` sends each of its requests through src/starred.mjs first.
  */
 function accessOf(row) {
   if (row.role !== "reception") return { role: row.role };
-  if (row.starred_only) return { role: "starred" };
+  if (row.starred_only)
+    return {
+      role: "reception",
+      starredOnly: true,
+      permissions: {
+        ...starredPermissions(row.permissions_json),
+        calendar: true,
+        earlierDays: true,
+        salesHistory: true,
+        stars: false,
+      },
+      permissionName: null,
+    };
   return {
     role: "reception",
     permissions: receptionPermissions(
@@ -67,18 +88,19 @@ function accessOf(row) {
   };
 }
 export function accountView(row) {
-  const { role, permissionName = null } = accessOf(row);
+  const { permissionName = null } = accessOf(row);
   return {
     id: row.id,
     name: row.name,
     login: row.email,
-    role,
+    role: accountKind(row),
     permissionId: permissionName && row.permission_set_id,
     permissionName,
     therapistId: row.therapist_id,
     active: !!row.active,
     mustChangePassword: !!row.must_change_password,
     permissions: receptionPermissions(row.permissions_json),
+    starredPermissions: starredPermissions(row.permissions_json),
     version: row.version,
   };
 }
@@ -137,7 +159,7 @@ export async function resolveAccountPreview(db, principal, saved) {
       ownerName: principal.name,
       targetName: saved.target_name,
       targetId: saved.target_user_id,
-      role: available ? accessOf(target).role : saved.target_role,
+      role: available ? accountKind(target) : saved.target_role,
       unavailable: !available,
     },
   };
@@ -240,7 +262,7 @@ export async function previewRoute(request, db, principal, currentPreview) {
   );
 }
 async function input(db, body, before = null) {
-  const chosen = body.role ?? (before && accessOf(before).role);
+  const chosen = body.role ?? (before && accountKind(before));
   if (!["owner", "reception", "therapist", "starred"].includes(chosen))
     fail(400, "Choose a user role.");
   const starredOnly = chosen === "starred",
@@ -279,12 +301,12 @@ async function input(db, body, before = null) {
   };
 }
 // The account's own choices stay saved while it has another permission, and
-// count again when it returns to Reception.
+// count again when it returns to Reception or to "Starred only".
 async function accessInput(db, body, before, { role, starredOnly }) {
   const saved = before?.permissions_json ?? null,
-    allowed = receptionPermissions(saved),
+    allowed = (starredOnly ? starredPermissions : receptionPermissions)(saved),
     chosen =
-      role === "reception" && !starredOnly && body.permissions !== undefined
+      role === "reception" && body.permissions !== undefined
         ? permissionsInput(body.permissions, allowed)
         : allowed;
   let setId = null;
@@ -308,7 +330,7 @@ async function accessInput(db, body, before, { role, starredOnly }) {
     permissions_json:
       JSON.stringify(chosen) === JSON.stringify(allowed)
         ? saved
-        : JSON.stringify(chosen),
+        : permissionsToSave(saved, starredOnly, chosen),
     permission_set_id: setId,
     starred_only: starredOnly ? 1 : 0,
   };

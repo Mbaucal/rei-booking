@@ -1,12 +1,20 @@
 import { fail } from "./security.mjs";
 import { requirePermission } from "./permissions.mjs";
-import { belgradeToday, reportOptions, shiftDate } from "./reports.mjs";
+import {
+  belgradeToday,
+  csvFile,
+  ONLY_STARRED,
+  reportOptions,
+  shiftDate,
+  STARRED_COLUMN,
+} from "./reports.mjs";
 import { ensureSalesSchema } from "./sales-schema.mjs";
 import { ensureRedemptionSchema } from "./redemption-schema.mjs";
 import { ensureVoucherChangeSchema } from "./voucher-change-schema.mjs";
 import { ensureMassagePackageSchema } from "./massage-package-schema.mjs";
 import { ensureHistoricalVoucherSalesSchema } from "./voucher-sales-import.mjs";
 import { loadHistoricalReportRows } from "./history-reports.mjs";
+import { seen } from "./stars.mjs";
 
 const blank = () => ({
   count: 0,
@@ -36,7 +44,7 @@ function sum(target, value) {
   }
 }
 
-async function voucherRows(db, { from, to, source }) {
+async function voucherRows(db, user, { from, to, source }) {
   await ensureHistoricalVoucherSalesSchema(db);
   if (source !== "history") {
     await ensureSalesSchema(db);
@@ -55,11 +63,13 @@ async function voucherRows(db, { from, to, source }) {
                   v.closure_kind AS closure,v.closure_amount_cents AS adjustment
            FROM sales s JOIN voucher_register v ON v.sale_id=s.id
            WHERE s.created_at>=? AND s.created_at<=? AND v.closure_kind IS NOT 'replaced'
+             AND ${seen(user, "voucher", "v.id")}
            LIMIT 10001`,
           nativeFrom.startsWith("-") ? "" : nativeFrom,
           nativeTo.startsWith("+") ? "9999-12-31T23:59:59.999Z" : nativeTo,
         ),
-    source === "native"
+    // An imported sale cannot have a star.
+    source === "native" || user.starredOnly
       ? empty
       : stmt(
           db,
@@ -98,28 +108,30 @@ async function voucherRows(db, { from, to, source }) {
 }
 
 // Packages are sold in Rei only, so imported history has none.
-async function packageDays(db, { from, to, source }) {
+async function packageDays(db, user, { from, to, source }) {
   if (source === "history") return new Map();
   await ensureMassagePackageSchema(db);
   const { results } = await stmt(
     db,
     `SELECT sold_on AS date,SUM(void_cents=0) AS count,SUM(original_cents) AS originalCents,
        SUM(refund_cents) AS refundCents,SUM(void_cents) AS voidCents,SUM(net_cents) AS netCents
-     FROM massage_package_sale_totals WHERE sold_on BETWEEN ? AND ? GROUP BY sold_on`,
+     FROM massage_package_sale_totals p WHERE p.sold_on BETWEEN ? AND ? AND ${seen(user, "package", "p.package_id")}
+     GROUP BY sold_on`,
     from,
     to,
   ).all();
   return new Map(results.map(({ date, ...row }) => [date, row]));
 }
 
-async function treatmentDays(db, { from, to, source }) {
+async function treatmentDays(db, user, { from, to, source }) {
   const native =
     source === "history"
       ? { results: [] }
       : await stmt(
           db,
           `SELECT date,COUNT(*) AS count,SUM(net_cents) AS value
-           FROM appointments WHERE date BETWEEN ? AND ? AND status='done' GROUP BY date`,
+           FROM appointments a WHERE a.date BETWEEN ? AND ? AND a.status='done' AND ${seen(user, "appointment", "a.id")}
+           GROUP BY date`,
           from,
           to,
         ).all();
@@ -130,7 +142,7 @@ async function treatmentDays(db, { from, to, source }) {
     ]),
   );
   if (source === "native") return days;
-  const { rows } = await loadHistoricalReportRows(db, { from, to });
+  const { rows } = await loadHistoricalReportRows(db, { from, to }, user);
   for (const row of rows) {
     if (!row.counts_as_visit || row.native_overlap) continue;
     if (!days.has(row.date))
@@ -153,9 +165,11 @@ async function treatmentDays(db, { from, to, source }) {
   return days;
 }
 
-function reportCSV(daysBySource, packages) {
+function reportCSV(daysBySource, packages, starredOnly) {
+  const records = starredOnly ? [ONLY_STARRED] : [];
   const output = [
-    "Date,Source,Vouchers sold,Original sales (RSD),Refunded (RSD),Voided (RSD),Net sales (RSD),Rows with unknown net,Packages sold,Original package sales (RSD),Refunded packages (RSD),Voided packages (RSD),Net package sales (RSD)",
+    "Date,Source,Vouchers sold,Original sales (RSD),Refunded (RSD),Voided (RSD),Net sales (RSD),Rows with unknown net,Packages sold,Original package sales (RSD),Refunded packages (RSD),Voided packages (RSD),Net package sales (RSD)" +
+      (starredOnly ? `,${STARRED_COLUMN}` : ""),
   ];
   const money = (value) => (value / 100).toFixed(2);
   const dates = [
@@ -188,6 +202,7 @@ function reportCSV(daysBySource, packages) {
           money(sold.refundCents),
           money(sold.voidCents),
           money(sold.netCents),
+          ...records,
         ].join(","),
       );
     }
@@ -199,19 +214,19 @@ export async function voucherSalesReport(request, db, user) {
   const { pathname, searchParams } = new URL(request.url);
   const options = reportOptions(searchParams, undefined, 1096);
   const { from, to, source } = options;
-  const daysBySource = await voucherRows(db, options);
-  const packages = await packageDays(db, options);
+  const daysBySource = await voucherRows(db, user, options);
+  const packages = await packageDays(db, user, options);
   if (pathname.endsWith(".csv"))
-    return new Response(reportCSV(daysBySource, packages), {
+    return new Response(reportCSV(daysBySource, packages, user.starredOnly), {
       headers: {
         ...headers,
         "Content-Type": "text/csv; charset=utf-8",
-        "Content-Disposition": `attachment; filename="rei-voucher-sales-${from}-${to}.csv"`,
+        "Content-Disposition": `attachment; filename="${csvFile(user, "voucher-sales")}-${from}-${to}.csv"`,
       },
     });
   const showTreatments = searchParams.get("appointments") === "1";
   const treatments = showTreatments
-    ? await treatmentDays(db, options)
+    ? await treatmentDays(db, user, options)
     : new Map();
   const totals = blank(),
     bySource = { native: blank(), history: blank() },

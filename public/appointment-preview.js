@@ -13,7 +13,6 @@ import {
 } from "./calendar-event.js";
 import { renderTagSummary } from "./tag-editor.js";
 import { leadingGraphemes } from "./display-text.js";
-import { seesClients } from "./permissions.js";
 import { isReleasedBooking } from "./booking-status.js";
 import { starMark } from "./stars.js";
 
@@ -136,8 +135,7 @@ export function appointmentDetailsHTML(
     });
   const a = appointment,
     preview = variant === "preview";
-  const operator = role === "owner" || role === "reception",
-    withClient = seesClients(role);
+  const operator = role === "owner" || role === "reception";
   const therapist =
     catalogue.therapists.find((t) => t.id === a.therapistId)?.name ||
     "Therapist unavailable";
@@ -156,8 +154,7 @@ export function appointmentDetailsHTML(
     a.clientName || (a.clientId ? "Client name unavailable" : "Walk-in");
   const context =
     operator && a.clientId && clientCalendarContextHTML(clientContext, role);
-  const price =
-    withClient && Number.isSafeInteger(a.netCents) && a.netCents >= 0;
+  const price = operator && Number.isSafeInteger(a.netCents) && a.netCents >= 0;
   const fullPrice =
     price && Number.isSafeInteger(a.grossCents) && a.grossCents > a.netCents;
   const packagePayment =
@@ -167,7 +164,7 @@ export function appointmentDetailsHTML(
   return `<article class="appointment-summary${preview ? " is-preview" : ""}" style="--service:${color}">
     <header class="appointment-summary-heading"><p class="appointment-summary-date">${escape(dateLabel(a.date))}${preview ? starMark(a) : ""}</p><div><h2>${escape(clock(a.start))}<span>–</span>${escape(clock(a.start + a.duration))}</h2><span class="appointment-status status-${Object.hasOwn(statuses, a.status) ? a.status : "unknown"}">${escape(status)}</span></div></header>
     ${!preview && operator ? quickStatusesHTML(a.status, quickStatuses) : ""}
-    ${withClient && showClientName ? `<section class="appointment-summary-client"><span class="appointment-client-symbol" aria-hidden="true">${a.clientId ? escape(leadingGraphemes(clientName.trim(), 1).toUpperCase()) : "◇"}</span><div><span class="appointment-detail-label">Client</span><h3>${escape(clientName)}${preview && a.hasTags === true ? appointmentTagIndicator({ accessible: true }) : ""}</h3></div></section>` : ""}
+    ${operator && showClientName ? `<section class="appointment-summary-client"><span class="appointment-client-symbol" aria-hidden="true">${a.clientId ? escape(leadingGraphemes(clientName.trim(), 1).toUpperCase()) : "◇"}</span><div><span class="appointment-detail-label">Client</span><h3>${escape(clientName)}${preview && a.hasTags === true ? appointmentTagIndicator({ accessible: true }) : ""}</h3></div></section>` : ""}
     ${preview && operator && showTags && a.hasTags === true ? tagsRegion : ""}
     ${operator && a.clientId ? `<div${preview ? "" : ' id="summary-client-context"'} class="appointment-client-context" aria-live="polite"${context ? "" : " hidden"}>${context || ""}</div>` : ""}
     <section class="appointment-summary-treatment"><span class="appointment-detail-label">Treatment</span><h3>${escape(a.serviceName)}</h3><div class="appointment-treatment-meta"><span>${escape(a.duration)} minutes</span>${price ? `<span class="appointment-treatment-price">${escape(money(a.netCents))}${fullPrice ? `<small>Full price ${escape(money(a.grossCents))}</small>` : ""}</span>` : ""}</div></section>

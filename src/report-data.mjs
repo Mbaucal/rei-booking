@@ -6,6 +6,7 @@ import {
 } from "./report-schema.mjs";
 import { loadHistoricalReportRows } from "./history-reports.mjs";
 import { ensureMassagePackageSchema } from "./massage-package-schema.mjs";
+import { seen } from "./stars.mjs";
 import { ensureVoucherChangeSchema } from "./voucher-change-schema.mjs";
 import {
   belgradeMidnight,
@@ -34,14 +35,14 @@ export const includesSales = (options) =>
   options.requested === "all" &&
   ["all", "done"].includes(options.status);
 
-export function salesStatements(db, from, to) {
+export function salesStatements(db, from, to, user = {}) {
   const next = shiftDate(to, 1);
   return [
     stmt(
       db,
       `SELECT COUNT(CASE WHEN void_cents=0 THEN 1 END) AS count,COALESCE(SUM(original_cents),0) AS originalCents,
  COALESCE(SUM(refund_cents),0) AS refundCents,COALESCE(SUM(void_cents),0) AS voidCents,COALESCE(SUM(net_cents),0) AS netCents
-FROM massage_package_sale_totals WHERE sold_on BETWEEN ? AND ?`,
+FROM massage_package_sale_totals p WHERE p.sold_on BETWEEN ? AND ? AND ${seen(user, "package", "p.package_id")}`,
       from,
       to,
     ),
@@ -52,7 +53,7 @@ FROM massage_package_sale_totals WHERE sold_on BETWEEN ? AND ?`,
  COALESCE(SUM(CASE WHEN v.closure_kind='void' THEN v.closure_amount_cents END),0) AS voidCents,
  COALESCE(SUM(v.net_sale_cents),0) AS netCents
 FROM sales s JOIN voucher_register v ON v.sale_id=s.id
-WHERE s.created_at>=? AND s.created_at<? AND v.closure_kind IS NOT 'replaced'`,
+WHERE s.created_at>=? AND s.created_at<? AND v.closure_kind IS NOT 'replaced' AND ${seen(user, "voucher", "v.id")}`,
       belgradeMidnight(from),
       next.startsWith("+")
         ? "9999-12-31T23:59:59.999Z"
@@ -70,13 +71,18 @@ export function salesTotals([packages, vouchers]) {
 
 // Shared by the signed-in report/CSV and the narrowly scoped integration API.
 // Historical and native projections must retain the same revision watermark.
-export async function loadPerformanceReport(db, options) {
+// With `user` the report is for that account, which may see only what has a star.
+export async function loadPerformanceReport(db, options, user = {}) {
   await ensureReportSchema(db);
   await ensurePaymentSchema(db);
-  const historical = await loadHistoricalReportRows(db, {
-    from: options.compare ? options.previousFrom : options.from,
-    to: options.to,
-  });
+  const historical = await loadHistoricalReportRows(
+    db,
+    {
+      from: options.compare ? options.previousFrom : options.from,
+      to: options.to,
+    },
+    user,
+  );
   const withSalesRows = includesSales(options);
   const inputs = await db.batch([
     stmt(
@@ -85,7 +91,7 @@ export async function loadPerformanceReport(db, options) {
  ${PAYMENT_COLUMNS}
 FROM appointments a JOIN therapists t ON t.id=a.therapist_id LEFT JOIN therapists rt ON rt.id=a.requested_therapist_id
 ${BONUS_RULE_JOIN}
-WHERE a.date BETWEEN ? AND ? ORDER BY a.date,a.start_minute,a.id LIMIT 20001`,
+WHERE a.date BETWEEN ? AND ? AND ${seen(user, "appointment", "a.id")} ORDER BY a.date,a.start_minute,a.id LIMIT 20001`,
       options.compare ? options.previousFrom : options.from,
       options.to,
     ),
@@ -95,9 +101,11 @@ WHERE a.date BETWEEN ? AND ? ORDER BY a.date,a.start_minute,a.id LIMIT 20001`,
       db,
       "SELECT (SELECT revision FROM history_archive_state WHERE id=1) AS archiveRevision,(SELECT revision FROM history_salon_state WHERE id=1) AS catalogueRevision,COALESCE(MAX(id),0) AS nativeAuditId,strftime('%Y-%m-%dT%H:%M:%fZ','now') AS generatedAt FROM audit_log",
     ),
-    ...(withSalesRows ? salesStatements(db, options.from, options.to) : []),
+    ...(withSalesRows
+      ? salesStatements(db, options.from, options.to, user)
+      : []),
     ...(withSalesRows && options.compare
-      ? salesStatements(db, options.previousFrom, options.previousTo)
+      ? salesStatements(db, options.previousFrom, options.previousTo, user)
       : []),
   ]);
   const clocks = inputs[3].results[0];

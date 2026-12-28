@@ -31,9 +31,10 @@ export function dropFirstAnswers() {
 }
 // Only the kind of account is remembered, so that a signed-out browser asks for
 // nothing but the sign-in.
-export function rememberRole(role) {
+export function rememberAccount(user) {
   try {
-    if (role) localStorage.setItem(roleKey, role);
+    if (user)
+      localStorage.setItem(roleKey, user.starredOnly ? "starred" : user.role);
     else localStorage.removeItem(roleKey);
   } catch {
     // Without storage the answers arrive one after another, as before.
@@ -52,8 +53,16 @@ const role = lastRole();
 if (role) {
   ask("/catalogue");
   // Without the permissions of the account an earlier day waits for the sign-in.
+  // “Starred only” always has them all open.
+  const starredOnly = role === "starred";
   const { page, date, view } = readPageLocation(location.hash, {
-    user: { role },
+    user: starredOnly
+      ? {
+          role: "reception",
+          starredOnly,
+          permissions: { calendar: true, earlierDays: true },
+        }
+      : { role },
     compact: mobileCalendarMedia.matches,
     date: today(),
   });

@@ -128,26 +128,6 @@ test("therapist rendering strips client identity, tag presence, notes, financial
   }
 });
 
-test("an account with Starred only sees whose booking it is, and can do nothing with it", () => {
-  const html = appointmentDetailsHTML(appointment, {
-    role: "starred",
-    catalogue,
-    variant: "preview",
-  });
-  assert.match(html, /Fictional Customer/);
-  assert.match(html, /5,900/);
-  assert.match(html, /Full price/);
-  assert.doesNotMatch(html, /<button|Sensitive fictional note/);
-  assert.doesNotMatch(
-    appointmentDetailsHTML(appointment, {
-      role: "starred",
-      catalogue,
-      variant: "preview",
-      showClientName: false,
-    }),
-    /Fictional Customer/,
-  );
-});
 test("reception sees booking prices; previews are noninteractive and omit private notes", () => {
   const html = appointmentDetailsHTML(appointment, {
     role: "reception",
@@ -164,6 +144,15 @@ test("reception sees booking prices; previews are noninteractive and omit privat
   });
   assert.doesNotMatch(preview, /<button|Sensitive fictional note|Booked on/);
   assert.match(preview, /Fictional Customer/);
+  assert.doesNotMatch(
+    appointmentDetailsHTML(appointment, {
+      role: "owner",
+      catalogue,
+      variant: "preview",
+      showClientName: false,
+    }),
+    /Fictional Customer/,
+  );
   assert.match(
     preview,
     /class="appointment-tag-indicator" role="img" aria-label="Has tags"/,

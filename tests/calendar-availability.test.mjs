@@ -185,6 +185,19 @@ test("explicit therapist/room/table choices are retained and flagged; automatic 
   assert.equal(suggest(fullRooms, { therapistId: true }).available, false);
 });
 
+test("what is taken by a booking that is not shown has no id, and still is not free", () => {
+  const taken = [
+    { date, start: 840, duration: 60, therapistId: "t1" },
+    { date, start: 840, duration: 60, roomId: "r1", bed: 0 },
+  ];
+  assert.deepEqual(
+    suggest(taken).selection,
+    selection({ therapistId: "t2", bed: 1 }),
+  );
+  for (const fixed of [{ therapistId: true }, { roomId: true, bed: true }])
+    assert.equal(suggest(taken, fixed).available, false);
+});
+
 function deferred() {
   let resolve, reject;
   const promise = new Promise((yes, no) => {
@@ -229,9 +242,18 @@ function harness(defaults = {}, initial = {}) {
     feedback,
     catalogue: catalogue(),
     defaults,
-    loadAppointments(day) {
+    loadAppointments({ date: day, start, duration }) {
       const pending = deferred();
-      requests.push({ day, ...pending });
+      requests.push({
+        day,
+        start,
+        duration,
+        ...pending,
+        resolve: (answer) =>
+          pending.resolve(
+            Array.isArray(answer) ? { appointments: answer } : answer,
+          ),
+      });
       return pending.promise;
     },
     applyResources(next) {
@@ -272,6 +294,40 @@ test("late day responses cannot replace suggestions for the new date; input inva
   assert.equal(h.applied.length, 1);
   assert.equal(h.applied[0].date, "2026-09-30");
   assert.equal(h.elements.bed.value, "1");
+});
+
+test("only a time that can be booked is asked for, with its length", async () => {
+  const h = harness();
+  for (const [name, value, message] of [
+    ["duration", "", /Choose a date, start time and duration/],
+    ["duration", "0", /5-minute steps/],
+    ["duration", "61", /5-minute steps/],
+    ["start", "09:00", /5-minute steps/],
+    ["start", "", /Choose a date, start time and duration/],
+  ]) {
+    const before = h.elements[name].value;
+    h.change(name, value, "input");
+    await flush();
+    assert.equal(h.feedback.dataset.state, "warning", value);
+    assert.match(h.feedback.textContent, message);
+    h.elements[name].value = before;
+  }
+  assert.equal(h.requests.length, 1);
+  h.change("duration", "90", "input");
+  assert.deepEqual(
+    h.requests.map(({ day, start, duration }) => [day, start, duration]),
+    [
+      [date, 840, 60],
+      [date, 840, 90],
+    ],
+  );
+  // The answer to the first question no longer counts.
+  h.requests[0].resolve([]);
+  await flush();
+  assert.equal(h.applied.length, 0);
+  h.requests[1].resolve([]);
+  await flush();
+  assert.equal(h.feedback.dataset.state, "available");
 });
 
 test("explicit choices during a pending request supersede it, remain selected on conflict and leave client/note/request untouched", async () => {

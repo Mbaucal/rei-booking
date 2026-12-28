@@ -44,10 +44,10 @@ const receptionPages = new Map([
 
 export function canOpenPage(page, user) {
   if (!pages.has(page)) return false;
-  // The list of what has a star belongs to one kind of account, which has only
-  // that and the calendar.
-  if (user?.role === "starred") return ["calendar", "starred"].includes(page);
-  if (page === "starred") return false;
+  // An account with “Starred only” has the pages of reception, a list of what has
+  // a star, and a dashboard of it.
+  if (page === "starred") return user?.starredOnly === true;
+  if (page === "dashboard" && user?.starredOnly) return can(user, "reports");
   if (user?.role === "owner") return true;
   if (user?.role === "therapist") return page === "calendar";
   if (user?.role !== "reception" || !receptionPages.has(page)) return false;

@@ -1,6 +1,7 @@
 import { text } from "./domain.mjs";
 import { requirePermission } from "./permissions.mjs";
 import { fail, readJSON } from "./security.mjs";
+import { requireSeen, seen } from "./stars.mjs";
 import {
   ensureTagSchema,
   MAX_TAG_LENGTH,
@@ -62,7 +63,7 @@ function readTags(row, scope) {
     );
   return JSON.parse(row.tags);
 }
-function tagStatements(db, scope, id, changes, { actorId, time, appointment }) {
+function tagStatements(db, scope, id, changes, { user, time, appointment }) {
   const { table, field } = scopes[scope];
   const guarded = appointment
     ? `EXISTS (SELECT 1 FROM appointments a WHERE a.id=? AND a.mutation_id=?${scope === "client" ? " AND a.client_id=?" : ""})`
@@ -85,7 +86,7 @@ function tagStatements(db, scope, id, changes, { actorId, time, appointment }) {
        SELECT ?,'remove_tag','${scope}',${field},json_object('tag',name),? FROM ${table}
        WHERE ${criteria}`,
         )
-        .bind(actorId, time, ...remove),
+        .bind(user.id, time, ...remove),
       db.prepare(`DELETE FROM ${table} WHERE ${criteria}`).bind(...remove),
     );
   }
@@ -95,12 +96,13 @@ function tagStatements(db, scope, id, changes, { actorId, time, appointment }) {
         .prepare(
           `INSERT INTO ${table}(${field},tag_key,name,added_by,added_at)
      SELECT ?,json_extract(item.value,'$.key'),COALESCE(
-      (SELECT existing.name FROM ${table} existing WHERE existing.tag_key=json_extract(item.value,'$.key') LIMIT 1),
+      (SELECT existing.name FROM ${table} existing WHERE existing.tag_key=json_extract(item.value,'$.key')
+        AND ${seen(user, scope, `existing.${field}`)} LIMIT 1),
       json_extract(item.value,'$.name')
      ),?,? FROM json_each(?) item WHERE ${guarded}
      ON CONFLICT(${field},tag_key) DO NOTHING`,
         )
-        .bind(id, actorId, time, JSON.stringify(changes.add), ...args),
+        .bind(id, user.id, time, JSON.stringify(changes.add), ...args),
     );
   }
   return queries;
@@ -109,7 +111,7 @@ function tagStatements(db, scope, id, changes, { actorId, time, appointment }) {
 export async function appointmentTagStatements(
   db,
   input,
-  { id, mutationId, clientId, actorId, time },
+  { id, mutationId, clientId, user, time },
 ) {
   if (input === undefined) return [];
   if (!input || typeof input !== "object" || Array.isArray(input))
@@ -122,7 +124,7 @@ export async function appointmentTagStatements(
     fail(400, "Choose a client before saving client tags.");
   if (!clientChanged && !appointmentChanged) return [];
   await ensureTagSchema(db);
-  const context = { actorId, time, appointment: { id, mutationId } };
+  const context = { user, time, appointment: { id, mutationId } };
   return [
     ...tagStatements(db, "client", clientId, client, context),
     ...tagStatements(db, "appointment", id, appointment, context),
@@ -147,6 +149,8 @@ export async function tagRoutes(request, db, user) {
     });
     if (targets.length) {
       await ensureTagSchema(db);
+      for (const { scope, id } of targets)
+        await requireSeen(db, user, scope, id);
       const rows = await db.batch(
         targets.map(({ scope, id }) => tagRead(db, scope, id)),
       );
@@ -164,10 +168,12 @@ export async function tagRoutes(request, db, user) {
     if ([...query].length > MAX_TAG_LENGTH || /\p{Cc}/u.test(query))
       fail(400, `Search up to ${MAX_TAG_LENGTH} characters.`);
     await ensureTagSchema(db);
+    const { table, field } = scopes[scope];
     const rows = await db
       .prepare(
-        `SELECT MIN(name) AS name FROM ${scopes[scope].table}
-     WHERE instr(tag_key,?)>0 GROUP BY tag_key ORDER BY tag_key LIMIT 20`,
+        `SELECT MIN(name) AS name FROM ${table}
+     WHERE instr(tag_key,?)>0 AND ${seen(user, scope, `${table}.${field}`)}
+     GROUP BY tag_key ORDER BY tag_key LIMIT 20`,
       )
       .bind(caseKey(query))
       .all();
@@ -181,7 +187,7 @@ export async function tagRoutes(request, db, user) {
     const select = tagRead(db, "client", id);
     const before = readTags(await select.first(), "client");
     const writes = tagStatements(db, "client", id, changes, {
-      actorId: user.id,
+      user,
       time: new Date().toISOString(),
     });
     if (!writes.length) return Response.json({ tags: before });

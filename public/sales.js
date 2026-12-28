@@ -1,4 +1,4 @@
-import { mountClientMatches } from "./client-matches.js";
+import { closedClientsHint, mountClientMatches } from "./client-matches.js";
 import { renderMassagePackages } from "./massage-packages.js";
 import { moreFiltersButton, mountMoreFilters } from "./more-filters.js";
 import { starMark, starPlace, updateStarMarks } from "./stars.js";
@@ -399,7 +399,8 @@ ${errorHTML}${button("complete-sale", "Complete sale & issue vouchers", true)}</
                 (c) =>
                   `<button class="btn" type="button" data-buyer="${e(c.id)}">${e(c.name)}${c.phone ? ` · ${e(c.phone)}` : ""}</button>`,
               )
-              .join("") || '<p class="hint">No matching clients.</p>';
+              .join("") ||
+            `<p class="hint">No matching clients.${ctx.starredOnly ? ` ${closedClientsHint("choose “Add new client”")}` : ""}</p>`;
           root.querySelectorAll("[data-buyer]").forEach(
             (b) =>
               (b.onclick = () => {
@@ -952,4 +953,6 @@ ${settings.emailReady ? "" : '<p class="hint">Sending will be available once ema
     };
   }
   await (ctx.view.tab === "new-sale" ? startSale() : list());
+  if (ctx.openItem && isCurrent())
+    await openVoucher(ctx.openItem.id).catch(err);
 }

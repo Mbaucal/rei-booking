@@ -8,6 +8,15 @@ import {
 } from "./calendar-corrections.mjs";
 import { requirePermission } from "./permissions.mjs";
 import { requireOpenDays } from "./reception-days.mjs";
+import {
+  changeStar,
+  ensureStarSchema,
+  newStar,
+  seen,
+  starColumn,
+  starStatements,
+  starView,
+} from "./stars.mjs";
 
 const stale = "This block changed. Refresh the calendar before saving again.";
 const statement = (db, sql, ...args) => db.prepare(sql).bind(...args);
@@ -39,17 +48,21 @@ export function projectCalendarBlock(row, role) {
     version: row.version,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+    ...starView(row),
   };
 }
 
-export async function listCalendarBlocks(db, role, from, to) {
+export async function listCalendarBlocks(db, user, from, to) {
+  await ensureStarSchema(db);
   const { results } = await statement(
     db,
-    "SELECT * FROM calendar_blocks WHERE deleted_at IS NULL AND date BETWEEN ? AND ? ORDER BY date,start_minute,id",
+    `SELECT b.*${starColumn(user, "block", "b.id")} FROM calendar_blocks b
+     WHERE b.deleted_at IS NULL AND b.date BETWEEN ? AND ? AND ${seen(user, "block", "b.id")}
+     ORDER BY b.date,b.start_minute,b.id`,
     from,
     to,
   ).all();
-  return results.map((row) => projectCalendarBlock(row, role));
+  return results.map((row) => projectCalendarBlock(row, user.role));
 }
 
 function blockInput(body) {
@@ -81,19 +94,36 @@ function blockInput(body) {
 export async function calendarBlockRoutes(request, db, user) {
   const url = new URL(request.url),
     method = request.method,
-    match = url.pathname.match(/^\/api\/calendar-blocks(?:\/([^/]+))?$/);
+    match = url.pathname.match(
+      /^\/api\/calendar-blocks(?:\/([^/]+?)(\/star)?)?$/,
+    );
   if (!match) return null;
-  const id = match[1];
+  const [, id, star] = match;
   if (!id && method === "GET") {
     const { from, to } = calendarBlockRange(url.searchParams);
     if (user.role !== "therapist") requirePermission(user, "calendar");
     requireOpenDays(user, from);
     return Response.json({
-      blocks: await listCalendarBlocks(db, user.role, from, to),
+      blocks: await listCalendarBlocks(db, user, from, to),
     });
   }
+  if (star && method === "PUT") {
+    requirePermission(user, "calendar");
+    const block = await statement(
+      db,
+      "SELECT id,date FROM calendar_blocks WHERE id=? AND deleted_at IS NULL",
+      id,
+    ).first();
+    if (!block) fail(404, "Calendar block not found.");
+    requireOpenDays(user, block.date);
+    return changeStar(request, db, user, "block", block.id);
+  }
   requirePermission(user, "bookings");
-  if ((!id && method !== "POST") || (id && !["PUT", "DELETE"].includes(method)))
+  if (
+    star ||
+    (!id && method !== "POST") ||
+    (id && !["PUT", "DELETE"].includes(method))
+  )
     fail(405, "This action is not available for calendar blocks.");
   const body = await readJSON(request, 16384),
     time = new Date().toISOString();
@@ -143,7 +173,7 @@ export async function calendarBlockRoutes(request, db, user) {
   const query = id
     ? statement(
         db,
-        `UPDATE calendar_blocks SET ${keys.map((k) => k + "=?").join(",")},updated_at=?,updated_by=?,version=version+1 WHERE id=? AND version=? AND deleted_at IS NULL RETURNING *`,
+        `UPDATE calendar_blocks SET ${keys.map((k) => k + "=?").join(",")},updated_at=?,updated_by=?,version=version+1 WHERE id=? AND version=? AND deleted_at IS NULL RETURNING id`,
         ...Object.values(values),
         time,
         user.id,
@@ -156,18 +186,31 @@ export async function calendarBlockRoutes(request, db, user) {
           keys.length + 4,
         )
           .fill("?")
-          .join(",")}) RETURNING *`,
+          .join(",")}) RETURNING id`,
         recordId,
         ...Object.values(values),
         time,
         time,
         user.id,
       );
-  const results = await db.batch([...correctionQueries, query]);
-  const row = results.at(-1).results[0];
-  if (!row) fail(409, stale);
+  // A saved entry changes its star on its own, never by the way.
+  const starred = !id && newStar(user, body.starred);
+  await ensureStarSchema(db);
+  const results = await db.batch([
+    ...correctionQueries,
+    query,
+    ...(starred
+      ? starStatements(db, user, "block", recordId, true, { time })
+      : []),
+    statement(
+      db,
+      `SELECT b.*${starColumn(user, "block", "b.id")} FROM calendar_blocks b WHERE b.id=?`,
+      recordId,
+    ),
+  ]);
+  if (!results[correctionQueries.length].results[0]) fail(409, stale);
   return Response.json(
-    { block: projectCalendarBlock(row, user.role) },
+    { block: projectCalendarBlock(results.at(-1).results[0], user.role) },
     { status: id ? 200 : 201 },
   );
 }

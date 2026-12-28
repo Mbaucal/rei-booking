@@ -580,12 +580,25 @@ const localTime = (iso) =>
     : "";
 const paymentColumns = (r) =>
   [r.directCents, r.packageCents, r.voucherCents].map(decimal);
-export function reportCSV(report, view = "summary", bonuses = true) {
+// A file for an account with “Starred only” holds a part of the salon. Its name
+// and every line say so, or somebody could take it for all of it.
+export const STARRED_COLUMN = "Records",
+  ONLY_STARRED = "Only with a star";
+export const csvFile = (user, name) =>
+  `rei-${user.starredOnly ? "starred-" : ""}${name}`;
+
+export function reportCSV(
+  report,
+  view = "summary",
+  bonuses = true,
+  starredOnly = false,
+) {
   if (!["summary", "details"].includes(view))
     fail(400, "Choose Summary or Appointment list.");
   let header, rows;
   const combined =
-    report.options.source === "history" || report.totals.historicalRows > 0;
+      report.options.source === "history" || report.totals.historicalRows > 0,
+    salesOf = starredOnly ? "only with a star" : "whole salon";
   if (view === "details") {
     header = [
       "Appointment ID",
@@ -699,8 +712,8 @@ export function reportCSV(report, view = "summary", bonuses = true) {
       "Treatments paid directly RSD",
       "Treatments paid from packages RSD",
       "Treatments paid from vouchers RSD",
-      "Package sales RSD (whole salon, after refunds and voids)",
-      "Voucher sales RSD (whole salon, after refunds and voids)",
+      `Package sales RSD (${salesOf}, after refunds and voids)`,
+      `Voucher sales RSD (${salesOf}, after refunds and voids)`,
       "Money received RSD",
     );
     rows = [...report.groups, { ...report.totals, label: "TOTAL" }].map((r) => [
@@ -740,6 +753,10 @@ export function reportCSV(report, view = "summary", bonuses = true) {
       decimal(r.voucherSalesCents),
       decimal(r.receivedCents),
     ]);
+  }
+  if (starredOnly) {
+    header.push(STARRED_COLUMN);
+    for (const row of rows) row.push(ONLY_STARRED);
   }
   return (
     "\uFEFF" +

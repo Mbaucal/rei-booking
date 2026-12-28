@@ -11,7 +11,11 @@ import {
   reportCSV,
   reportOptions,
 } from "../src/reports.mjs";
-import { receptionPermissions } from "../public/permissions.js";
+import { openAddress } from "../src/starred.mjs";
+import {
+  receptionPermissions,
+  starredPermissions,
+} from "../public/permissions.js";
 import { reportFailure } from "./browser-failure.mjs";
 
 const modulePath = process.env.REI_PLAYWRIGHT_MODULE;
@@ -125,10 +129,15 @@ function fixture() {
     permissionName: null,
     permissionSets: [],
     permissionWrites: [],
-    // Everything that an account with “Starred only” can read.
-    starred: { bookings: [], packages: [], vouchers: [] },
+    // For an account with “Starred only”: which of its switches are not as at the
+    // start. It sees the bookings and the blocked time that are `starred`, these
+    // packages and vouchers, the clients of all that and those it opened itself.
+    starredOnly: null,
+    starred: { packages: [], vouchers: [] },
     starredDetails: new Map(),
     starredPageSize: 50,
+    openedClients: new Set(),
+    refused: [],
     starWrites: [],
     starFailure: false,
     accounts: [
@@ -266,6 +275,20 @@ function accessPreviewUnavailable(f) {
         ?.active)
   );
 }
+// What the server makes of an account with “Starred only”.
+const starredAccount = (switches) => ({
+  role: "reception",
+  starredOnly: true,
+  permissions: {
+    ...starredPermissions,
+    ...switches,
+    calendar: true,
+    earlierDays: true,
+    salesHistory: true,
+    stars: false,
+  },
+  permissionName: null,
+});
 function accessSession(f) {
   const owner = accessUser(f);
   const target = f.preview
@@ -277,18 +300,26 @@ function accessSession(f) {
       ? {
           id: f.preview.targetId,
           name: f.preview.targetName,
-          role: f.preview.role,
           therapistId: target?.therapistId || null,
-          permissions: own?.permissions ?? target?.permissions,
-          permissionName: own?.name ?? null,
+          ...(f.preview.role === "starred"
+            ? starredAccount(target?.starredPermissions)
+            : {
+                role: f.preview.role,
+                permissions: own?.permissions ?? target?.permissions,
+                permissionName: own?.name ?? null,
+              }),
         }
       : {
           id: owner.id,
-          role: f.role,
           name: owner.name,
           therapistId: owner.therapistId,
-          permissions: f.permissions,
-          permissionName: f.permissionName,
+          ...(f.starredOnly
+            ? starredAccount(f.starredOnly)
+            : {
+                role: f.role,
+                permissions: f.permissions,
+                permissionName: f.permissionName,
+              }),
         },
     csrf: "fixture-csrf",
     mustChangePassword: f.preview ? false : f.mustChangePassword,
@@ -307,6 +338,197 @@ async function accessBody(req) {
   let raw = "";
   for await (const chunk of req) raw += chunk;
   return raw ? JSON.parse(raw) : {};
+}
+// Nothing but what has a star reaches an account with “Starred only”. Which other
+// addresses are open to it says the server itself, so a page that asks for a closed
+// one gets the same refusal here, and `refused` keeps it for the scenario.
+async function starredAnswer(f, req, url) {
+  const path = url.pathname.replace(/^\/api/, ""),
+    address = `${req.method} ${path}`,
+    value = (name) => url.searchParams.get(name) || "",
+    number = (name) => Number(value(name)),
+    marked = (list) => list.filter((item) => item.starred),
+    bookings = marked([...f.appointments, ...f.calendarHistory]),
+    seen = ({ id }) =>
+      f.openedClients.has(id) || bookings.some((a) => a.clientId === id),
+    gone = [
+      {
+        error: "This no longer has a star, so it is not open to your account.",
+      },
+      404,
+    ];
+  if (address === "GET /appointments") {
+    const within = (day) => value("from") <= day && day <= value("to"),
+      // To this account everything has one, so nothing says so.
+      ofDays = (list) =>
+        marked(list)
+          .filter((item) => within(item.date))
+          .map(({ starred, ...item }) => item);
+    await f.delayed.get(value("from"))?.promise;
+    return [
+      {
+        appointments: ofDays(f.appointments),
+        blocks: ofDays(f.blocks),
+        history: { appointments: ofDays(f.calendarHistory) },
+        packages: f.starred.packages.filter(({ sale }) => within(sale.date)),
+        vouchers: f.starred.vouchers.filter(({ soldAt }) =>
+          within(soldAt.slice(0, 10)),
+        ),
+      },
+    ];
+  }
+  if (address === "GET /calendar-free") {
+    const time = {
+        date: value("date"),
+        start: number("start"),
+        duration: number("duration"),
+      },
+      then = (item) =>
+        item.date === time.date &&
+        item.start < time.start + time.duration &&
+        item.start + item.duration > time.start,
+      tables = (id) =>
+        Array.from(
+          { length: f.catalogue.rooms.find((r) => r.id === id).capacity },
+          (_, bed) => bed,
+        ),
+      booked = f.appointments
+        .filter((a) => then(a) && !["cancelled", "no_show"].includes(a.status))
+        .flatMap(({ therapistId, roomId, bed }) => [
+          { therapistId },
+          { roomId, bed },
+        ]),
+      closed = f.blocks
+        .filter((block) => then(block) && block.blocksAvailability)
+        .flatMap(({ resourceType, resourceId, bed }) =>
+          resourceType === "therapist"
+            ? { therapistId: resourceId }
+            : (bed === null ? tables(resourceId) : [bed]).map((one) => ({
+                roomId: resourceId,
+                bed: one,
+              })),
+        );
+    return [
+      {
+        appointments: [...booked, ...closed].map((place) => ({
+          ...time,
+          ...place,
+        })),
+      },
+    ];
+  }
+  if (address === "GET /clients")
+    return [
+      {
+        clients: f.clients.filter(
+          (client) =>
+            seen(client) &&
+            JSON.stringify(client)
+              .toLowerCase()
+              .includes(value("q").toLowerCase()),
+        ),
+      },
+    ];
+  if (address === "GET /clients/matches")
+    return [
+      {
+        matches: f.clients
+          .filter(({ phone }) => phone && phone === value("phone"))
+          .map(({ id, name, phone, ...client }) => ({
+            id,
+            name,
+            phone,
+            matchedOn: ["phone"],
+            ...(seen({ id }) ? client : { closed: true }),
+          })),
+      },
+    ];
+  const [, opened] = address.match(/^POST \/clients\/([^/]+)\/open$/) || [];
+  if (opened) {
+    const { phone } = await accessBody(req),
+      client = f.clients.find((c) => c.id === opened && c.phone === phone);
+    assert.equal(req.headers["x-csrf-token"], "fixture-csrf");
+    if (!client)
+      return [{ error: "No client has these contact details." }, 404];
+    f.openedClients.add(opened);
+    return [{ client }];
+  }
+  const [, section, id] =
+    address.match(
+      /^GET \/starred\/(bookings|packages|vouchers)(?:\/([^/]+))?$/,
+    ) || [];
+  if (section) {
+    const listed = (a) => ({
+        ...a,
+        kind: a.imported ? "imported" : "booking",
+        id: a.id.replace("history:", ""),
+        therapistName:
+          a.therapistName ??
+          f.catalogue.therapists.find((t) => t.id === a.therapistId)?.name,
+        roomName:
+          a.roomName ?? f.catalogue.rooms.find((r) => r.id === a.roomId)?.name,
+      }),
+      lists = {
+        ...f.starred,
+        // What is coming first, then the days behind from the latest one.
+        bookings: bookings
+          .map(listed)
+          .sort((a, b) =>
+            a.date >= "2026-09-30" && b.date >= "2026-09-30"
+              ? a.date.localeCompare(b.date) || a.start - b.start
+              : b.date.localeCompare(a.date),
+          ),
+      };
+    if (id) {
+      const item = lists[section].find((entry) => entry.id === id);
+      return item
+        ? [
+            {
+              item: {
+                client: null,
+                payment: null,
+                vouchers: [],
+                ...item,
+                ...f.starredDetails.get(id),
+              },
+            },
+          ]
+        : gone;
+    }
+    const q = value("q").toLowerCase(),
+      page = number("page"),
+      pageSize = f.starredPageSize,
+      found = lists[section].filter((item) =>
+        JSON.stringify(item).toLowerCase().includes(q),
+      );
+    await f.delayed.get("starred:" + q)?.promise;
+    return [
+      {
+        items: found.slice(page * pageSize, (page + 1) * pageSize),
+        count: found.length,
+        page,
+        pageSize,
+        counts: Object.fromEntries(
+          Object.entries(lists).map(([key, all]) => [key, all.length]),
+        ),
+      },
+    ];
+  }
+  const route = openAddress(address);
+  if (!route) {
+    f.refused.push(address);
+    return [{ error: "You do not have access to this action." }, 403];
+  }
+  const [, own] = address.match(route.pattern),
+    kinds = {
+      appointment: [f.appointments, own],
+      imported: [f.calendarHistory, "history:" + own],
+      block: [f.blocks, own],
+    };
+  if (route.kind === "client" && !seen({ id: own })) return gone;
+  if (!kinds[route.kind]) return null;
+  const [list, wanted] = kinds[route.kind];
+  return marked(list).some((item) => item.id === wanted) ? null : gone;
 }
 function accountAnswer(f, account) {
   const own = f.permissionSets.find(({ id }) => id === account.permissionId);
@@ -495,17 +717,23 @@ const server = createServer(async (req, res) => {
             { error: "This email or username is already in use." },
             409,
           );
-        const saved = {
-          ...previous,
-          ...body,
-          login,
-          id: previous?.id || `qa-created-${f.accounts.length}`,
-          active: body.active ?? true,
-          mustChangePassword: body.password
-            ? true
-            : previous?.mustChangePassword || false,
-          version: (previous?.version || 0) + 1,
-        };
+        const { permissions, ...fields } = body,
+          saved = {
+            ...previous,
+            ...fields,
+            // Each kind of account keeps its own switches.
+            ...(permissions && {
+              [body.role === "starred" ? "starredPermissions" : "permissions"]:
+                permissions,
+            }),
+            login,
+            id: previous?.id || `qa-created-${f.accounts.length}`,
+            active: body.active ?? true,
+            mustChangePassword: body.password
+              ? true
+              : previous?.mustChangePassword || false,
+            version: (previous?.version || 0) + 1,
+          };
         delete saved.password;
         if (body.password) f.accountPasswords.set(saved.id, body.password);
         if (previous) f.accounts[f.accounts.indexOf(previous)] = saved;
@@ -557,72 +785,9 @@ const server = createServer(async (req, res) => {
           req.method === "POST" ? 201 : 200,
         );
       }
-      if (
-        accessSession(f).user.role === "starred" &&
-        !url.pathname.startsWith("/api/photos/therapists/")
-      ) {
-        if (url.pathname === "/api/catalogue" && req.method === "GET") {
-          const catalogue = structuredClone(f.catalogue);
-          for (const service of catalogue.services) delete service.priceCents;
-          return json(catalogue);
-        }
-        if (url.pathname === "/api/appointments" && req.method === "GET") {
-          const from = url.searchParams.get("from"),
-            to = url.searchParams.get("to"),
-            within = (day) => from <= day && day <= to,
-            marked = (list) =>
-              list
-                .filter((a) => a.starred && within(a.date))
-                .map(({ starred, hasTags, ...a }) => a);
-          await f.delayed.get(from)?.promise;
-          return json({
-            appointments: marked(f.appointments),
-            blocks: [],
-            history: {
-              appointments: marked(f.calendarHistory),
-              therapists: [],
-            },
-            packages: f.starred.packages.filter(({ sale }) =>
-              within(sale.date),
-            ),
-            vouchers: f.starred.vouchers.filter(({ soldAt }) =>
-              within(soldAt.slice(0, 10)),
-            ),
-          });
-        }
-        const [, section, id] =
-          url.pathname.match(
-            /^\/api\/starred\/(bookings|packages|vouchers)(?:\/([^/]+))?$/,
-          ) || [];
-        if (!section || req.method !== "GET")
-          return json({ error: "Only what has a star is open" }, 403);
-        const items = f.starred[section];
-        if (id)
-          return items.some((item) => item.id === id)
-            ? json({ item: f.starredDetails.get(id) })
-            : json(
-                {
-                  error:
-                    "This no longer has a star, so it is not open to your account.",
-                },
-                404,
-              );
-        const q = url.searchParams.get("q").toLowerCase(),
-          page = Number(url.searchParams.get("page")),
-          pageSize = f.starredPageSize,
-          found = items.filter((item) =>
-            JSON.stringify(item).toLowerCase().includes(q),
-          );
-        await f.delayed.get("starred:" + q)?.promise;
-        return json({
-          items: found.slice(page * pageSize, (page + 1) * pageSize),
-          count: found.length,
-          page,
-          pageSize,
-          counts: Object.fromEntries(
-            Object.entries(f.starred).map(([key, all]) => [key, all.length]),
-          ),
-        });
+      if (accessSession(f).user.starredOnly) {
+        const answer = await starredAnswer(f, req, url);
+        if (answer) return json(...answer);
       }
       if (
         /^\/api\/report-access\/tokens(?:\/[^/]+(?:\/rotate)?)?$/.test(
@@ -693,6 +858,7 @@ const server = createServer(async (req, res) => {
       }
       if (
         f.preview &&
+        f.preview.role !== "starred" &&
         (url.pathname.startsWith("/api/reports/") ||
           url.pathname.startsWith("/api/sales/") ||
           (f.preview.role === "therapist" &&
@@ -1013,18 +1179,18 @@ const server = createServer(async (req, res) => {
         });
       }
       const star = url.pathname.match(
-        /^\/api\/(history\/)?appointments\/([^/]+)\/star$/,
+        /^\/api\/(history\/)?(?:appointments|calendar-blocks)\/([^/]+)\/star$/,
       );
       if (star && req.method === "PUT") {
         const { starred } = await accessBody(req),
           id = (star[1] ? "history:" : "") + star[2],
-          item = [...f.appointments, ...f.calendarHistory].find(
+          item = [...f.appointments, ...f.calendarHistory, ...f.blocks].find(
             (a) => a.id === id,
           );
         assert.equal(req.headers["x-csrf-token"], "fixture-csrf");
         f.starWrites.push([url.pathname, starred]);
         if (f.starFailure) return json({ error: "Fictional star outage" }, 503);
-        if (!item) return json({ error: "Appointment not found." }, 404);
+        if (!item) return json({ error: "This was not found." }, 404);
         item.starred = starred;
         return json({ starred });
       }
@@ -1117,6 +1283,7 @@ const server = createServer(async (req, res) => {
         const previous = f.blocks[index];
         const saved = {
           ...body,
+          starred: previous?.starred ?? (body.starred || !!f.starredOnly),
           id: previous?.id || "block-" + f.blockWrites.length,
           version: (previous?.version || 0) + 1,
           createdAt: previous?.createdAt || "2026-10-01T08:00:00Z",
@@ -1170,6 +1337,8 @@ const server = createServer(async (req, res) => {
           ),
           ...previous,
           ...body,
+          // What this account makes gets a star by itself.
+          ...(f.starredOnly && { starred: true }),
           version: (previous?.version || 0) + 1,
         };
         if (body.newClient) {
@@ -1304,6 +1473,11 @@ async function scenario(name, device, run) {
       [],
       "The actual application emitted a browser exception",
     );
+    assert.deepEqual(
+      f.refused,
+      [],
+      "An account with Starred only asked for what is closed to it",
+    );
     passed++;
     console.log(`PASS ${device.name}: ${name}`);
   } catch (error) {
@@ -1410,16 +1584,10 @@ async function editableFonts(page, scope, label) {
     label + " uses at least 16px for every rendered editable field",
   );
 }
-// An account with “Starred only” looks, and asks for nothing it may not have.
-function assertOnlyStarred(f) {
-  assert.deepEqual(
-    [...new Set(f.requests.map(({ path }) => path))].filter(
-      (path) =>
-        !/^\/api\/(session$|catalogue$|appointments$|starred\/)/.test(path),
-    ),
-    [],
-  );
-  assert.ok(f.requests.every(({ method }) => method === "GET"));
+// An account with “Starred only” that may do everything, but for these switches.
+function starredSession(f, ...off) {
+  f.role = "reception";
+  f.starredOnly = Object.fromEntries(off.map((key) => [key, false]));
 }
 async function noPageOverflow(page, label) {
   const sizes = await page.evaluate(() => ({
@@ -2709,7 +2877,7 @@ try {
           therapistId: null,
         });
         const edit = page.locator(`[data-user-edit="${desk.id}"]`),
-          panel = page.locator("#access-permissions"),
+          panel = page.locator("#access-reception"),
           choice = (key) => panel.locator(`input[name="${key}"]`),
           chosen = () =>
             panel
@@ -3277,7 +3445,7 @@ try {
         // The account shows what the permission allows, without switches.
         await edit.click();
         await role.selectOption("set:" + id);
-        await page.locator("#access-permissions").waitFor({ state: "hidden" });
+        await page.locator("#access-reception").waitFor({ state: "hidden" });
         const allows = await page.locator("#access-named li").allTextContents();
         assert.ok(allows.includes("Add and change bookings"));
         assert.equal(allows.includes("Gift vouchers"), false);
@@ -3692,30 +3860,98 @@ try {
     );
   for (const device of [desktop, phone])
     await scenario(
-      "an account with Starred only sees what has a star, and asks for nothing else",
+      "blocked time takes a star in its details and in its form",
+      device,
+      async ({ page, f, open }) => {
+        f.role = "reception";
+        f.permissions = { ...receptionPermissions };
+        f.blocks = [
+          calendarBlock("pause", {
+            start: 660,
+            duration: 60,
+            resourceType: "therapist",
+            resourceId: "tA",
+            bed: null,
+          }),
+        ];
+        const star = page.locator("#drawer-star"),
+          pressed = () => star.getAttribute("aria-pressed"),
+          card = (id) => page.locator(`[data-calendar-block="${id}"]`).first(),
+          mark = (id) => card(id).locator(".star-mark"),
+          said = (text) =>
+            page.locator("#toast").filter({ hasText: text }).waitFor(),
+          saved = async () => {
+            await page.locator("#form-save").click();
+            await page.locator("#drawer").waitFor({ state: "hidden" });
+          };
+        await open();
+        assert.equal(await mark("pause").count(), 0);
+        await card("pause").click();
+        await star.waitFor();
+        assert.equal(await pressed(), "false");
+        await star.click();
+        await said("Star added.");
+        await page.locator("#drawer-close").click();
+        await mark("pause").waitFor();
+        assert.match(await card("pause").getAttribute("aria-label"), /Starred/);
+
+        // A new one takes it along, and keeps it when it is changed.
+        await openAdd(page, "block");
+        await blockControl(page, "title").fill("Fictional starred pause");
+        await blockControl(page, "start").fill("15:00");
+        assert.equal(await pressed(), "false");
+        await star.click();
+        await saved();
+        assert.equal(f.blockWrites[0].body.starred, true);
+        await mark("block-1").waitFor();
+        await capture(page, `${device.name}-starred-blocked-time`);
+        await card("block-1").click();
+        await page.locator("#calendar-block-edit").click();
+        await blockControl(page, "title").fill("Fictional longer pause");
+        assert.equal(await pressed(), "true");
+        await saved();
+        assert.equal("starred" in f.blockWrites[1].body, false);
+        await card("block-1").getByText("Fictional longer pause").waitFor();
+        await mark("block-1").waitFor();
+        await card("block-1").click();
+        await star.click();
+        await said("Star removed.");
+        await page.locator("#drawer-close").click();
+        await mark("block-1").waitFor({ state: "detached" });
+        assert.deepEqual(f.starWrites, [
+          ["/api/calendar-blocks/pause/star", true],
+          ["/api/calendar-blocks/block-1/star", false],
+        ]);
+      },
+    );
+  for (const device of [desktop, phone])
+    await scenario(
+      "an account with Starred only finds everything that has a star in one list",
       device,
       async ({ page, f }) => {
         const visit = (id, day, extra) => ({
-          kind: "booking",
-          id,
-          date: day,
-          start: 600,
-          duration: 60,
+          ...booking(id, "tA", "r1", 1, 600, 60, day),
           status: "confirmed",
-          serviceName: "QA Massage",
-          clientName: "Fictional QA Client",
-          therapistName: "QA Therapist A",
-          roomName: "QA Couple",
-          netCents: 470000,
+          starred: true,
           ...extra,
         });
-        f.role = "starred";
-        f.permissions = undefined;
+        starredSession(f);
         f.starredPageSize = 2;
-        f.starred.bookings = [
-          visit("b1", "2026-10-02"),
-          visit("b2", "2026-10-05", { clientName: "Fictional Jelena" }),
-          visit("b3", "2026-09-20", { status: "done", clientName: null }),
+        f.appointments = [
+          visit("b1", "2026-10-02", { note: "Fictional <b>note</b>" }),
+          visit("b2", "2026-10-05", {
+            clientId: null,
+            clientName: "Fictional Jelena",
+          }),
+          visit("b3", "2026-09-20", {
+            status: "done",
+            clientId: null,
+            clientName: null,
+          }),
+          visit("b4", "2026-10-03", {
+            starred: false,
+            clientName: "Fictional stranger",
+          }),
         ];
         f.starred.vouchers = [
           {
@@ -3738,32 +3974,48 @@ try {
         ];
         f.starredDetails
           .set("b1", {
-            ...visit("b1", "2026-10-02"),
             client: {
               name: "Fictional QA Client",
               phone: "+381600000001",
               email: "qa@example.test",
               instagram: "fictional.qa",
             },
-            requestedTherapistName: "QA Therapist A",
-            bed: 1,
-            grossCents: 500000,
             payment: { method: "cash" },
             vouchers: [{ code: "R-00077", appliedCents: 100000 }],
-            tags: ["Fictional tag"],
-            note: "Fictional <b>note</b>",
-            createdAt: "2026-09-29T08:00:00Z",
           })
           .set("v1", {
-            ...f.starred.vouchers[0],
             buyerEmail: "buyer@example.test",
             paymentReference: "Fictional slip",
             saleReference: "S-00012",
             closure: null,
             uses: [],
           });
+        await page.route("**/api/sales/**", (route) => {
+          const path = new URL(route.request().url()).pathname,
+            [voucher] = f.starred.vouchers;
+          return route.fulfill({
+            json: path.endsWith("/settings")
+              ? { design: {}, version: 1, emailReady: false }
+              : path.endsWith("/v1")
+                ? {
+                    voucher: { ...voucher, issuedAt: voucher.soldAt },
+                    preview: { html: "<p>Fictional gift preview</p>" },
+                    redemptions: [],
+                    deliveries: [],
+                  }
+                : {
+                    count: 1,
+                    page: 0,
+                    view: "net",
+                    totalCents: 470000,
+                    originalCents: 470000,
+                    voidedCents: 0,
+                    refundedCents: 0,
+                    vouchers: [{ ...voucher, issuedAt: voucher.soldAt }],
+                  },
+          });
+        });
         const list = page.locator("#starred-list"),
-          details = page.locator("#starred-details"),
           drawer = page.locator("#drawer"),
           row = (id) => page.locator(`[data-starred-id="${id}"]`),
           section = (key) => page.locator(`[data-starred-section="${key}"]`),
@@ -3779,40 +4031,48 @@ try {
           };
         await page.goto(origin + "#page=starred");
         await row("b1").waitFor();
-        assert.equal(await page.locator("#mobile-add").isVisible(), false);
         assert.deepEqual(await shown(), ["b1", "b2"]);
         assert.match(await section("bookings").innerText(), /Bookings\s*3/);
         assert.match(await section("packages").innerText(), /Packages\s*0/);
         await noPageOverflow(page, "Starred bookings");
         await capture(page, `${device.name}-starred-bookings`);
 
-        // Every detail, only to read.
+        // A booking opens like everywhere else, with every detail at once.
         await row("b1").click();
-        await details.locator("article").waitFor();
-        const text = (await drawer.innerText()).toLowerCase();
+        await drawer.locator(".starred-contact").first().waitFor();
+        // The space in an amount is one that does not break.
+        const text = (await drawer.innerText())
+          .replace(/\s+/g, " ")
+          .toLowerCase();
         for (const expected of [
           "2 Oct 2026",
           "+381600000001",
           "qa@example.test",
           "@fictional.qa",
           "QA Couple · Table 2",
-          "R-00077",
-          "Fictional tag",
+          "Cash",
+          "R-00077 · RSD 1,000",
           "Fictional <b>note</b>",
         ])
           assert.ok(text.includes(expected.toLowerCase()), expected);
-        assert.equal(await details.locator("b").count(), 0);
-        assert.deepEqual(
-          await drawer
-            .locator("button, input, select, textarea, a[href]")
-            .evaluateAll((all) =>
-              all.filter((el) => el.offsetParent).map((el) => el.id),
-            ),
-          ["drawer-close", "appointment-summary-show"],
-          "Only what closes the details and what shows it in the calendar",
+        assert.equal(
+          await drawer.locator(".appointment-summary-note b").count(),
+          0,
         );
+        assert.equal(await drawer.locator("#drawer-star").isVisible(), false);
         await noPageOverflow(page, "Starred booking");
-        await close();
+        await capture(page, `${device.name}-starred-booking`);
+
+        // It is changed from here, and the list says so by itself.
+        await page.locator("#appointment-summary-edit").click();
+        await control(page, "start").fill("12:00");
+        await page.locator("#form-save").click();
+        await drawer.waitFor({ state: "hidden" });
+        await row("b1").getByText("12:00–13:00").waitFor();
+        assert.deepEqual(
+          f.writes.map(({ path, body }) => [path, body.date, body.start]),
+          [["/api/appointments/b1", "2026-10-02", 720]],
+        );
 
         // Two at a time, and what is behind stands apart.
         await page.locator("#starred-next").click();
@@ -3837,20 +4097,11 @@ try {
         await page.locator("#starred-search").fill("");
         await row("b1").waitFor();
 
+        // A refresh stays with the vouchers and asks for no other list.
         await section("packages").click();
         await list.getByText("No package has a star").waitFor();
         await section("vouchers").click();
-        await row("v1").click();
-        await details.locator("article").waitFor();
-        assert.match(
-          await drawer.innerText(),
-          /R-00077[\s\S]*Fictional recipient[\s\S]*Fictional buyer[\s\S]*Card/,
-        );
-        assert.equal(await drawer.locator("#drawer-star").isVisible(), false);
-        await close();
-
-        // A refresh stays with the vouchers and asks for no other list.
-        assertOnlyStarred(f);
+        await row("v1").waitFor();
         f.requests.length = 0;
         assert.equal(new URL(page.url()).hash, "#page=starred&tab=vouchers");
         await page.reload();
@@ -3864,46 +4115,38 @@ try {
         await page.goBack();
         await list.getByText("No package has a star").waitFor();
 
-        // A new star comes by itself, and one taken away closes what it opened.
-        await section("bookings").click();
-        await row("b1").waitFor();
-        const news = async () => {
-          const asked = page.waitForResponse((response) =>
-            response.url().includes("/api/starred/bookings?"),
-          );
-          await page.evaluate(() => dispatchEvent(new Event("focus")));
-          await asked;
-          await renderedFrames(page);
-        };
-        f.starred.bookings.unshift(visit("b0", "2026-10-01"));
-        await news();
-        assert.deepEqual(await shown(), ["b0", "b1"]);
-        // Details that are open follow the salon, and close with their star.
-        await row("b1").click();
-        await details.getByText("QA Couple · Table 2").waitFor();
-        f.starredDetails.get("b1").date = "2026-10-03";
-        f.starredDetails.get("b1").start = 720;
-        await news();
-        await details.getByText(/12:00–13:00/).waitFor();
+        // A voucher shows everything too. It is used and corrected in Sales.
+        await section("vouchers").click();
+        await row("v1").click();
+        await page.locator("#starred-open-sales").waitFor();
         assert.match(
-          await page.locator("#drawer-kicker").textContent(),
-          /3 Oct 2026/,
+          await drawer.innerText(),
+          /R-00077[\s\S]*Fictional recipient[\s\S]*Fictional buyer[\s\S]*Card/,
         );
-        f.starred.bookings.splice(1, 1);
-        await news();
-        await details.getByText(/no longer has a star/).waitFor();
-        assert.doesNotMatch(await drawer.innerText(), /381600000001/);
+        await page.locator("#starred-open-sales").click();
+        await page.locator('#app[data-page="sales"]').waitFor();
+        await page.locator("#voucher-preview").waitFor();
+        assert.match(await drawer.innerText(), /R-00077/);
+        await close();
+
+        // A new star comes by itself. What has just lost its own says so, and
+        // then leaves the list.
+        await navigate(page, "starred");
+        await row("b1").waitFor();
+        f.appointments.push(visit("b0", "2026-10-01"));
+        const asked = page.waitForResponse((response) =>
+          response.url().includes("/api/starred/bookings?"),
+        );
+        await page.evaluate(() => dispatchEvent(new Event("focus")));
+        await asked;
+        await row("b0").waitFor();
+        assert.deepEqual(await shown(), ["b0", "b1"]);
+        f.appointments.at(-1).starred = false;
+        await row("b0").click();
+        await drawer.getByText(/no longer has a star/).waitFor();
         await close();
         await row("b2").waitFor();
-        assert.deepEqual(await shown(), ["b0", "b2"]);
-        // The list may still show what has just lost its star.
-        f.starred.bookings.shift();
-        await row("b0").click();
-        await details.getByText(/no longer has a star/).waitFor();
-        await close();
-        await row("b3").waitFor();
-        assert.deepEqual(await shown(), ["b2", "b3"]);
-        assertOnlyStarred(f);
+        assert.deepEqual(await shown(), ["b1", "b2"]);
       },
     );
   for (const device of [desktop, phone])
@@ -3913,37 +4156,9 @@ try {
       async ({ page, f }) => {
         const marked = (id, ...place) => ({
             ...booking(id, ...place),
+            note: "Fictional marked note",
             starred: true,
           }),
-          details = (a) => ({
-            ...a,
-            kind: a.imported ? "imported" : "booking",
-            client: {
-              name: a.clientName,
-              phone: "+381600000001",
-              email: null,
-              instagram: null,
-            },
-            therapistName: "QA Therapist A",
-            roomName: "QA Couple",
-            requestedTherapistName: null,
-            payment: { method: "cash" },
-            vouchers: [],
-            tags: [],
-            note: "Fictional marked note",
-          }),
-          own = marked("a1", "tA", "r1", 0),
-          cancelled = {
-            ...marked("a2", "tB", "r1", 1, 720),
-            status: "cancelled",
-          },
-          evening = marked("a3", "tC", "r2", 0, 1200, 60, "2026-10-05"),
-          imported = {
-            ...marked("history:h1", "tB", "r1", 1, 780),
-            imported: true,
-            sourceStatus: "Confirmed",
-            clientName: "Fictional imported",
-          },
           pack = {
             id: "p1",
             code: "PKG-1",
@@ -3972,33 +4187,48 @@ try {
             soldAt: `${date}T10:00:00Z`,
             buyerName: "Fictional buyer",
             paymentMethod: "card",
+          },
+          client = {
+            name: "Fictional QA Client",
+            phone: "+381600000001",
+            email: null,
+            instagram: null,
           };
-        f.role = "starred";
-        f.permissions = undefined;
+        starredSession(f);
         f.appointments = [
-          own,
-          cancelled,
-          evening,
+          marked("a1", "tA", "r1", 0),
+          { ...marked("a2", "tB", "r1", 1, 720), status: "cancelled" },
+          marked("a3", "tC", "r2", 0, 1200, 60, "2026-10-05"),
           {
             ...booking("other", "tC", "r2", 0, 660),
             clientName: "Fictional stranger",
           },
         ];
-        f.calendarHistory = [imported];
-        f.blocks = [calendarBlock("closed", { title: "Fictional closure" })];
-        f.starred.bookings = [
-          own,
-          cancelled,
-          evening,
-          { ...imported, id: "h1" },
+        f.calendarHistory = [
+          {
+            ...marked("history:h1", "tB", "r1", 1, 780),
+            imported: true,
+            sourceStatus: "Confirmed",
+            clientName: "Fictional imported",
+          },
+        ];
+        f.blocks = [
+          calendarBlock("closed", { title: "Fictional closure" }),
+          calendarBlock("pause", {
+            title: "Fictional pause",
+            start: 900,
+            resourceType: "therapist",
+            resourceId: "tA",
+            bed: null,
+            starred: true,
+          }),
         ];
         f.starred.packages = [pack];
         f.starred.vouchers = [voucher];
-        for (const a of f.starred.bookings)
-          f.starredDetails.set(a.id, details(a));
+        for (const id of ["a1", "a2", "a3", "h1"])
+          f.starredDetails.set(id, { client });
         f.starredDetails
           .set("p1", {
-            ...pack,
             buyer: { name: "Fictional owner", phone: "+381600000002" },
             treatments: [{ name: "QA Massage", duration: 60 }],
             shared: [],
@@ -4007,7 +4237,6 @@ try {
             createdAt: `${date}T10:00:00Z`,
           })
           .set("v1", {
-            ...voucher,
             buyerEmail: "",
             paymentReference: "",
             saleReference: "S-00012",
@@ -4019,13 +4248,17 @@ try {
           card = (id) => page.locator(`[data-appointment="${id}"]`),
           sold = (id) => page.locator(`[data-sold="${id}"]`),
           line = page.locator("#calendar-stars"),
-          cards = async () => [
+          ids = async (key) => [
             ...new Set(
               await page
-                .locator("[data-appointment]")
-                .evaluateAll((all) => all.map((el) => el.dataset.appointment)),
+                .locator(`#calendar-body [data-${key}]`)
+                .evaluateAll(
+                  (all, name) => all.map((el) => el.getAttribute(name)),
+                  "data-" + key,
+                ),
             ),
           ],
+          cards = async () => (await ids("appointment")).sort(),
           close = async () => {
             await page.locator("#drawer-close").click();
             await drawer.waitFor({ state: "hidden" });
@@ -4048,11 +4281,9 @@ try {
             await asked;
             await renderedFrames(page);
           };
-        // Every address it may not open leads to the calendar.
+        // It starts with the calendar, and so does an address it may not open.
         for (const [index, address] of [
           "",
-          "#page=clients",
-          "#page=sales",
           "#page=users",
           `#page=calendar&date=${date}&mode=all`,
         ].entries()) {
@@ -4066,65 +4297,46 @@ try {
           );
         }
         await card("a1").first().waitFor();
-        assert.deepEqual(await openPages(page), ["calendar", "starred"]);
-        assert.deepEqual((await cards()).sort(), ["a1", "history:h1"]);
+        assert.deepEqual((await openPages(page)).sort(), [
+          "calendar",
+          "clients",
+          "dashboard",
+          "reports",
+          "sales",
+          "services",
+          "starred",
+          "team",
+        ]);
+        assert.deepEqual(await cards(), ["a1", "history:h1"]);
+        assert.deepEqual(await ids("calendar-block"), ["pause"]);
         assert.match(await card("a1").first().innerText(), /QA Client/);
         const seen = (await page.locator("body").textContent()).replace(
           /\s+/g,
           " ",
         );
-        assert.doesNotMatch(seen, /Fictional (stranger|closure)|Blocked time/);
-        assert.match(seen, /Only what has a star · read-only/);
-        for (const id of [
-          "appointment-add",
-          "calendar-block-add",
-          "mobile-add",
-        ])
-          assert.equal(await page.locator("#" + id).isVisible(), false, id);
+        assert.doesNotMatch(seen, /Fictional (stranger|closure)/);
+        assert.match(seen, /Only what has a star/);
+        assert.equal(
+          await page.locator("#calendar-body .star-mark").count(),
+          0,
+        );
+        assert.equal(
+          await page
+            .locator(device === phone ? "#mobile-add" : "#appointment-add")
+            .isVisible(),
+          true,
+        );
         await noPageOverflow(page, "Starred calendar");
         await capture(page, `${device.name}-starred-calendar`);
 
-        // It looks and changes nothing: neither a free place nor a dragged card
-        // opens a form.
-        const place = await page
-          .locator('[data-kind="therapist"][data-resource="tA"]')
-          .first()
-          .boundingBox();
-        await page.mouse.click(
-          place.x + place.width / 2,
-          place.y + (await pixelAt(page, 720)),
-        );
-        if (device === desktop) {
-          const box = await card("a1").first().boundingBox();
-          await page.mouse.move(box.x + box.width / 2, box.y + 10);
-          await page.mouse.down();
-          await page.mouse.move(box.x + box.width / 2, box.y + 130, {
-            steps: 6,
-          });
-          await page.mouse.up();
-          await renderedFrames(page);
-          assert.equal(
-            (await card("a1").first().boundingBox()).y,
-            box.y,
-            "The card stays where it is",
-          );
-        }
-        assert.equal(
-          await page.locator(".calendar-reschedule-preview").count(),
-          0,
-        );
-        if (await drawer.isVisible()) {
-          assert.equal(await page.locator("form", { has: drawer }).count(), 0);
-          await close();
-        }
-
-        // Everything that belongs to one of them, also an imported one.
-        for (const [id, name] of [
-          ["a1", "Fictional QA Client"],
-          ["history:h1", "Fictional imported"],
+        // Everything that belongs to one of them, also an imported one, and the
+        // same buttons as at the desk.
+        for (const [id, name, edit] of [
+          ["a1", "Fictional QA Client", "edit"],
+          ["history:h1", "Fictional imported", "edit-imported"],
         ]) {
           await card(id).first().click();
-          await article.waitFor();
+          await drawer.locator(".starred-contact").first().waitFor();
           const text = await drawer.innerText();
           for (const expected of [
             name,
@@ -4133,14 +4345,8 @@ try {
             "Fictional marked note",
           ])
             assert.ok(text.includes(expected), `${id}: ${expected}`);
-          assert.deepEqual(
-            await drawer
-              .locator("button, input, select, textarea, a[href]")
-              .evaluateAll((all) =>
-                all.filter((el) => el.offsetParent).map((el) => el.id),
-              ),
-            ["drawer-close"],
-          );
+          await drawer.locator("#appointment-summary-" + edit).waitFor();
+          assert.equal(await drawer.locator("#drawer-star").isVisible(), false);
           await close();
         }
 
@@ -4168,15 +4374,14 @@ try {
               : "#calendar-released",
           )
           .click();
-        assert.doesNotMatch(await drawer.innerText(), /restore/);
         await page.locator('[data-released-booking="a2"]').click();
-        await article.waitFor();
+        await drawer.locator("#appointment-summary-restore").waitFor();
         await page.locator("#appointment-details-back").click();
         await page.locator('[data-released-booking="a2"]').waitFor();
         await close();
 
         await selectMode(page, "rooms");
-        assert.deepEqual((await cards()).sort(), ["a1", "history:h1"]);
+        assert.deepEqual(await cards(), ["a1", "history:h1"]);
         await selectMode(page, "all");
 
         // A star comes and goes by itself, also under the open details.
@@ -4191,7 +4396,7 @@ try {
         f.appointments[0].starred = false;
         await news();
         await card("a4").first().waitFor();
-        assert.deepEqual((await cards()).sort(), ["a4", "history:h1"]);
+        assert.deepEqual(await cards(), ["a4", "history:h1"]);
 
         // A day without a star says so, and another opens on its first one.
         await page.locator("#calendar-next").click();
@@ -4239,14 +4444,246 @@ try {
         assert.equal(await page.locator("#calendar-date").inputValue(), date);
         await navigate(page, "starred");
         await page.locator('[data-starred-id="a2"]').click();
-        await article.waitFor();
+        await drawer.locator("#appointment-summary-restore").waitFor();
         assert.equal(
           await page.locator("#appointment-summary-show").count(),
           0,
           "A cancelled one has no place in the calendar",
         );
-        await close();
-        assertOnlyStarred(f);
+      },
+    );
+  for (const device of [desktop, phone])
+    await scenario(
+      "an account with Starred only books around what it does not see",
+      device,
+      async ({ page, f }) => {
+        starredSession(f);
+        f.clients.push({
+          id: "c9",
+          name: "Fictional stranger",
+          phone: "+381600000009",
+          email: "",
+          instagram: "",
+          note: "",
+        });
+        f.appointments = [
+          { ...booking("a1", "tB", "r1", 0, 780), starred: true },
+          {
+            ...booking("other", "tA", "r1", 0),
+            clientId: "c9",
+            clientName: "Fictional stranger",
+          },
+        ];
+        f.blocks = [
+          calendarBlock("closed", {
+            title: "Fictional closure",
+            start: 600,
+            duration: 60,
+          }),
+        ];
+        const cards = () =>
+            page
+              .locator("[data-appointment]")
+              .evaluateAll((all) =>
+                [...new Set(all.map((el) => el.dataset.appointment))].sort(),
+              ),
+          said = (text) =>
+            page.locator("#toast").filter({ hasText: text }).waitFor(),
+          free = (text) =>
+            page
+              .locator("#booking-availability")
+              .filter({ hasText: text })
+              .waitFor();
+        await page.goto(`${origin}#page=calendar&date=${date}`);
+        await page.locator('[data-appointment="a1"]').first().waitFor();
+        assert.deepEqual(await cards(), ["a1"]);
+        await openAdd(page, "appointment");
+        await stateIs(page, "available");
+        // At ten the first therapist and both tables of the first room are taken.
+        await control(page, "start").fill("10:00");
+        await free("QA Therapist B · QA Single · Table 1 is available");
+        await control(page, "therapistId").selectOption("tA");
+        await free("This therapist is unavailable");
+        await control(page, "therapistId").selectOption("tC");
+        await free("QA Therapist C · QA Single · Table 1 is available");
+
+        // A client it has not seen yet comes in by the full phone number.
+        await page.locator("#booking-client-search").fill("stranger");
+        await page
+          .locator("#booking-client-hint")
+          .filter({ hasText: "No clients found. Only clients who have" })
+          .waitFor();
+        assert.equal(
+          await page.locator('#booking-client option[value="c9"]').count(),
+          0,
+        );
+        await capture(page, `${device.name}-starred-client-hint`);
+        await page.locator("#new-client-check").check();
+        await control(page, "newName").fill("Fictional stranger");
+        await control(page, "newPhone").fill("+381600000009");
+        await page.locator("#booking-client-matches [data-use-client]").click();
+        await said("Selected existing client");
+        assert.equal(await control(page, "clientId").inputValue(), "c9");
+        await noPageOverflow(page, "Starred booking form");
+        await page.locator("#form-save").click();
+        await said("Appointment saved.");
+        const [{ body }] = f.writes;
+        assert.deepEqual(
+          [body.clientId, body.therapistId, body.roomId, body.start],
+          ["c9", "tC", "r2", 600],
+        );
+        assert.equal("newClient" in body || "starred" in body, false);
+        await page.locator('[data-appointment="new-1"]').first().waitFor();
+        assert.deepEqual(await cards(), ["a1", "new-1"]);
+
+        // The form of a saved booking has no fields for a new client, so its hint
+        // says where they are. The client of the booking stays chosen.
+        await page.locator('[data-appointment="a1"]').first().click();
+        await page.locator("#appointment-summary-edit").click();
+        await page.locator("#booking-client-search").fill("nobody");
+        await page
+          .locator("#booking-client-hint")
+          .filter({ hasText: "first choose “+ New client” in Clients" })
+          .waitFor();
+        assert.equal(await control(page, "clientId").inputValue(), "c1");
+        await page.locator("#form-cancel").click();
+        await page.locator("#drawer").waitFor({ state: "hidden" });
+
+        // From now on the client is in the list as well.
+        await navigate(page, "clients");
+        await page.locator('[data-profile="c9"]').waitFor();
+      },
+    );
+  for (const device of [desktop, phone])
+    await scenario(
+      "an account with Starred only just looks when the owner turns every switch off",
+      device,
+      async ({ page, f }) => {
+        starredSession(f, ...Object.keys(starredPermissions));
+        f.appointments = [
+          { ...booking("a1", "tA", "r1", 0), starred: true },
+          booking("other", "tB", "r1", 1),
+        ];
+        f.starredDetails.set("a1", {
+          client: { name: "Fictional QA Client", phone: "+381600000001" },
+        });
+        const drawer = page.locator("#drawer"),
+          card = page.locator('[data-appointment="a1"]').first();
+        for (const [index, name] of [
+          "clients",
+          "sales",
+          "reports",
+          "dashboard",
+          "team",
+        ].entries()) {
+          await page.goto(origin + `?qa-star=${index}#page=${name}`);
+          await page.locator("#calendar-grid").waitFor();
+          assert.equal(
+            await page.locator("#app").getAttribute("data-page"),
+            "calendar",
+            name,
+          );
+        }
+        assert.deepEqual((await openPages(page)).sort(), [
+          "calendar",
+          "services",
+          "starred",
+        ]);
+        await page.locator("#calendar-date").fill(date);
+        await card.waitFor();
+        for (const id of [
+          "appointment-add",
+          "calendar-block-add",
+          "mobile-add",
+        ])
+          assert.equal(await page.locator("#" + id).isVisible(), false, id);
+
+        // Neither a free place nor a dragged card opens a form.
+        const place = await page
+          .locator('[data-kind="therapist"][data-resource="tA"]')
+          .first()
+          .boundingBox();
+        await page.mouse.click(
+          place.x + place.width / 2,
+          place.y + (await pixelAt(page, 720)),
+        );
+        if (device === desktop) {
+          const box = await card.boundingBox();
+          await page.mouse.move(box.x + box.width / 2, box.y + 10);
+          await page.mouse.down();
+          await page.mouse.move(box.x + box.width / 2, box.y + 130, {
+            steps: 6,
+          });
+          await page.mouse.up();
+          await renderedFrames(page);
+          assert.equal(
+            (await card.boundingBox()).y,
+            box.y,
+            "The card stays where it is",
+          );
+        }
+        assert.equal(
+          await page.locator(".calendar-reschedule-preview").count(),
+          0,
+        );
+        assert.equal(await page.locator("#appointment-form").count(), 0);
+        if (await drawer.isVisible()) {
+          await page.locator("#drawer-close").click();
+          await drawer.waitFor({ state: "hidden" });
+        }
+
+        // The details have nothing to press but what closes them.
+        await card.click();
+        await drawer.locator(".starred-contact").first().waitFor();
+        assert.deepEqual(
+          await drawer
+            .locator("button, input, select, textarea, a[href]")
+            .evaluateAll((all) =>
+              all.filter((el) => el.offsetParent).map((el) => el.id),
+            ),
+          ["drawer-close"],
+        );
+        assert.deepEqual([f.writes, f.blockWrites], [[], []]);
+      },
+    );
+  for (const device of [desktop, phone])
+    await scenario(
+      "every list and total of an account with Starred only says what it covers",
+      device,
+      async ({ page, f }) => {
+        starredSession(f);
+        f.reportRows = [];
+        await mockEmptyGiftVoucherRegister(page);
+        const scope = page.locator("#page-scope");
+        await page.goto(origin);
+        await page.locator("#calendar-grid").waitFor();
+        for (const [name, covered] of Object.entries({
+          dashboard: true,
+          clients: true,
+          team: false,
+          services: false,
+          sales: true,
+          reports: true,
+          starred: false,
+          calendar: false,
+        })) {
+          await navigate(page, name);
+          await page.locator(`#app[data-page="${name}"]`).waitFor();
+          assert.equal(await scope.isVisible(), covered, name);
+          if (!covered) continue;
+          assert.equal(await scope.innerText(), "Only what has a star");
+          await noPageOverflow(page, name);
+        }
+        await capture(page, `${device.name}-starred-pages`);
+
+        // The totals of everyone else are those of the whole salon.
+        f.starredOnly = null;
+        f.role = "owner";
+        await page.reload();
+        await page.locator("#calendar-grid").waitFor();
+        await navigate(page, "sales");
+        await page.locator('#app[data-page="sales"]').waitFor();
+        assert.equal(await scope.isVisible(), false);
       },
     );
   await scenario(
@@ -4257,33 +4694,36 @@ try {
         { ...booking("b1", "tA", "r1", 0), starred: true },
         booking("b2", "tB", "r2", 0),
       ];
-      f.starred.bookings = [
-        {
-          kind: "booking",
-          id: "b1",
-          date,
-          start: 600,
-          duration: 60,
-          status: "booked",
-          serviceName: "QA Massage",
-          clientName: "Fictional QA Client",
-          therapistName: "QA Therapist A",
-          roomName: "QA Couple",
-          netCents: 470000,
-        },
-      ];
+      const panel = page.locator("#access-starred"),
+        choice = (key) => panel.locator(`input[name="starred-${key}"]`),
+        chosen = () =>
+          panel
+            .locator("input")
+            .evaluateAll((all) =>
+              Object.fromEntries(
+                all.map(({ name, checked }) => [
+                  name.replace("starred-", ""),
+                  checked,
+                ]),
+              ),
+            );
       await open();
       await navigate(page, "users");
       await page.locator("#user-add").click();
       await page.locator("#access-role").selectOption("starred");
-      assert.equal(
-        await page.locator("#access-permissions").isVisible(),
-        false,
-      );
+      await panel.waitFor();
+      assert.equal(await page.locator("#access-reception").isVisible(), false);
       assert.match(
         await page.locator("#access-role-description").textContent(),
-        /calendar with only the bookings, packages and vouchers that have a star/,
+        /everything about what has a star, on every day, and nothing else/,
       );
+      // Everything is on until the owner takes something away.
+      assert.deepEqual(await chosen(), starredPermissions);
+      await choice("bookings").uncheck();
+      assert.equal(await choice("prices").isDisabled(), true);
+      await choice("bookings").check();
+      await choice("teamHours").uncheck();
+      await choice("reports").uncheck();
       await page.locator("#access-name").fill("Fictional marketing");
       await page.locator("#access-login").fill("marketing@example.test");
       await page.locator("#access-password").fill("FictionalQAMember123");
@@ -4292,10 +4732,12 @@ try {
         .locator("#access-result")
         .filter({ hasText: "Access saved." })
         .waitFor();
-      const [{ body }] = f.accountWrites;
+      const [{ body }] = f.accountWrites,
+        wanted = { ...starredPermissions, teamHours: false, reports: false };
       assert.equal(body.role, "starred");
       assert.equal(body.permissionId, null);
-      assert.equal("permissions" in body, false);
+      assert.deepEqual(body.permissions, wanted);
+      assert.deepEqual(await chosen(), wanted);
       await page.locator("#access-preview").click();
       await page.locator("#account-preview-banner").waitFor();
       await page.locator("#calendar-date").fill(date);
@@ -4305,7 +4747,13 @@ try {
         await page.locator("#preview-account-role").textContent(),
         "Starred only",
       );
-      assert.deepEqual(await openPages(page), ["calendar", "starred"]);
+      assert.deepEqual(await openPages(page), [
+        "calendar",
+        "starred",
+        "clients",
+        "services",
+        "sales",
+      ]);
       await navigate(page, "starred");
       await page.locator('[data-starred-id="b1"]').waitFor();
       await page.locator("#preview-return").click();
@@ -6026,6 +6474,47 @@ try {
           f.writes[0].body.note,
           "Fictional note typed before the session ended",
         );
+      },
+    );
+  for (const device of [desktop, phone])
+    await scenario(
+      "a form kept by reception does not come back once the account is Starred only",
+      device,
+      async ({ page, f, open }) => {
+        f.role = "reception";
+        f.appointments = [
+          { ...booking("marked", "tA", "r1", 0, 960), starred: true },
+          booking("visit", "tB", "r2", 0, 960),
+        ];
+        await open();
+        const cards = page.locator("[data-appointment]");
+        await page.locator('[data-appointment="visit"]').first().click();
+        await page.locator("#appointment-summary-edit").click();
+        await control(page, "note").fill("Fictional note");
+        // The owner gives the account another kind, which ends its session.
+        f.authenticated = false;
+        await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+        await page
+          .locator("#login-error")
+          .filter({ hasText: "to return to your form" })
+          .waitFor();
+        starredSession(f);
+        await page
+          .locator('#login-form [name="email"]')
+          .fill("reception@example.test");
+        await page
+          .locator('#login-form [name="password"]')
+          .fill("FictionalQAReception123");
+        await page.locator('#login-form button[type="submit"]').click();
+        await page.locator('[data-appointment="marked"]').first().waitFor();
+        assert.equal(await page.locator("#drawer").isVisible(), false);
+        assert.deepEqual(
+          await cards.evaluateAll((all) => [
+            ...new Set(all.map((el) => el.dataset.appointment)),
+          ]),
+          ["marked"],
+        );
+        assert.deepEqual(f.writes, []);
       },
     );
   await scenario(

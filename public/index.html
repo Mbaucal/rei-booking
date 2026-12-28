@@ -276,6 +276,7 @@
         <header class="page-top">
           <h1 id="page-title">Calendar</h1>
           <nav id="page-tabs" class="segments page-tabs" hidden></nav>
+          <p id="page-scope" class="page-scope" hidden></p>
         </header>
         <p id="app-error" class="error" role="alert" hidden></p>
         <section id="page-content"></section>
@@ -299,6 +300,21 @@
               <rect x="3" y="5" width="18" height="16" rx="2" />
               <path d="M16 3v4M8 3v4M3 11h18" /></svg></span
           ><span>Calendar</span>
+        </button>
+        <button type="button" data-mobile-page="starred">
+          <span class="mobile-nav-icon" aria-hidden="true"
+            ><svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path
+                d="m12 3.2 2.7 5.6 6.1.8-4.5 4.2 1.1 6.1-5.4-3-5.4 3 1.1-6.1-4.5-4.2 6.1-.8Z"
+              /></svg></span
+          ><span>Starred</span>
         </button>
         <button type="button" data-mobile-page="clients">
           <span class="mobile-nav-icon" aria-hidden="true"
@@ -331,21 +347,6 @@
                 d="M12 8v13M3 12h18M12 8c-1.5-3-5-4-5-1.5S10 8 12 8Zm0 0c1.5-3 5-4 5-1.5S14 8 12 8Z"
               /></svg></span
           ><span>Sales</span>
-        </button>
-        <button type="button" data-mobile-page="starred">
-          <span class="mobile-nav-icon" aria-hidden="true"
-            ><svg
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.8"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-            >
-              <path
-                d="m12 3.2 2.7 5.6 6.1.8-4.5 4.2 1.1 6.1-5.4-3-5.4 3 1.1-6.1-4.5-4.2 6.1-.8Z"
-              /></svg></span
-          ><span>Starred</span>
         </button>
         <button type="button" id="mobile-add" aria-haspopup="dialog">
           <span class="mobile-nav-icon" aria-hidden="true"

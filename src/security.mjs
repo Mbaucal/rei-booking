@@ -58,6 +58,7 @@ export const publicUser = (user) => ({
   ...(user.role === "reception" && {
     permissions: user.permissions,
     permissionName: user.permissionName ?? null,
+    ...(user.starredOnly && { starredOnly: true }),
   }),
 });
 export function requireRole(user, ...roles) {

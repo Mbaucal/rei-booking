@@ -13,9 +13,9 @@ import {
 } from "./voucher-redemption.js";
 import { validityDate } from "./voucher-validity.js";
 
-// What an account with “Starred only” has beside the calendar: the lists of the
-// bookings, packages and vouchers that have a star, each with everything that
-// belongs to it. It looks and changes nothing.
+// What an account with “Starred only” has beside the pages of reception: one place
+// to find the bookings, packages and vouchers that have a star, and everything
+// that belongs to each of them.
 const sections = {
   bookings: ["Bookings", "booking", "Client, phone, treatment or therapist"],
   packages: ["Packages", "package", "Client, phone, package name or ID"],
@@ -85,26 +85,27 @@ export function starredView({ esc, clock, prettyDate, stamp, statusName }) {
       ),
   };
 
+  const contacts = (client) =>
+    [client?.phone, client?.email, client?.instagram && `@${client.instagram}`]
+      .filter(Boolean)
+      .map((value) => `<p class="starred-contact">${esc(value)}</p>`)
+      .join("");
   const heading = (title, state) =>
     `<header class="appointment-summary-heading"><div><h2>${title}</h2>${state}</div></header>`;
   const person = (label, client, fallback) =>
-    `<section class="appointment-summary-client"><span class="appointment-client-symbol" aria-hidden="true">${client ? esc(leadingGraphemes(client.name.trim(), 1).toUpperCase()) : "◇"}</span><div><span class="appointment-detail-label">${label}</span><h3>${esc(client?.name || fallback)}</h3>${[
-      client?.phone,
-      client?.email,
-      client?.instagram && `@${client.instagram}`,
-    ]
-      .filter(Boolean)
-      .map((value) => `<p class="starred-contact">${esc(value)}</p>`)
-      .join("")}</div></section>`;
+    `<section class="appointment-summary-client"><span class="appointment-client-symbol" aria-hidden="true">${client ? esc(leadingGraphemes(client.name.trim(), 1).toUpperCase()) : "◇"}</span><div><span class="appointment-detail-label">${label}</span><h3>${esc(client?.name || fallback)}</h3>${contacts(client)}</div></section>`;
   const treatment = (label, names, below = "") =>
     `<section class="appointment-summary-treatment"><span class="appointment-detail-label">${label}</span>${names.map((name) => `<h3>${esc(name)}</h3>`).join("")}${below && `<div class="appointment-treatment-meta">${below}</div>`}</section>`;
   // Only what is known has a place.
-  const facts = (entries) => {
-    const known = entries.filter(([, value]) => value);
-    return known.length
-      ? `<dl class="appointment-summary-resources">${known.map(([name, value]) => `<div><dt>${name}</dt><dd>${esc(value)}</dd></div>`).join("")}</dl>`
-      : "";
-  };
+  const knownFacts = (entries) =>
+    entries
+      .filter(([, value]) => value)
+      .map(
+        ([name, value]) => `<div><dt>${name}</dt><dd>${esc(value)}</dd></div>`,
+      )
+      .join("");
+  const facts = (entries) =>
+    `<dl class="appointment-summary-resources">${knownFacts(entries)}</dl>`;
   const words = (label, text) =>
     text
       ? `<section class="appointment-summary-note"><span class="appointment-detail-label">${label}</span><p>${esc(text)}</p></section>`
@@ -127,51 +128,6 @@ export function starredView({ esc, clock, prettyDate, stamp, statusName }) {
     `<article class="appointment-summary">${parts.join("")}</article>`;
 
   const details = {
-    bookings: (a) =>
-      page(
-        heading(
-          `${clock(a.start)}<span>–</span>${clock(a.start + a.duration)}`,
-          badge(statusName(a.status), a.status),
-        ),
-        person("Client", a.client, "Walk-in"),
-        treatment(
-          "Treatment",
-          [a.serviceName || "Treatment not recorded"],
-          `<span>${esc(a.duration)} minutes</span>${a.netCents === null ? "" : `<span class="appointment-treatment-price">${esc(saleAmount(a.netCents))}${a.grossCents > a.netCents ? `<small>Full price ${esc(saleAmount(a.grossCents))}</small>` : ""}</span>`}`,
-        ),
-        facts([
-          ["Therapist", a.therapistName],
-          [
-            "Room",
-            a.roomName &&
-              joined(a.roomName, a.bed !== null && `Table ${a.bed + 1}`),
-          ],
-          [
-            "Requested",
-            a.requestedTherapistName &&
-              `${a.requestedTherapistName} was requested`,
-          ],
-          [
-            "Payment",
-            a.payment?.method === "package"
-              ? joined("Package", a.payment.name, a.payment.code)
-              : a.payment && paymentMethods[a.payment.method],
-          ],
-          [
-            "Voucher",
-            a.vouchers
-              .map(({ code, appliedCents }) =>
-                joined(code, saleAmount(appliedCents)),
-              )
-              .join(", "),
-          ],
-          ["Tags", a.tags.join(", ")],
-        ]),
-        words("Appointment note", a.note),
-        a.createdAt
-          ? `<p class="appointment-created">Booked on ${esc(stamp(a.createdAt))}</p>`
-          : "",
-      ),
     packages: (item) =>
       page(
         heading(
@@ -283,6 +239,46 @@ export function starredView({ esc, clock, prettyDate, stamp, statusName }) {
   return {
     row: (section, item) => rows[section](item),
     details: (section, item) => details[section](item),
+    /**
+     * A booking opens like everywhere else. This adds what the others look up in
+     * the profile and in Sales, and what an imported booking keeps for the owner.
+     */
+    complete(summary, a) {
+      const place = (selector) => summary.querySelector(selector);
+      place(".appointment-summary-client > :last-child").insertAdjacentHTML(
+        "beforeend",
+        contacts(a.client),
+      );
+      place(".appointment-summary-resources").insertAdjacentHTML(
+        "beforeend",
+        knownFacts([
+          // A package has a line of its own there.
+          [
+            "Payment",
+            a.payment?.method !== "package" &&
+              paymentMethods[a.payment?.method],
+          ],
+          [
+            "Voucher",
+            a.vouchers
+              .map(({ code, appliedCents }) =>
+                joined(code, saleAmount(appliedCents)),
+              )
+              .join(", "),
+          ],
+        ]),
+      );
+      if (a.kind !== "imported") return;
+      if (a.netCents !== null)
+        place(".appointment-treatment-meta").insertAdjacentHTML(
+          "beforeend",
+          `<span class="appointment-treatment-price">${esc(saleAmount(a.netCents))}${a.grossCents > a.netCents ? `<small>Full price ${esc(saleAmount(a.grossCents))}</small>` : ""}</span>`,
+        );
+      summary.insertAdjacentHTML(
+        "beforeend",
+        words("Appointment note", a.note),
+      );
+    },
     /** One button for each package and voucher sold on a day. */
     sold: ({ packages, vouchers }) =>
       [
@@ -311,7 +307,6 @@ export function starredView({ esc, clock, prettyDate, stamp, statusName }) {
     /** The heading of the drawer and the line above it. */
     title: (section, item) =>
       ({
-        bookings: () => ["Booking", prettyDate(item.date)],
         packages: () => [packageName(item), `Package ID · ${item.code}`],
         vouchers: () => [item.code, "Gift voucher"],
       })[section](),
@@ -319,8 +314,8 @@ export function starredView({ esc, clock, prettyDate, stamp, statusName }) {
 }
 
 /**
- * Everything that belongs to one of them. `refresh` reads it again, and says to
- * `onChange` what is new, or nothing when the star is gone.
+ * Everything that belongs to a package or a voucher. `refresh` reads it again, and
+ * says to `onChange` what is new, or nothing when the star is gone.
  */
 export function mountStarredDetails({
   root,
@@ -440,7 +435,7 @@ export function renderStarred({
         : "";
     const first = today();
     list.innerHTML = !count
-      ? `<div class="empty"><h3>${search ? `No ${one} matches this search` : `No ${one} has a star`}</h3>${search ? "" : "<p>What the salon marks with a star appears here by itself.</p>"}</div>`
+      ? `<div class="empty"><h3>${search ? `No ${one} matches this search` : `No ${one} has a star`}</h3>${search ? "" : "<p>What the salon marks with a star, and what you add, appears here by itself.</p>"}</div>`
       : `${
           section === "bookings"
             ? group(

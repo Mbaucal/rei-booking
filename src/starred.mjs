@@ -1,11 +1,16 @@
-import { calendarPeriod, loadCalendarHistory } from "./calendar-history.mjs";
-import { readCatalogue } from "./catalogue.mjs";
-import { ensureClientContacts } from "./client-contacts.mjs";
+import { ensureCalendarBlockSchema } from "./calendar-block-schema.mjs";
 import {
+  clientMatches,
+  ensureClientContacts,
+  instagramHandle,
+} from "./client-contacts.mjs";
+import {
+  clientPhone,
   clientPhoneKey,
   contains,
+  email,
   integer,
-  projectAppointment,
+  isoDate,
   text,
 } from "./domain.mjs";
 import {
@@ -20,23 +25,27 @@ import {
   packageView,
   readPackage,
 } from "./massage-packages.mjs";
+import { requirePermission } from "./permissions.mjs";
 import { ensurePhotoSchema } from "./photo-schema.mjs";
-import { photoRoute } from "./photos.mjs";
 import { belgradeMidnight, belgradeToday, shiftDate } from "./reports.mjs";
-import { voucherView } from "./sales.mjs";
-import { fail } from "./security.mjs";
-import { ensureStarSchema } from "./star-schema.mjs";
+import { voucherView, withOpenLinks } from "./sales.mjs";
+import { fail, readJSON } from "./security.mjs";
+import { ensureStarSchema, requireSeen, starStatements } from "./stars.mjs";
 import { ensureTagSchema } from "./tag-schema.mjs";
 import { ensureVoucherChangeSchema } from "./voucher-change-schema.mjs";
 import { redemptionHistory } from "./voucher-redemption.mjs";
 
-// The whole app of an account with "Starred only": a calendar and lists of the
-// bookings, packages and vouchers that have a star, with everything that belongs
-// to them. It looks and changes nothing.
+// An account with "Starred only" works like Reception, on every day, with nothing
+// but the bookings, packages, vouchers and blocked time that have a star. Every
+// request of it comes here first. The Starred page is answered here; whatever else
+// the account may do goes on to the usual routes, which leave out what has no star
+// with `seen` (src/stars.mjs).
 const PAGE_SIZE = 50;
 // What has a star is shown complete, as the owner sees it.
 const READER = { role: "owner" };
 const stmt = (db, sql, ...args) => db.prepare(sql).bind(...args);
+const starredVoucher = (row) =>
+  withOpenLinks({ starredOnly: true }, voucherView(row));
 
 const BOOKINGS = `SELECT 'booking' AS kind,a.id,a.date,a.start_minute,a.duration,a.status AS saved_status,
  NULL AS source_status,NULL AS completion_state,a.service_name,c.name AS client_name,c.phone,c.phone_key,
@@ -95,7 +104,7 @@ const lists = {
     order: "s.created_at DESC,v.code",
     sold: "s.created_at>=?3 AND s.created_at<?4",
     view: (row) => ({
-      ...voucherView(row),
+      ...starredVoucher(row),
       buyerName: row.buyer_name,
       paymentMethod: row.payment_method,
       soldAt: row.sold_at,
@@ -144,12 +153,11 @@ async function readList(db, section, params) {
 }
 
 /**
- * The calendar that everyone has, with only the bookings that have a star. What
- * has no time of its own, a package or a voucher, stands on the day of its sale.
+ * What the calendar of this account shows beside the bookings: a package or a
+ * voucher has no time of its own, so it stands on the day of its sale.
  */
-async function readCalendar(db, days) {
-  const { from, to } = calendarPeriod(days),
-    sold = [
+export async function soldWithStar(db, { from, to }) {
+  const sold = [
       from,
       to,
       belgradeMidnight(from),
@@ -161,31 +169,11 @@ async function readCalendar(db, days) {
         `${given(sold)}${select} AND ${when} ORDER BY ${order}`,
         ...sold,
       );
-  const [imported, [bookings, packages, vouchers]] = await Promise.all([
-    loadCalendarHistory(db, { from, to }, READER, { starredOnly: true }),
-    db.batch([
-      stmt(
-        db,
-        `SELECT a.*,s.color,c.name AS client_name FROM appointments a
- JOIN services s ON s.id=a.service_id LEFT JOIN clients c ON c.id=a.client_id
- WHERE a.date BETWEEN ? AND ? AND EXISTS(SELECT 1 FROM starred_appointments WHERE item_id=a.id)
- ORDER BY a.date,a.start_minute`,
-        from,
-        to,
-      ),
-      soldThen(lists.packages),
-      soldThen(lists.vouchers),
-    ]),
+  const [packages, vouchers] = await db.batch([
+    soldThen(lists.packages),
+    soldThen(lists.vouchers),
   ]);
   return {
-    appointments: bookings.results.map((row) =>
-      projectAppointment(row, READER.role),
-    ),
-    blocks: [],
-    history: {
-      appointments: imported.appointments,
-      therapists: imported.therapists,
-    },
     packages: packages.results.map(lists.packages.view),
     vouchers: vouchers.results.map(lists.vouchers.view),
   };
@@ -305,7 +293,7 @@ const details = {
     ).first();
     if (!row) gone();
     return {
-      ...voucherView(row),
+      ...starredVoucher(row),
       buyerName: row.buyer_name,
       buyerEmail: row.buyer_email,
       paymentMethod: row.payment_method,
@@ -354,39 +342,203 @@ async function importedBooking(db, id) {
   };
 }
 
-export async function starredRoutes(request, db, user) {
-  const { pathname, searchParams } = new URL(request.url),
-    calendar = pathname === "/api/appointments",
-    team = pathname === "/api/catalogue",
-    [, portrait] = pathname.match(/^\/api\/photos\/therapists\/([^/]+)$/) || [],
-    [, section, id] =
-      pathname.match(
-        /^\/api\/starred\/(bookings|packages|vouchers)(?:\/([^/]+))?$/,
-      ) || [];
-  if (request.method !== "GET" || !(calendar || team || portrait || section))
-    fail(
-      403,
-      "Your account sees the bookings, packages and vouchers with a star, and changes nothing.",
-    );
-  if (team || portrait) {
-    await ensurePhotoSchema(db);
-    return team
-      ? Response.json(await readCatalogue(db, user))
-      : photoRoute(request, db, user, "therapists", portrait);
+/**
+ * Which therapists and tables are taken at one time, each of them once: neither by
+ * whom, nor how often, nor whether by a booking or by blocked time. Without it the
+ * account would only learn that when saving.
+ */
+async function takenThen(db, params) {
+  const date = isoDate(params.get("date")),
+    start = integer(Number(params.get("start")), 0, 1435, "start time"),
+    duration = integer(Number(params.get("duration")), 5, 1440, "duration"),
+    during = [date, start + duration, start];
+  const [bookings, blocks] = await db.batch([
+    stmt(
+      db,
+      `SELECT therapist_id,room_id,bed FROM appointments WHERE date=? AND start_minute<? AND start_minute+duration>?
+ AND status NOT IN ('cancelled','no_show')`,
+      ...during,
+    ),
+    stmt(
+      db,
+      `SELECT b.resource_id,b.bed,r.capacity FROM calendar_blocks b LEFT JOIN rooms r ON b.resource_type='room' AND r.id=b.resource_id
+ WHERE b.date=? AND b.start_minute<? AND b.start_minute+b.duration>? AND b.blocks_availability=1 AND b.deleted_at IS NULL`,
+      ...during,
+    ),
+  ]);
+  const taken = new Set(),
+    take = (place) => taken.add(JSON.stringify(place));
+  for (const row of bookings.results) {
+    take({ therapistId: row.therapist_id });
+    take({ roomId: row.room_id, bed: row.bed });
   }
+  // On an earlier day blocked time stands in nobody's way.
+  for (const row of date < belgradeToday() ? [] : blocks.results) {
+    if (!row.capacity) take({ therapistId: row.resource_id });
+    // Without a table the whole room is closed.
+    for (let bed = 0; bed < row.capacity; bed++)
+      if ((row.bed ?? bed) === bed) take({ roomId: row.resource_id, bed });
+  }
+  return {
+    appointments: [...taken]
+      .sort()
+      .map((place) => ({ date, start, duration, ...JSON.parse(place) })),
+  };
+}
+
+/**
+ * Opens a client whose own phone, email or Instagram was typed in full. That is
+ * how a client whom this account does not see yet comes to a new booking or sale.
+ */
+async function openClient(request, db, user, id) {
+  requirePermission(user, "clients", "bookings", "vouchers");
+  const body = await readJSON(request, 4096),
+    matches = await clientMatches(db, user, {
+      phone: clientPhone(body.phone ?? ""),
+      email: email(body.email ?? ""),
+      instagram: instagramHandle(body.instagram ?? ""),
+    });
+  if (!matches.some((client) => client.id === id))
+    fail(404, "No client has these contact details.");
+  await db.batch(starStatements(db, user, "client", id, true));
+  return stmt(
+    db,
+    `SELECT c.id,c.name,c.phone,c.email,COALESCE(i.instagram,'') AS instagram
+ FROM clients c LEFT JOIN client_instagram i ON i.client_id=c.id WHERE c.id=?`,
+    id,
+  ).first();
+}
+
+// Every other address that is open to the account, with what its :id has to be
+// for the account to see it. A * is something that everyone may see. An address
+// that is not here stays closed, also one that is added to the app later.
+const open = Object.entries({
+  "GET /catalogue": null,
+  "POST /services": null,
+  "PUT /services/*": null,
+  "PUT /therapists/*": null,
+  "GET /photos/therapists/*": null,
+  "GET /photos/clients/:id": "client",
+  "PUT /photos/clients/:id": "client",
+  "GET /appointments": null,
+  "POST /appointments": null,
+  "PUT /appointments/:id": "appointment",
+  "GET /history/appointments/:id": "imported",
+  "PATCH /history/appointments/:id": "imported",
+  "POST /calendar-blocks": null,
+  "PUT /calendar-blocks/:id": "block",
+  "DELETE /calendar-blocks/:id": "block",
+  "GET /clients": null,
+  "POST /clients": null,
+  "GET /clients/matches": null,
+  "GET /clients/:id": "client",
+  "PUT /clients/:id": "client",
+  "GET /clients/:id/calendar-context": "client",
+  "GET /clients/:id/history": "client",
+  "GET /tags": null,
+  "GET /tags/suggestions": null,
+  "PATCH /tags/clients/:id": "client",
+  "GET /packages": null,
+  "POST /packages": null,
+  "GET /packages/eligible": null,
+  "GET /packages/:id": "package",
+  "PUT /packages/:id": "package",
+  "POST /packages/:id/changes": "package",
+  "POST /packages/:id/uses": "package",
+  "DELETE /packages/:id/uses/*": "package",
+  "GET /sales/settings": null,
+  "PUT /sales/settings": null,
+  "GET /sales/checkout-options": null,
+  "POST /sales/preview": null,
+  "POST /sales/checkout": null,
+  "GET /sales/orders/:id": "sale",
+  "GET /sales/vouchers": null,
+  "GET /sales/vouchers.csv": null,
+  "GET /sales/vouchers/:id": "voucher",
+  "GET /sales/vouchers/:id/print": "voucher",
+  "POST /sales/vouchers/:id/gift-link": "voucher",
+  "POST /sales/vouchers/:id/email-preview": "voucher",
+  "POST /sales/vouchers/:id/correction-preview": "voucher",
+  "POST /sales/vouchers/:id/change": "changed",
+  "GET /sales/deliveries/:id": "delivery",
+  "POST /sales/deliveries/:id/send": "delivery",
+  "GET /sales/voucher-lookup": null,
+  "GET /sales/redemption-appointments": null,
+  "GET /sales/appointments/:id": "appointment",
+  "POST /sales/redemptions": null,
+  "POST /sales/redemptions/:id/reverse": "use",
+  "GET /reports/appointments": null,
+  "GET /reports/appointments.csv": null,
+  "GET /reports/vouchers": null,
+  "GET /reports/vouchers.csv": null,
+}).map(([address, kind]) => ({
+  kind,
+  pattern: new RegExp(
+    `^${address
+      .replaceAll(".", "\\.")
+      .replace("*", "[^/.]+")
+      .replace(":id", "([^/.]+)")}$`,
+  ),
+}));
+// What has no star of its own belongs to a voucher, or to a booking.
+const belongs = {
+  sale: "SELECT 1 FROM gift_vouchers v JOIN starred_vouchers x ON x.item_id=v.id WHERE v.sale_id=?",
+  delivery:
+    "SELECT 1 FROM voucher_deliveries d JOIN starred_vouchers x ON x.item_id=d.voucher_id WHERE d.id=?",
+  // The star of a corrected voucher is on the new one already when the same
+  // correction arrives once more.
+  changed: `SELECT 1 FROM starred_vouchers x WHERE x.item_id=?1
+ UNION ALL SELECT 1 FROM voucher_changes c JOIN starred_vouchers x ON x.item_id=c.replacement_id WHERE c.voucher_id=?1`,
+  use: `SELECT 1 FROM voucher_redemptions r WHERE r.id=? AND (
+ EXISTS(SELECT 1 FROM starred_vouchers WHERE item_id=r.voucher_id) OR
+ EXISTS(SELECT 1 FROM starred_appointments WHERE item_id=r.appointment_id))`,
+};
+
+/** What stands above for a request like "GET /clients/c1", if it is open. */
+export const openAddress = (address) =>
+  open.find(({ pattern }) => pattern.test(address));
+
+async function ensureSchemas(db) {
+  await ensurePhotoSchema(db);
+  await ensureCalendarBlockSchema(db);
   await ensureClientContacts(db);
   await ensureTagSchema(db);
   await ensureMassagePackageSchema(db);
   await ensureVoucherChangeSchema(db);
   await ensureImportedAppointments(db);
   await ensureStarSchema(db);
-  if (calendar)
+}
+
+/** An answer, or null when the usual routes may go on with this request. */
+export async function starredRoutes(request, db, user) {
+  const { pathname, searchParams } = new URL(request.url),
+    path = pathname.replace(/^\/api/, ""),
+    { method } = request,
+    [, section, id] =
+      path.match(/^\/starred\/(bookings|packages|vouchers)(?:\/([^/]+))?$/) ||
+      [],
+    [, client] = path.match(/^\/clients\/([^/]+)\/open$/) || [];
+  await ensureSchemas(db);
+  if (section && method === "GET")
     return Response.json(
-      await readCalendar(db, Object.fromEntries(searchParams)),
+      id
+        ? { item: await details[section](db, text(id, 100, "record")) }
+        : await readList(db, section, searchParams),
     );
-  return Response.json(
-    id
-      ? { item: await details[section](db, text(id, 100, "record")) }
-      : await readList(db, section, searchParams),
-  );
+  if (client && method === "POST")
+    return Response.json({
+      client: await openClient(request, db, user, client),
+    });
+  if (path === "/calendar-free" && method === "GET") {
+    requirePermission(user, "bookings");
+    return Response.json(await takenThen(db, searchParams));
+  }
+  const address = `${method} ${path}`,
+    route = openAddress(address);
+  if (!route) fail(403, "You do not have access to this action.");
+  if (!route.kind) return null;
+  const [, named] = address.match(route.pattern);
+  if (!belongs[route.kind]) await requireSeen(db, user, route.kind, named);
+  else if (!(await stmt(db, belongs[route.kind], named).first())) gone();
+  return null;
 }

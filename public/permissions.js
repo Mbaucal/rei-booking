@@ -16,6 +16,19 @@ export const receptionPermissions = {
   teamHours: false,
   reports: false,
 };
+// The same for an account with “Starred only”. It sees everything that has a
+// star, on every day, and nothing else. This is what it may do with it.
+export const starredPermissions = {
+  bookings: true,
+  prices: true,
+  clients: true,
+  vouchers: true,
+  packages: true,
+  refunds: true,
+  treatments: true,
+  teamHours: true,
+  reports: true,
+};
 // These count only together with any one of the permissions beside them.
 export const permissionNeeds = {
   bookings: ["calendar"],
@@ -32,10 +45,6 @@ export const can = (user, key) =>
     (!permissionNeeds[key] ||
       permissionNeeds[key].some((needed) => can(user, needed))));
 
-/** Whose booking it is, and its price, is not for the eyes of a therapist. */
-export const seesClients = (role) =>
-  ["owner", "reception", "starred"].includes(role);
-
 const roleNames = {
   owner: "Owner",
   reception: "Reception",
@@ -43,5 +52,5 @@ const roleNames = {
   starred: "Starred only",
 };
 /** What an account has, in one or two words: the owner's own name for it first. */
-export const accountRole = ({ role, permissionName }) =>
-  permissionName || roleNames[role] || role;
+export const accountRole = ({ role, permissionName, starredOnly }) =>
+  permissionName || roleNames[starredOnly ? "starred" : role] || role;

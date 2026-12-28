@@ -10,7 +10,6 @@ import {
   requestedTherapistHeart,
 } from "./calendar-event.js";
 import { leadingGraphemes } from "./display-text.js";
-import { seesClients } from "./permissions.js";
 import { starMark } from "./stars.js";
 
 const esc = (value) =>
@@ -65,7 +64,7 @@ export function calendarHistoryEventHTML(
 ) {
   const left = layout.left ?? 0,
     width = layout.width ?? 100,
-    client = seesClients(role) ? a.clientName || "Client not recorded" : "",
+    client = operator(role) ? a.clientName || "Client not recorded" : "",
     status = statusLabel(a),
     time = `${calendarTime(a.start)}–${calendarTime(a.start + a.duration)}`,
     label = calendarEventLabelAttributes(
@@ -95,6 +94,7 @@ export function calendarHistoryDetailsHTML(
     showClientName = true,
     canEdit = false,
     clientLink = true,
+    inCalendar = true,
   },
 ) {
   const preview = variant === "preview",
@@ -134,10 +134,10 @@ export function calendarHistoryDetailsHTML(
   return `<article class="appointment-summary is-imported-summary${preview ? " is-preview" : ""}" style="--service:${color(a.color)}">
     <header class="appointment-summary-heading"><p class="appointment-summary-date">${esc(dateLabel)}${preview ? starMark(a) : ""}</p><div><h2>${calendarTime(a.start)}<span>–</span>${calendarTime(a.start + a.duration)}</h2><span class="appointment-status status-${statusClass}">${esc(status)}</span></div></header>
     <p class="history-calendar-label">Imported history${!preview && !editable ? " · read-only" : ""}</p>
-    ${seesClients(role) && showClientName ? `<section class="appointment-summary-client"><span class="appointment-client-symbol" aria-hidden="true">${esc(leadingGraphemes(clientName.trim(), 1).toUpperCase())}</span><div><span class="appointment-detail-label">Client</span><h3>${esc(clientName)}</h3></div></section>` : ""}
+    ${operator(role) && showClientName ? `<section class="appointment-summary-client"><span class="appointment-client-symbol" aria-hidden="true">${esc(leadingGraphemes(clientName.trim(), 1).toUpperCase())}</span><div><span class="appointment-detail-label">Client</span><h3>${esc(clientName)}</h3></div></section>` : ""}
     <section class="appointment-summary-treatment"><span class="appointment-detail-label">Treatment</span><h3>${esc(a.serviceName || "Treatment not recorded")}</h3><div class="appointment-treatment-meta"><span>${esc(a.duration)} minutes</span></div></section>
     <dl class="appointment-summary-resources">${field("Therapist", a.therapistName || "Not recorded")}${field(a.roomId ? "Room" : "Room (source)", room)}</dl>
     ${request}
-    ${!preview && operator(role) && (editable || openClient) ? `<div class="appointment-summary-actions">${editable ? '<button class="btn primary" type="button" id="appointment-summary-edit-imported">Edit imported appointment</button>' : ""}${openClient ? '<button class="btn" type="button" id="appointment-summary-client">Open client profile</button>' : ""}</div>` : ""}
+    ${!preview && operator(role) && (editable || openClient || !inCalendar) ? `<div class="appointment-summary-actions">${!inCalendar ? '<button class="btn primary" type="button" id="appointment-summary-show">Show in calendar</button>' : editable ? '<button class="btn primary" type="button" id="appointment-summary-edit-imported">Edit imported appointment</button>' : ""}${openClient ? '<button class="btn" type="button" id="appointment-summary-client">Open client profile</button>' : ""}</div>` : ""}
   </article>`;
 }

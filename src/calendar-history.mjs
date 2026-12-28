@@ -9,7 +9,7 @@ import {
   ensureHistoryAppointmentCorrectionSchema,
   historyPeriodCandidates,
 } from "./history-appointment-correction-schema.mjs";
-import { ensureStarSchema, starColumn, starView } from "./stars.mjs";
+import { ensureStarSchema, seen, starColumn, starView } from "./stars.mjs";
 import { suggestedTreatmentColour } from "./treatment-colours.mjs";
 
 export const CALENDAR_HISTORY_LIMIT = 5000;
@@ -32,13 +32,7 @@ export function calendarPeriod({ from: first, to: last }) {
 
 // History uses the salon's corrections, with source labels as a fallback.
 // These records are also displayed independently of live slot reservations.
-// `starredOnly` leaves out every record without a star.
-export async function loadCalendarHistory(
-  db,
-  days,
-  user,
-  { starredOnly = false } = {},
-) {
+export async function loadCalendarHistory(db, days, user) {
   const { role } = user;
   if (!["owner", "reception", "therapist"].includes(role))
     fail(403, "You do not have access to the calendar.");
@@ -62,13 +56,13 @@ export async function loadCalendarHistory(
         json_extract(h.record_json,'$.sourceServiceLabel') AS service_label,
         json_extract(h.record_json,'$.sourceRoomLabel') AS room_label,
         COALESCE(h.correction_request_state,json_extract(h.record_json,'$.requestState')) AS request_state
-        ${operator ? ",h.client_id,h.correction_client_overridden,c.name AS client_name,json_extract(h.record_json,'$.sourceClientLabel') AS client_label" + (starredOnly ? "" : starColumn(user, "imported", "h.id")) : ""}
+        ${operator ? ",h.client_id,h.correction_client_overridden,c.name AS client_name,json_extract(h.record_json,'$.sourceClientLabel') AS client_label" + starColumn(user, "imported", "h.id") : ""}
        FROM candidates CROSS JOIN history_appointments_effective h ON h.id=candidates.id
        LEFT JOIN therapists t ON t.id=h.correction_therapist_id
        LEFT JOIN services s ON s.id=h.correction_service_id
        LEFT JOIN rooms r ON r.id=h.correction_room_id
        ${operator ? "LEFT JOIN clients c ON c.id=h.client_id" : ""}
-       WHERE h.date BETWEEN ?1 AND ?2${starredOnly ? " AND EXISTS(SELECT 1 FROM starred_imported_appointments WHERE item_id=h.id)" : ""}
+       WHERE h.date BETWEEN ?1 AND ?2 AND ${seen(user, "imported", "h.id")}
        ORDER BY h.date,h.start_minute,h.id LIMIT ${CALENDAR_HISTORY_LIMIT + 1}`,
         from,
         to,
