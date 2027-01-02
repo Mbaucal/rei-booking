@@ -1,3 +1,4 @@
+import "./last-input.js";
 import { mountAccountAccess } from "./team-access.js";
 import { mountTherapistOrder } from "./therapist-order.js";
 import { mountTimeOff, nextTimeOff } from "./time-off.js";

@@ -126,8 +126,8 @@ import {
 } from "./reports.mjs";
 
 // The page has the same number, in public/new-version.js and in the address of each
-// of its scripts: /v0.30.1/app.js is the file app.js.
-const VERSION = "0.30.1",
+// of its scripts: /v0.30.2/app.js is the file app.js.
+const VERSION = "0.30.2",
   releaseFolder = /^\/v\d+\.\d+\.\d+(?=\/[\w-]+\.js$)/;
 const now = () => new Date().toISOString();
 const json = (value, status = 200, headers = {}) =>

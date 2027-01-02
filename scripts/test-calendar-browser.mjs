@@ -6834,6 +6834,113 @@ try {
   );
   for (const device of [desktop, phone])
     await scenario(
+      "a button that the app itself moves to has a frame only after a key",
+      device,
+      async ({ page, f, open }) => {
+        f.appointments.push(booking("framed", "tA", "r1", 0, 1200));
+        await open();
+        // After a touch Chrome draws no frame here, but Safari does. A real key,
+        // followed by a touch that only the page hears of, brings Chrome to the same.
+        const touch = (button) =>
+            button.evaluate((element) => {
+              const box = element.getBoundingClientRect(),
+                place = {
+                  bubbles: true,
+                  clientX: box.x + box.width / 2,
+                  clientY: Math.max(box.y, 0) + 300,
+                };
+              element.dispatchEvent(new PointerEvent("pointerdown", place));
+              element.dispatchEvent(new MouseEvent("click", place));
+            }),
+          // Where the focus is, whether the browser would frame it, whether it does.
+          focus = () =>
+            page.evaluate(() => {
+              const at = document.activeElement,
+                { outlineStyle, outlineWidth } = getComputedStyle(at);
+              return [
+                at.id,
+                at.matches(":focus-visible"),
+                outlineStyle !== "none" && outlineWidth !== "0px",
+              ];
+            }),
+          drawer = page.locator("#drawer"),
+          opener = device.mobile ? "mobile-add" : "appointment-add",
+          button = page.locator("#" + opener);
+        await button.focus();
+        await page.keyboard.press("ArrowLeft");
+        assert.deepEqual(await focus(), [opener, true, true]);
+        await touch(button);
+        await drawer.waitFor();
+        assert.deepEqual(await focus(), ["drawer-close", true, false]);
+        await touch(page.locator("#drawer-close"));
+        await drawer.waitFor({ state: "hidden" });
+        assert.deepEqual(await focus(), [opener, true, false]);
+
+        await page.keyboard.press("Enter");
+        await drawer.waitFor();
+        assert.deepEqual(await focus(), ["drawer-close", true, true]);
+        await page.keyboard.press("Escape");
+        await drawer.waitFor({ state: "hidden" });
+        assert.deepEqual(await focus(), [opener, true, true]);
+
+        // Nor does the first choice beside an empty time look chosen already.
+        const menu = page.locator("#calendar-slot-menu"),
+          colours = () =>
+            page.evaluate(() =>
+              ["calendar-slot-add", "calendar-slot-add-block"].map(
+                (id) =>
+                  getComputedStyle(document.getElementById(id)).backgroundColor,
+              ),
+            );
+        await touch(page.locator(".calendar-column").first());
+        await menu.waitFor();
+        assert.deepEqual(await focus(), ["calendar-slot-add", true, false]);
+        const [first, second] = await colours();
+        assert.equal(first, second);
+        await page.keyboard.press("Tab");
+        assert.deepEqual(await focus(), [
+          "calendar-slot-add-block",
+          true,
+          true,
+        ]);
+        assert.notDeepEqual(await colours(), [first, second]);
+        await page.keyboard.press("Escape");
+        await menu.waitFor({ state: "hidden" });
+
+        // A booking whose details were closed looks like the others.
+        const card = page.locator("#calendar-body [data-appointment]").first(),
+          cardLook = () =>
+            card.evaluate((element) => {
+              for (const change of element.getAnimations()) change.finish();
+              const { outlineStyle, boxShadow } = getComputedStyle(element);
+              return [outlineStyle, boxShadow];
+            }),
+          plain = await cardLook();
+        assert.equal(plain[0], "none");
+        await card.focus();
+        await page.keyboard.press("Shift+Tab");
+        await page.keyboard.press("Tab");
+        const chosen = await cardLook();
+        assert.equal(chosen[0], "solid");
+        assert.notEqual(chosen[1], plain[1]);
+        await page.evaluate(() =>
+          document.body.dispatchEvent(
+            new PointerEvent("pointerdown", { bubbles: true }),
+          ),
+        );
+        assert.deepEqual(await cardLook(), plain);
+
+        // A field for text keeps its frame: it shows where the letters go.
+        await touch(button);
+        if (device.mobile) await touch(page.locator("#mobile-add-appointment"));
+        const search = page.locator("#booking-client-search");
+        await search.waitFor();
+        await search.focus();
+        assert.deepEqual(await focus(), ["booking-client-search", true, true]);
+      },
+    );
+  for (const device of [desktop, phone])
+    await scenario(
       "a page from before a release opens itself again once nobody uses it, where it was",
       device,
       async ({ page, f, open }) => {

@@ -300,6 +300,12 @@ button {
   border-radius: 0.6rem;
 }
 
+/* After a touch or a click nobody needs a frame. Safari would still draw it around
+   the title or the envelope that the page itself moves to (last-input.js). */
+[data-input="pointer"] :is(h1, button):focus-visible {
+  outline: none;
+}
+
 .gift-status {
   max-width: 27rem;
   margin: 0.85rem auto 0;
