@@ -805,10 +805,10 @@ main {
     0 calc(var(--calendar-hour-height) / 2);
   background-size: 100% var(--calendar-hour-height);
 }
-.calendar-column[data-kind="therapist"]:has(+ [data-kind="room"]) {
+.calendar-column[data-kind="room"]:has(+ [data-kind="therapist"]) {
   border-right: 2px solid var(--calendar-block-edge);
 }
-.calendar-headers > [data-kind="therapist"]:has(+ [data-kind="room"]) {
+.calendar-headers > [data-kind="room"]:has(+ [data-kind="therapist"]) {
   border-right: 2px solid #ffffff80;
 }
 .calendar-slot-hint {
@@ -1461,6 +1461,37 @@ tr:last-child > :is(th, td) {
   line-height: 1.6;
   color: var(--muted);
   margin: 12px 0;
+}
+/* Who stands where in the calendar: the number in front of a name moves it. */
+.therapist-order {
+  display: grid;
+  gap: 8px;
+  margin: 16px 0;
+  padding: 0;
+  list-style: none;
+}
+.therapist-order > li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  /* A moved person does not stop right at the edge. */
+  scroll-margin-block: 12px;
+  padding: 7px 12px 7px 8px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+}
+.therapist-order select {
+  flex: 0 0 68px;
+  width: 68px;
+  min-height: 44px;
+  font-variant-numeric: tabular-nums;
+}
+.therapist-order strong {
+  min-width: 0;
+  font-size: 15px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
 }
 .drawer {
   position: fixed;
@@ -2401,11 +2432,11 @@ input[type="file"]::file-selector-button {
 .sales-form > :is(label, .form-grid) + .hint:empty {
   margin-top: -18px;
 }
-/* Whom a package is shared with: the name, then the limit beside its button. */
+/* Whom a package is shared with: the client, then the limit beside its button. */
 #package-shared-list article {
   align-items: end;
 }
-#package-shared-list article > strong {
+#package-shared-list article > div {
   flex: 1 0 100%;
 }
 #package-shared-list article > label {
@@ -2770,14 +2801,6 @@ input[type="file"]::file-selector-button {
     width: 44px;
     min-height: 44px;
   }
-}
-#buyer-results {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  max-height: 230px;
-  overflow: auto;
-  margin-top: 12px;
 }
 .voucher-preview {
   width: 100%;
@@ -3319,6 +3342,130 @@ input[type="file"]::file-selector-button {
 .client-note {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+/* A client is found the same way in every form: the list opens over the form
+   while someone types, and the chosen client stands in place of the field. */
+.client-picker,
+.client-picker-find,
+.client-picker-chosen {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  min-width: 0;
+}
+.client-picker .hint {
+  margin: 0;
+}
+.client-picker .hint.is-unfinished {
+  color: var(--warn-ink);
+}
+.client-picker-field {
+  position: relative;
+}
+.client-picker-label {
+  font-size: 13px;
+  color: var(--muted);
+}
+/* The space below keeps the list off the edge of a form that ends here. */
+.client-picker-list {
+  position: absolute;
+  z-index: 20;
+  top: calc(100% + 6px);
+  right: 0;
+  left: 0;
+  padding-bottom: 12px;
+  pointer-events: none;
+}
+.client-picker-scroll {
+  max-height: 400px;
+  pointer-events: auto;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 6px;
+  border: 1px solid var(--calendar-overlay-edge, #d6c8a6);
+  border-radius: 12px;
+  background: var(--panel);
+  box-shadow:
+    0 14px 40px #16302a30,
+    0 2px 8px #16302a12;
+}
+.client-picker-list .hint {
+  padding: 8px 10px;
+}
+.client-picker-list [role="option"],
+.client-picker-client {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.client-picker-list [role="option"] {
+  width: 100%;
+  min-height: 56px;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--ink);
+  text-align: left;
+}
+.client-picker-list [role="option"]:hover,
+.client-picker-list [aria-selected="true"] {
+  background: var(--sage);
+}
+.client-picker-text {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.client-picker-text strong {
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.client-picker-text > span {
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.client-picker-list .client-picker-text > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.client-picker-card {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 70px;
+  padding: 9px 8px 9px 12px;
+  border: 1px solid var(--control);
+  border-radius: 9px;
+  background: var(--panel);
+  color: var(--ink);
+}
+.client-picker-client {
+  flex: 1;
+}
+.client-picker-remove {
+  flex: 0 0 44px;
+  min-height: 44px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--muted);
+  font-size: 22px;
+  line-height: 1;
+}
+.client-picker-remove:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--ink);
+}
+.client-picker.is-disabled {
+  opacity: 0.55;
 }
 
 /* Appointment information uses the same cream, green and gold as the calendar. */
@@ -4286,18 +4433,17 @@ body:has(.is-rescheduling) .calendar-today-floating {
   display: grid;
   gap: 12px;
 }
-.booking-client-controls #booking-client-photo:empty {
-  display: none;
+.booking-client-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
 }
-.booking-client-controls > .btn.link {
-  justify-self: start;
+.booking-client-actions .btn.link {
   padding-inline: 0;
 }
-.booking-client-selection {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: end;
-  gap: 8px;
+.booking-client-actions .tag-add {
+  margin-left: auto;
 }
 .tag-name-row {
   display: flex;
@@ -4538,7 +4684,7 @@ body:has(.is-rescheduling) .calendar-today-floating {
   .calendar-scroll,
   .legend,
   .table-wrap,
-  #buyer-results,
+  .client-picker-scroll,
   .calendar-slot-menu,
   .appointment-hover,
   .calendar-reschedule-bar,

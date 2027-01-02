@@ -427,9 +427,11 @@ async function starredAnswer(f, req, url) {
         clients: f.clients.filter(
           (client) =>
             seen(client) &&
-            JSON.stringify(client)
-              .toLowerCase()
-              .includes(value("q").toLowerCase()),
+            (url.searchParams.has("id")
+              ? client.id === value("id")
+              : JSON.stringify(client)
+                  .toLowerCase()
+                  .includes(value("q").toLowerCase())),
         ),
       },
     ];
@@ -905,6 +907,13 @@ const server = createServer(async (req, res) => {
         if (index < 0) f.catalogue.services.push(saved);
         else f.catalogue.services[index] = saved;
         return json({ id: saved.id }, req.method === "POST" ? 201 : 200);
+      }
+      if (url.pathname === "/api/clients" && url.searchParams.has("id")) {
+        const id = url.searchParams.get("id"),
+          late = f.delayed.get("client:" + id);
+        await late?.promise;
+        if (late?.fail) return json({ error: "Fictional client outage" }, 503);
+        return json({ clients: f.clients.filter((c) => c.id === id) });
       }
       if (url.pathname === "/api/clients") {
         const response = f.clientResponses.shift();
@@ -1679,6 +1688,16 @@ async function calendarScaleStable(page) {
     "Pinching the calendar preserves viewport scale: " + scale,
   );
 }
+async function chooseClient(
+  page,
+  id,
+  { field = "booking-client", q = "client" } = {},
+) {
+  const remove = page.locator(`#${field}-chosen .client-picker-remove`);
+  if (await remove.isVisible()) await remove.click();
+  await page.locator(`#${field}-search`).fill(q);
+  await page.locator(`#${field}-results [data-client-option="${id}"]`).click();
+}
 async function bookingLayout(page) {
   const headings = await page
     .locator("#appointment-form .booking-section-heading")
@@ -1688,7 +1707,7 @@ async function bookingLayout(page) {
     [
       "Client",
       "Treatment & time",
-      "Therapist & room",
+      "Room & therapist",
       "Pricing",
       "Requests & notes",
     ],
@@ -3034,7 +3053,7 @@ try {
         await navigate(page, "team");
         await page.locator('[data-team="tA"]').waitFor();
         assert.equal(await count("[data-team]"), 2);
-        assert.equal(await count("#team-add,#team-history"), 0);
+        assert.equal(await count("#team-add,#team-history,#team-order"), 0);
         await noPageOverflow(page, "Reception's team");
         await page.locator('[data-team="tA"]').click();
         const form = page.locator("#hours-form");
@@ -3853,8 +3872,7 @@ try {
         const issue = page.locator("#package-form"),
           pack = page.locator('[data-package-id="pack-new"]');
         await issue.locator('[name="name"]').fill("Fictional starred package");
-        await issue.locator("#package-buyer-search").fill(f.clients[0].name);
-        await issue.locator('[data-package-client="c1"]').click();
+        await chooseClient(page, "c1", { field: "package-buyer" });
         await issue.locator('[name="serviceId"][value="s60"]').check();
         await issue.locator('[name="amount"]').fill("39000");
         await issue.locator('[name="paymentMethod"]').selectOption("cash");
@@ -3908,6 +3926,7 @@ try {
             await page.locator("#drawer").waitFor({ state: "hidden" });
           };
         await open();
+        if (device.mobile) await selectMode(page, "therapists");
         assert.equal(await mark("pause").count(), 0);
         await card("pause").click();
         await star.waitFor();
@@ -4540,10 +4559,7 @@ try {
           .locator("#booking-client-hint")
           .filter({ hasText: "No clients found. Only clients who have" })
           .waitFor();
-        assert.equal(
-          await page.locator('#booking-client option[value="c9"]').count(),
-          0,
-        );
+        assert.equal(await page.locator("[data-client-option]").count(), 0);
         await capture(page, `${device.name}-starred-client-hint`);
         await page.locator("#new-client-check").check();
         await control(page, "newName").fill("Fictional stranger");
@@ -4609,15 +4625,18 @@ try {
         await page.locator("#drawer").waitFor({ state: "hidden" });
 
         // The form of a saved booking has no fields for a new client, so its hint
-        // says where they are. The client of the booking stays chosen.
+        // says where they are.
         await page.locator('[data-appointment="a1"]').first().click();
         await page.locator("#appointment-summary-edit").click();
+        assert.equal(await control(page, "clientId").inputValue(), "c1");
+        await page
+          .locator("#booking-client-chosen .client-picker-remove")
+          .click();
         await page.locator("#booking-client-search").fill("nobody");
         await page
           .locator("#booking-client-hint")
           .filter({ hasText: "first choose “+ New client” in Clients" })
           .waitFor();
-        assert.equal(await control(page, "clientId").inputValue(), "c1");
         await page.locator("#form-cancel").click();
         await page.locator("#drawer").waitFor({ state: "hidden" });
 
@@ -4799,7 +4818,7 @@ try {
 
         // Neither a free place nor a dragged card opens a form.
         const place = await page
-          .locator('[data-kind="therapist"][data-resource="tA"]')
+          .locator('[data-kind="room"][data-resource="r1"]')
           .first()
           .boundingBox();
         await page.mouse.click(
@@ -5394,8 +5413,7 @@ try {
         assert.equal(await packageNameInput.inputValue(), "");
         assert.equal(await packageNameInput.getAttribute("placeholder"), null);
         await capture(page, `${device.name}-issue-package-blank-name`);
-        await issue.locator("#package-buyer-search").fill(buyer.name);
-        await issue.locator('[data-package-client="c1"]').click();
+        await chooseClient(page, "c1", { field: "package-buyer" });
         await issue.locator('[name="serviceId"][value="s60"]').check();
         await issue.locator('[name="amount"]').fill("42000.50");
         await issue.locator('[name="paymentMethod"]').selectOption("card");
@@ -5549,10 +5567,10 @@ try {
       try {
         await Promise.all([
           page.waitForRequest((request) => firstClientRequest(request.url())),
-          page.locator("#booking-client").selectOption("c1"),
+          chooseClient(page, "c1"),
         ]);
         await status.filter({ hasText: "Loading eligible packages" }).waitFor();
-        await page.locator("#booking-client").selectOption("c2");
+        await chooseClient(page, "c2");
         await page
           .locator("#booking-package-error")
           .filter({ hasText: "Packages could not be loaded" })
@@ -6452,7 +6470,7 @@ try {
             await renderedFrames(page);
           };
         const column = await page
-            .locator('[data-resource="tA"]')
+            .locator('[data-resource="r1"]')
             .first()
             .boundingBox(),
           below = await card.boundingBox(),
@@ -7727,7 +7745,7 @@ try {
         const restoredMode = new URLSearchParams(
           new URL(page.url()).hash.slice(1),
         ).get("mode");
-        assert.equal(restoredMode, device.mobile ? "therapists" : "all");
+        assert.equal(restoredMode, device.mobile ? "rooms" : "all");
         assert.equal(
           f.requests.some((r) => r.query.includes("2026-02-31")),
           false,
@@ -8192,7 +8210,7 @@ try {
           el.scrollTop = 0;
         });
         await capture(page, `${device.name}-booking-sections-live-summary`);
-        await control(page, "clientId").selectOption("c1");
+        await chooseClient(page, "c1");
         await control(page, "requestedTherapistId").selectOption("tC");
         await control(page, "note").fill("Fictional QA appointment note");
         await page.locator("#form-save").click();
@@ -8679,86 +8697,122 @@ try {
     },
   );
   await scenario(
-    "client-list failure exposes retry in a usable loading dialog",
+    "a booking form waits for no client, and a failed client search can be repeated",
     desktop,
     async ({ page, f, open }) => {
       await open();
-      const held = deferred();
-      f.delayed.set("client-error", held);
-      f.clientResponses.push({ wait: held, fail: true });
-      await openAdd(page, "appointment");
-      await page.locator("#booking-opening[aria-busy=true]").waitFor();
-      await withinViewport(page, page.locator("#drawer"), "Loading dialog");
-      assert.equal(await page.locator("#form-cancel").isEnabled(), true);
-      held.release();
-      await page.locator("#booking-opening-error").waitFor();
-      assert.match(
-        await page.locator("#booking-opening-error").textContent(),
-        /client-list outage/,
-      );
-      await page.locator("#booking-opening-retry").click();
-      await page.locator("#appointment-form").waitFor();
+      await add(page);
       await formAtTop(page);
+      assert.equal(
+        f.requests.some(({ path }) => path === "/api/clients"),
+        false,
+        "Clients are read only when somebody looks for one",
+      );
+      f.clientResponses.push({ fail: true });
+      const search = page.locator("#booking-client-search"),
+        hint = page.locator("#booking-client-hint");
+      await search.fill("qa");
+      await hint.filter({ hasText: "client-list outage" }).waitFor();
+      assert.equal(await page.locator("[data-client-option]").count(), 0);
+      await search.fill("qa client");
+      await page.locator('[data-client-option="c1"]').waitFor();
+      assert.doesNotMatch(await hint.textContent(), /outage/);
+
+      // Nobody found: nothing lies over the fields for a new client.
+      f.clientResponses.push({ clients: [] });
+      await search.fill("somebody new");
+      await hint.filter({ hasText: "No clients found." }).waitFor();
+      assert.equal(
+        await page.locator(".client-picker-list").isVisible(),
+        false,
+      );
+      await page.locator("#new-client-check").check();
+      assert.doesNotMatch(await hint.textContent(), /No clients/);
+      await control(page, "newName").fill("Somebody New");
+      await page.locator("#new-client-check").uncheck();
+      await search.fill("");
+      assert.equal(await hint.textContent(), "Walk-in · no client selected");
       await control(page, "serviceId").selectOption("s90");
       await stateIs(page, "available");
       assert.equal((await selected(page)).duration, "90");
     },
   );
   await scenario(
-    "an old opening response cannot reset a newer form or reopen after navigation",
+    "late details of a client stay with their own booking",
     desktop,
     async ({ page, f, open }) => {
+      f.clients.push({
+        id: "c2",
+        name: "Second QA Client",
+        phone: "+381600000002",
+        email: "",
+        instagram: "",
+      });
+      f.appointments = [
+        booking("first", "tA", "r1", 0),
+        {
+          ...booking("second", "tB", "r2", 0),
+          clientId: "c2",
+          clientName: "Second QA Client",
+        },
+      ];
+      const edit = async (id) => {
+          await page.locator(`[data-appointment="${id}"]`).first().click();
+          await page.locator("#appointment-summary-edit").click();
+          await page.locator("#appointment-form").waitFor();
+        },
+        card = page.locator("#booking-client-chosen");
+      const late = deferred();
+      f.delayed.set("client:c1", late);
       await open();
-      const old = deferred();
-      f.delayed.set("old-opening", old);
-      f.clientResponses.push({ wait: old });
-      await openAdd(page, "appointment");
-      await page.locator("#booking-opening").waitFor();
+      // The booking itself knows the name, so nobody waits for the rest.
+      await edit("first");
+      assert.match(await card.textContent(), /Fictional QA Client/);
+      assert.doesNotMatch(await card.textContent(), /\+381|No contact/);
+      assert.equal(await control(page, "clientId").inputValue(), "c1");
+      assert.equal(await page.locator("#form-save").isEnabled(), true);
       await page.locator("#form-cancel").click();
-      await add(page);
-      await control(page, "note").fill("Keep the newer form intact");
-      const oldResponse = page.waitForResponse(
-        (r) => new URL(r.url()).pathname === "/api/clients",
+      await edit("second");
+      await card.filter({ hasText: "+381600000002" }).waitFor();
+      const answered = page.waitForResponse(
+        (r) => new URL(r.url()).searchParams.get("id") === "c1",
       );
-      old.release();
-      await oldResponse;
-      await page.evaluate(
-        () =>
-          new Promise((r) =>
-            requestAnimationFrame(() => requestAnimationFrame(r)),
-          ),
-      );
-      assert.equal((await selected(page)).note, "Keep the newer form intact");
+      late.release();
+      await answered;
+      await renderedFrames(page);
+      assert.match(await card.textContent(), /Second QA Client/);
+      assert.equal(await control(page, "clientId").inputValue(), "c2");
       await page.locator("#form-cancel").click();
-      const abandoned = deferred();
-      f.delayed.set("abandoned-opening", abandoned);
-      f.clientResponses.push({ wait: abandoned });
-      const abandonedStarted = page.waitForRequest(
-        (r) => new URL(r.url()).pathname === "/api/clients",
+      await page.locator("#drawer").waitFor({ state: "hidden" });
+
+      // Nor do they bring back a client who was removed from the form meanwhile.
+      const slow = deferred();
+      f.delayed.set("client:c1", slow);
+      await edit("first");
+      await chooseClient(page, "c2");
+      const details = page.waitForResponse(
+        (r) => new URL(r.url()).searchParams.get("id") === "c1",
       );
-      await openAdd(page, "appointment");
-      const abandonedRequest = await abandonedStarted;
-      await page.locator("#booking-opening").waitFor();
+      slow.release();
+      await details;
+      await renderedFrames(page);
+      assert.match(await card.textContent(), /Second QA Client/);
+      assert.equal(await control(page, "clientId").inputValue(), "c2");
       await page.locator("#form-cancel").click();
-      await navigate(page, "clients");
-      await page
-        .locator("#page-title")
-        .filter({ hasText: "Clients" })
+      await page.locator("#drawer").waitFor({ state: "hidden" });
+
+      const broken = deferred();
+      broken.fail = true;
+      broken.release();
+      f.delayed.set("client:c1", broken);
+      await edit("first");
+      await card
+        .filter({ hasText: "Contact details could not be loaded." })
         .waitFor();
-      const abandonedResponse = page.waitForResponse(
-        (r) => r.request() === abandonedRequest,
-      );
-      abandoned.release();
-      await abandonedResponse;
-      await page.evaluate(
-        () =>
-          new Promise((r) =>
-            requestAnimationFrame(() => requestAnimationFrame(r)),
-          ),
-      );
-      assert.equal(await page.locator("#drawer").isVisible(), false);
-      assert.equal(await page.locator("#appointment-form").count(), 0);
-      assert.equal(await page.locator("#page-title").textContent(), "Clients");
+      await control(page, "note").fill("Saved without the contacts");
+      await page.locator("#form-save").click();
+      await page.locator("#drawer").waitFor({ state: "hidden" });
+      assert.equal(f.writes.at(-1).body.clientId, "c1");
     },
   );
   await scenario(
@@ -8784,7 +8838,7 @@ try {
       await page.locator("#form-cancel").click();
       await add(page);
       await stateIs(page, "available");
-      await control(page, "clientId").selectOption("c1");
+      await chooseClient(page, "c1");
       const response = page.waitForResponse(
         (r) => new URL(r.url()).searchParams.get("q") === "old search",
       );
@@ -8798,11 +8852,467 @@ try {
       );
       assert.equal((await selected(page)).clientId, "c1");
       assert.equal(
-        await control(page, "clientId")
-          .locator('option[value="obsolete"]')
-          .count(),
+        await page.locator('[data-client-option="obsolete"]').count(),
         0,
       );
+      assert.equal(
+        await page.locator(".client-picker-list").isVisible(),
+        false,
+      );
+
+      // In one form, too, the answer to an older text changes nothing: neither
+      // the list of the newer one, nor a client chosen meanwhile.
+      const search = page.locator("#booking-client-search"),
+        late = async (text) => {
+          const answer = deferred();
+          f.delayed.set("late-" + text, answer);
+          f.clientResponses.push({
+            wait: answer,
+            clients: [{ id: "obsolete", name: "Obsolete search response" }],
+          });
+          const asked = page.waitForRequest(
+            (r) => new URL(r.url()).searchParams.get("q") === text,
+          );
+          await search.fill(text);
+          const request = await asked;
+          return async () => {
+            const arrived = page.waitForResponse(
+              (r) => r.request() === request,
+            );
+            answer.release();
+            await arrived;
+            await renderedFrames(page);
+          };
+        },
+        option = page.locator('[data-client-option="c1"]');
+      await page
+        .locator("#booking-client-chosen .client-picker-remove")
+        .click();
+      let arrives = await late("slow text");
+      await search.fill("client");
+      await option.waitFor();
+      await arrives();
+      assert.equal(await page.locator("[data-client-option]").count(), 1);
+      assert.equal(await option.count(), 1);
+      arrives = await late("another slow text");
+      await option.click();
+      await arrives();
+      assert.equal((await selected(page)).clientId, "c1");
+      assert.equal(
+        await page.locator(".client-picker-list").isVisible(),
+        false,
+      );
+    },
+  );
+  for (const device of [desktop, tablet, phone])
+    await scenario(
+      "clients of one name are told apart by photo and contact in a list under the field",
+      device,
+      async ({ page, f, open }) => {
+        const jelena = (number, extra = {}) => ({
+          id: "j" + number,
+          name: "Jelena",
+          phone: `+38160000010${number}`,
+          email: "",
+          instagram: "",
+          ...extra,
+        });
+        f.clients = [
+          ...Array.from({ length: 8 }, (_, number) => jelena(number)),
+          jelena(8, {
+            name: "Jelena Fictional-With-A-Very-Long-Surname",
+            instagram: "jelena.fictional",
+            email: "a.very.long.fictional.address@example.test",
+          }),
+          jelena(9, { phone: "", instagram: "only.instagram" }),
+          jelena(10, { phone: "", email: "only.mail@example.test" }),
+          jelena(11, { phone: "" }),
+        ];
+        await open();
+        await add(page);
+        const search = page.locator("#booking-client-search"),
+          list = page.locator(".client-picker-list"),
+          options = list.locator("[data-client-option]"),
+          card = page.locator("#booking-client-chosen"),
+          hint = page.locator("#booking-client-hint"),
+          chosen = () => control(page, "clientId").inputValue(),
+          below = async () =>
+            (await page.locator("#new-client-check").boundingBox()).y,
+          walkIn = "Walk-in · no client selected",
+          unfinished = "Choose a client from the list, or save as a walk-in.";
+        assert.equal(await hint.textContent(), walkIn);
+        assert.equal(await list.isVisible(), false);
+        const place = await below(),
+          stays = async (message) =>
+            assert.ok(Math.abs((await below()) - place) <= 2, message);
+        await search.fill("jelena");
+        await options.first().waitFor();
+        assert.equal(await options.count(), 12);
+        const text = async (number) =>
+          (await options.nth(number).locator(".client-picker-text").innerText())
+            .split("\n")
+            .map((line) => line.trim());
+        assert.deepEqual(await text(0), ["Jelena", "+381600000100"]);
+        assert.deepEqual(await text(1), ["Jelena", "+381600000101"]);
+        assert.deepEqual(await text(8), [
+          "Jelena Fictional-With-A-Very-Long-Surname",
+          "+381600000108 · @jelena.fictional · a.very.long.fictional.address@example.test",
+        ]);
+        assert.deepEqual(await text(9), ["Jelena", "@only.instagram"]);
+        assert.deepEqual(await text(10), ["Jelena", "only.mail@example.test"]);
+        assert.deepEqual(await text(11), ["Jelena", "No contact details"]);
+        await stays("The list moves nothing");
+        await withinViewport(page, list, "Client list");
+        await noPageOverflow(page, "Client list");
+        assert.ok(
+          (await options.first().boundingBox()).height >= 44,
+          "A client is easy to press",
+        );
+        assert.equal(await search.getAttribute("aria-expanded"), "true");
+        await capture(page, `${device.name}-client-list`);
+
+        // Enter alone must neither save the form nor guess between clients.
+        await search.press("Enter");
+        await renderedFrames(page);
+        assert.equal(await chosen(), "");
+        assert.equal(await page.locator("#appointment-form").count(), 1);
+        assert.equal(await list.isVisible(), true);
+
+        // A press beside the list only closes it. What was typed chose nobody.
+        await page
+          .locator("#booking-treatment-heading")
+          .evaluate((heading) =>
+            heading.dispatchEvent(
+              new PointerEvent("pointerdown", { bubbles: true }),
+            ),
+          );
+        assert.equal(await list.isVisible(), false);
+        assert.equal(await hint.textContent(), unfinished);
+        await stays("The hint moves nothing either");
+        assert.equal(await chosen(), "");
+        if (device.mobile) await search.tap();
+        else await search.click();
+        await options.nth(1).waitFor();
+        if (device.mobile) await options.nth(1).tap();
+        else await options.nth(1).click();
+        assert.equal(await chosen(), "j1");
+        assert.equal(await list.isVisible(), false);
+        assert.equal(await search.isVisible(), false);
+        assert.match(await card.innerText(), /Jelena\s+\+381600000101/);
+        await stays("The card takes the same room");
+        await capture(page, `${device.name}-client-chosen`);
+
+        // A new client sets the chosen one aside, for as long as it is wanted.
+        await page.locator("#new-client-check").check();
+        assert.equal(await control(page, "clientId").isDisabled(), true);
+        assert.equal(
+          await card.locator(".client-picker-remove").isDisabled(),
+          true,
+        );
+        await page.locator("#new-client-check").uncheck();
+        assert.equal(await chosen(), "j1");
+
+        await card.locator(".client-picker-remove").click();
+        assert.equal(await chosen(), "");
+        assert.equal(await hint.textContent(), walkIn);
+        assert.equal(
+          await search.evaluate((field) => field === document.activeElement),
+          true,
+        );
+
+        // On a phone the keyboard takes the lower half of the screen.
+        await page.setViewportSize({
+          width: device.viewport.width,
+          height: 520,
+        });
+        await search.fill("jelena");
+        await options.first().waitFor();
+        await withinViewport(page, list, "Client list in a low window");
+        const room = await list.evaluate((element) => {
+          const box = element.getBoundingClientRect(),
+            form = element.closest(".drawer-content").getBoundingClientRect();
+          return { height: box.height, inside: box.bottom <= form.bottom };
+        });
+        assert.ok(
+          room.height >= 150 && room.inside,
+          "A few clients stay in sight: " + JSON.stringify(room),
+        );
+        await capture(page, `${device.name}-client-list-low`);
+        await page.setViewportSize(device.viewport);
+        await options.nth(3).click();
+        await page.locator("#form-save").click();
+        await page.locator("#drawer").waitFor({ state: "hidden" });
+        assert.equal(f.writes.at(-1).body.clientId, "j3");
+        assert.equal(f.writes.length, 1);
+      },
+    );
+  for (const device of [desktop, phone])
+    await scenario(
+      "the buyer of a voucher and everybody with a share in a package come from the same list",
+      device,
+      async ({ page, f, open }) => {
+        f.clients = Array.from({ length: 12 }, (_, number) => ({
+          id: "j" + number,
+          name: "Jelena",
+          phone: "+3816000001" + String(number).padStart(2, "0"),
+          email: "",
+          instagram: "",
+        }));
+        const sold = [],
+          // How many clients can be read and pressed, and how far the list ends
+          // from what lies under it.
+          seen = (id) =>
+            page.evaluate((id) => {
+              const list = document
+                  .getElementById(id + "-results")
+                  .closest(".client-picker-scroll"),
+                box = list.getBoundingClientRect(),
+                form = list.closest(".drawer-content"),
+                bar = document.getElementById("mobile-navigation"),
+                end = form
+                  ? form.getBoundingClientRect().bottom
+                  : bar.offsetHeight
+                    ? bar.getBoundingClientRect().top
+                    : innerHeight;
+              return {
+                clients: [
+                  ...list.querySelectorAll("[data-client-option]"),
+                ].filter((option) => {
+                  const { left, top, width, height } =
+                    option.getBoundingClientRect();
+                  return option.contains(
+                    document.elementFromPoint(
+                      left + width / 2,
+                      top + height / 2,
+                    ),
+                  );
+                }).length,
+                space: Math.round(end - box.bottom),
+              };
+            }, id),
+          wellPlaced = async (id) => {
+            const { clients, space } = await seen(id);
+            assert.ok(clients >= 5, `${id}: ${clients} clients in sight`);
+            assert.ok(space >= 6, `${id}: ${space} pixels below the list`);
+          };
+        await page.route("**/api/sales/checkout", (route) => {
+          sold.push(route.request().postDataJSON());
+          return route.fulfill({
+            status: 201,
+            json: {
+              sale: {
+                reference: "Fictional sale",
+                createdAt: "2026-10-14T10:00:00Z",
+                paymentMethod: "cash",
+                totalCents: 940000,
+                netCents: 940000,
+                voidedCents: 0,
+                refundedCents: 0,
+                vouchers: [],
+              },
+            },
+          });
+        });
+        await mockEmptyGiftVoucherRegister(page);
+        await page.route("**/api/sales/settings", (route) =>
+          route.fulfill({
+            json: { design: { title: "QA Gift", theme: "ivory", terms: "" } },
+          }),
+        );
+        await page.route("**/api/sales/preview", (route) =>
+          route.fulfill({ json: { html: "<p>Fictional gift</p>" } }),
+        );
+        await page.route("**/api/packages", (route) =>
+          route.fulfill({ json: { packages: [] } }),
+        );
+        const addGift = async () => {
+          await page.locator('[data-service="s60"]').click();
+          await page.locator("#voucher-validity").selectOption("none");
+          await page
+            .getByRole("button", { name: "Preview gift", exact: true })
+            .click();
+          await page.locator("#save-cart-item").click();
+          await page.locator("#drawer").waitFor({ state: "hidden" });
+        };
+        await open();
+        await navigate(page, "sales");
+        await page.locator("#new-sale").click();
+        await addGift();
+        await page.locator("#buyer-mode").selectOption("existing");
+        await page.locator("#buyer-search").fill("jelena");
+        await page.locator('[data-client-option="j0"]').waitFor();
+        await wellPlaced("buyer");
+        await capture(page, `${device.name}-sale-client-list`);
+        await page.locator('[data-client-option="j4"]').click();
+        const card = page.locator("#buyer-chosen");
+        assert.match(await card.innerText(), /Jelena\s+\+381600000104/);
+        // Another gift draws the cart again, and the buyer stays in it.
+        await addGift();
+        assert.match(await card.innerText(), /\+381600000104/);
+        await page.locator("#payment-confirmed").check();
+        await page.locator("#complete-sale").click();
+        await page.getByText("Sale Fictional sale", { exact: true }).waitFor();
+        assert.deepEqual(
+          sold.map(({ buyerId, items }) => [buyerId, items.length]),
+          [["j4", 2]],
+        );
+
+        await page.locator("#back-to-sales").click();
+        await page.locator("#sales-massage-packages").click();
+        await page.locator("#package-issue").click();
+        await chooseClient(page, "j1", { field: "package-buyer", q: "jelena" });
+        const share = page.locator("#package-share-search"),
+          offered = page.locator("#package-share-results [data-client-option]");
+        // The last field of a long form: the form moves up for the list.
+        await share.fill("jelena");
+        await offered.first().waitFor();
+        await wellPlaced("package-share");
+        await withinViewport(page, share, "Field above the list");
+        await capture(page, `${device.name}-package-share-list`);
+        const ids = () =>
+          offered.evaluateAll((all) =>
+            all.map(({ dataset }) => dataset.clientOption),
+          );
+        assert.equal((await ids()).includes("j1"), false, "The package's own");
+        await page
+          .locator('#package-share-results [data-client-option="j2"]')
+          .click();
+        assert.match(
+          await page.locator("#package-shared-list").innerText(),
+          /Jelena\s+\+381600000102/,
+        );
+        assert.equal(await share.inputValue(), "");
+        assert.equal(
+          await share.evaluate((field) => field === document.activeElement),
+          true,
+          "Ready for the next one",
+        );
+        await share.fill("jelena");
+        await offered.first().waitFor();
+        const left = await ids();
+        assert.deepEqual(
+          ["j1", "j2"].filter((id) => left.includes(id)),
+          [],
+          "Nobody is added twice",
+        );
+        assert.equal(left.length, 10);
+      },
+    );
+  await scenario(
+    "a client is found and chosen with the keyboard alone",
+    desktop,
+    async ({ page, f, open }) => {
+      f.clients = ["Ana", "Mila", "Vera"].map((name, index) => ({
+        id: "k" + index,
+        name: "Fictional " + name,
+        phone: "+38160000020" + index,
+        email: "",
+        instagram: "",
+      }));
+      await open();
+      await add(page);
+      const search = page.locator("#booking-client-search"),
+        list = page.locator(".client-picker-list"),
+        chosen = () => control(page, "clientId").inputValue(),
+        active = () =>
+          page.evaluate(() => {
+            const id = document
+              .querySelector("#booking-client-search")
+              .getAttribute("aria-activedescendant");
+            return id ? document.getElementById(id).dataset.clientOption : null;
+          });
+      await search.fill("fictional");
+      await list.waitFor();
+      assert.equal(await active(), null);
+      await search.press("ArrowDown");
+      assert.equal(await active(), "k0");
+      await search.press("ArrowDown");
+      await search.press("ArrowDown");
+      await search.press("ArrowDown");
+      assert.equal(await active(), "k0", "After the last one comes the first");
+      await search.press("ArrowUp");
+      assert.equal(await active(), "k2");
+      assert.equal(
+        await page.locator('[role="option"][aria-selected="true"]').count(),
+        1,
+      );
+
+      // Escape closes the list, and not the form with what is already written.
+      await search.press("Escape");
+      assert.equal(await list.isVisible(), false);
+      assert.equal(await page.locator("#appointment-form").count(), 1);
+      assert.equal(await search.inputValue(), "fictional");
+      assert.equal(await chosen(), "");
+      await search.press("ArrowDown");
+      await list.waitFor();
+      await search.press("ArrowDown");
+      await search.press("ArrowDown");
+      await search.press("Enter");
+      assert.equal(await chosen(), "k1");
+      assert.equal(f.writes.length, 0, "Enter chose a client, nothing more");
+      assert.equal(await page.locator("#appointment-form").count(), 1);
+
+      // The only client found needs no arrow. An older answer does not count.
+      await page
+        .locator("#booking-client-chosen .client-picker-remove")
+        .click();
+      const held = deferred();
+      f.delayed.set("only-one", held);
+      f.clientResponses.push({ wait: held, clients: [f.clients[2]] });
+      await search.fill("vera");
+      await search.press("Enter");
+      assert.equal(await chosen(), "");
+      held.release();
+      await page.locator('[data-client-option="k2"]').waitFor();
+      const newer = deferred();
+      f.delayed.set("newer-text", newer);
+      f.clientResponses.push({ wait: newer, clients: [f.clients[2]] });
+      await search.fill("fictional vera");
+      await search.press("Enter");
+      await renderedFrames(page);
+      assert.equal(await chosen(), "", "The list is still that of “vera”");
+      const answered = page.waitForResponse(
+        (r) => new URL(r.url()).searchParams.get("q") === "fictional vera",
+      );
+      newer.release();
+      await answered;
+      await renderedFrames(page);
+      await search.press("Enter");
+      assert.equal(await chosen(), "k2");
+      assert.equal(f.writes.length, 0);
+      await page.locator("#form-save").click();
+      await page.locator("#drawer").waitFor({ state: "hidden" });
+      assert.equal(f.writes.at(-1).body.clientId, "k2");
+    },
+  );
+  await scenario(
+    "a long list of clients says that it is cut",
+    phone,
+    async ({ page, f, open }) => {
+      const many = (length) =>
+          Array.from({ length }, (_, index) => ({
+            id: "m" + index,
+            name: "Fictional Jelena",
+            phone: "+3816000" + (1000 + index),
+            email: "",
+            instagram: "",
+          })),
+        note = "Only the first 100 are listed.";
+      await open();
+      await add(page);
+      const search = page.locator("#booking-client-search"),
+        list = page.locator(".client-picker-list");
+      f.clientResponses.push({ clients: many(99) }, { clients: many(100) });
+      await search.fill("jele");
+      await page.locator('[data-client-option="m98"]').waitFor();
+      assert.equal((await list.textContent()).includes(note), false);
+      await search.fill("jelena");
+      await page.locator('[data-client-option="m99"]').waitFor();
+      await list
+        .filter({
+          hasText: `${note} Add a surname or a part of the phone number.`,
+        })
+        .waitFor();
     },
   );
   await scenario(
@@ -12202,7 +12712,7 @@ try {
       await page.locator("#appointment-form").waitFor();
       await bookingLayout(page);
       assert.equal(
-        await page.locator("#booking-client-photo .avatar").count(),
+        await page.locator("#booking-client-chosen .avatar").count(),
         1,
       );
       await page.locator("#booking-open-profile").click();
@@ -12238,10 +12748,10 @@ try {
       assert.ok(f.photoWrites[0].data.length > 0);
       await page.locator("#profile-back").click();
       await page.locator("#appointment-form").waitFor();
-      const image = page.locator("#booking-client-photo img");
+      const image = page.locator("#booking-client-chosen img");
       await image.waitFor();
       await page.waitForFunction(() => {
-        const image = document.querySelector("#booking-client-photo img");
+        const image = document.querySelector("#booking-client-chosen img");
         return image.complete && image.naturalWidth > 0;
       });
       assert.equal((await selected(page)).clientId, "c1");
@@ -12412,10 +12922,10 @@ try {
         await page.locator("#form-cancel").click();
         await navigate(page, "calendar");
         await page.locator("#calendar-treatment-setup").waitFor();
-        await page.locator('[data-resource="tA"]').waitFor();
+        await page.locator('[data-resource="r1"]').waitFor();
         await page
           .locator("#calendar-headers")
-          .filter({ hasText: "QA Therapist A" })
+          .filter({ hasText: "QA Couple" })
           .waitFor();
         await capture(page, `${device.name}-empty-treatment-guidance`);
         await page.locator("#calendar-treatment-add").click();
@@ -12727,9 +13237,17 @@ try {
         await open();
         assert.equal(await mobileNavigation(page), true);
         assert.equal(
+          await page.locator('.calendar-column[data-kind="room"]').count(),
+          3,
+          "Compact default is the room view",
+        );
+        await page
+          .locator('.corner-switch[data-calendar-switch="therapists"]')
+          .click();
+        assert.equal(
           await page.locator('.calendar-column[data-kind="therapist"]').count(),
           3,
-          "Compact default is the therapist view",
+          "One touch shows the therapists",
         );
         assert.equal(
           await page.locator('.calendar-column[data-kind="room"]').count(),
@@ -12828,7 +13346,7 @@ try {
         f.catalogue.services = [];
         await open();
         await page.locator("#calendar-treatment-setup").waitFor();
-        await page.locator('[data-resource="tA"]').waitFor();
+        await page.locator('[data-resource="r1"]').waitFor();
         const emptyHeader = await page
           .locator("#calendar-headers")
           .boundingBox();
@@ -13633,6 +14151,327 @@ try {
       assert.ok((await page.locator('[data-appointment="after"]').count()) > 0);
     },
   );
+  const columnNames = (page) =>
+      page
+        .locator("#calendar-headers > [data-kind] .resource-name")
+        .allTextContents(),
+    openMode = (page) =>
+      page.evaluate(() =>
+        new URLSearchParams(location.hash.slice(1)).get("mode"),
+      );
+  for (const device of [desktop, phone])
+    await scenario(
+      "the owner gives every therapist a place in the calendar",
+      device,
+      async ({ page, f, open }) => {
+        const [first] = f.catalogue.therapists,
+          saved = [];
+        first.name = "QA Therapist With A Rather Long Name Of Her Own";
+        f.catalogue.therapists.push({
+          ...structuredClone(first),
+          id: "tX",
+          name: "QA Former Therapist",
+          active: false,
+        });
+        let outage = true;
+        await page.route("**/api/therapist-order", (route) => {
+          const request = route.request(),
+            { order } = request.postDataJSON();
+          saved.push([request.method(), order]);
+          if (outage)
+            return route.fulfill({
+              status: 503,
+              json: { error: "Fictional order outage" },
+            });
+          const place = ({ id }) =>
+            order.includes(id) ? order.indexOf(id) : order.length;
+          f.catalogue.therapists.sort((a, b) => place(a) - place(b));
+          return route.fulfill({ json: { ok: true } });
+        });
+        await open();
+        await navigate(page, "team");
+        const button = page.locator("#team-order"),
+          rows = page.locator(".therapist-order li"),
+          standing = () =>
+            rows.evaluateAll((all) =>
+              all.map((row) => [
+                row.dataset.therapist,
+                row.querySelector("select").value,
+              ]),
+            ),
+          move = (id, place) =>
+            page
+              .locator(`[data-therapist="${id}"] select`)
+              .selectOption(String(place));
+        await button.click();
+        assert.deepEqual(
+          await standing(),
+          [
+            ["tA", "1"],
+            ["tB", "2"],
+            ["tC", "3"],
+          ],
+          "Only who works now has a place",
+        );
+        // The one of the first column goes to the far right.
+        await page.locator('[data-therapist="tA"] select').focus();
+        await move("tA", 3);
+        assert.deepEqual(await standing(), [
+          ["tB", "1"],
+          ["tC", "2"],
+          ["tA", "3"],
+        ]);
+        assert.equal(
+          await page.evaluate(
+            () => document.activeElement.closest("li")?.dataset.therapist,
+          ),
+          "tA",
+          "The cursor goes along",
+        );
+        await move("tC", 1);
+        await move("tB", 2);
+        assert.deepEqual(await standing(), [
+          ["tC", "1"],
+          ["tB", "2"],
+          ["tA", "3"],
+        ]);
+        await noPageOverflow(page, "Order of therapists");
+        assert.ok(
+          (await page
+            .locator("#drawer")
+            .evaluate((drawer) =>
+              [...drawer.querySelectorAll(".therapist-order li")].every(
+                (row) =>
+                  row.scrollWidth <= row.clientWidth + 1 &&
+                  row.getBoundingClientRect().right <=
+                    drawer.getBoundingClientRect().right,
+              ),
+            )) === true,
+          "A long name stays in its row",
+        );
+        await capture(page, `${device.name}-therapist-order`);
+
+        // Closed without saving, nothing changes.
+        await page.locator("#form-cancel").click();
+        await page.locator("#drawer").waitFor({ state: "hidden" });
+        assert.deepEqual(saved, []);
+        await button.click();
+        assert.equal((await standing())[0][0], "tA");
+        await move("tA", 3);
+        await move("tC", 1);
+
+        // A failed save keeps what was chosen.
+        await page.locator("#form-save").click();
+        await page
+          .locator("#form-error")
+          .filter({ hasText: "Fictional order outage" })
+          .waitFor();
+        outage = false;
+        await page.locator("#form-save").click();
+        await page.locator("#drawer").waitFor({ state: "hidden" });
+        assert.deepEqual(saved, [
+          ["PUT", ["tC", "tB", "tA"]],
+          ["PUT", ["tC", "tB", "tA"]],
+        ]);
+        await page
+          .locator("#toast")
+          .filter({ hasText: "Order in the calendar saved." })
+          .waitFor();
+        assert.deepEqual(
+          await page
+            .locator("[data-team]")
+            .evaluateAll((all) => all.map((card) => card.dataset.team)),
+          ["tC", "tB", "tA", "tX"],
+        );
+        await navigate(page, "calendar");
+        await page.locator("#calendar-grid").waitFor();
+        if (device.mobile) await selectMode(page, "therapists");
+        assert.deepEqual(
+          (await columnNames(page)).slice(device.mobile ? 0 : 2),
+          ["QA Therapist C", "QA Therapist B", first.name],
+        );
+
+        // With one person there is nothing to put in order.
+        for (const therapist of f.catalogue.therapists)
+          therapist.active = therapist.id === "tA";
+        await navigate(page, "team");
+        await page.locator("#team-add").waitFor();
+        await page.waitForFunction(
+          () => !document.querySelector("#team-order"),
+        );
+      },
+    );
+  for (const [device, role] of [
+    [desktop, "owner"],
+    [tablet, "reception"],
+    [phone, "owner"],
+    [phone, "reception"],
+    [phone, "therapist"],
+  ])
+    await scenario(
+      `rooms come before therapists for ${role}`,
+      device,
+      async ({ page, f, open }) => {
+        f.role = role;
+        f.appointments = [booking("visit", "tB", "r2", 0)];
+        const rooms = ["QA Couple", "QA Single"],
+          people = ["QA Therapist A", "QA Therapist B", "QA Therapist C"],
+          start = !device.mobile || device === tablet ? "all" : "rooms",
+          expected = role === "therapist" ? "therapists" : start;
+        await open();
+        assert.equal(await openMode(page), expected);
+        assert.deepEqual(
+          await columnNames(page),
+          { all: [...rooms, ...people], rooms, therapists: people }[expected],
+        );
+        if (expected === "all") {
+          // One line between the two groups, and none within them.
+          const lines = (selector) =>
+            page
+              .locator(selector)
+              .evaluateAll((all) =>
+                all.map((column) =>
+                  Math.round(
+                    parseFloat(getComputedStyle(column).borderRightWidth),
+                  ),
+                ),
+              );
+          for (const selector of [
+            ".calendar-column",
+            "#calendar-headers > [data-kind]",
+          ])
+            assert.deepEqual(
+              (await lines(selector)).map((width) => width === 2),
+              [false, true, false, false, false],
+              selector,
+            );
+          assert.deepEqual(
+            (await page.locator(".segments [data-mode]").allTextContents()).map(
+              (text) => text.trim(),
+            ),
+            ["All", "Rooms", "Therapists"],
+          );
+        } else {
+          await page.locator("#calendar-view-options").click();
+          assert.deepEqual(
+            await page
+              .locator("[data-mobile-mode]")
+              .evaluateAll((all) =>
+                all.map((button) => [
+                  button.dataset.mobileMode,
+                  button.getAttribute("aria-pressed"),
+                ]),
+              ),
+            ["all", "rooms", "therapists"].map((mode) => [
+              mode,
+              String(mode === expected),
+            ]),
+          );
+          await page.locator("#drawer-close").click();
+          await page.locator("#drawer").waitFor({ state: "hidden" });
+        }
+        await capture(page, `${device.name}-${role}-rooms-first`);
+
+        // What was chosen stays after a refresh and a look at another page.
+        const other = expected === "therapists" ? "rooms" : "therapists";
+        await selectMode(page, other);
+        assert.equal(await openMode(page), other);
+        await page.reload();
+        await page.locator("#calendar-grid").waitFor();
+        assert.equal(await openMode(page), other);
+        if (role === "therapist") return;
+        await navigate(page, "clients");
+        await page.locator("#client-search").waitFor();
+        await navigate(page, "calendar");
+        await page.locator("#calendar-grid").waitFor();
+        assert.equal(await openMode(page), other);
+
+        // The form of a booking asks for the room first as well.
+        await add(page);
+        assert.deepEqual(
+          await page
+            .locator(
+              "section[aria-labelledby=booking-resources-heading] select",
+            )
+            .evaluateAll((all) => all.map(({ name }) => name)),
+          ["roomId", "bed", "therapistId"],
+        );
+        assert.match(
+          await page.locator(".booking-summary-resources").textContent(),
+          /^QA (Couple|Single) · Table \d · QA Therapist [ABC]$/,
+        );
+      },
+    );
+  await scenario(
+    "an owner on a phone starts with the rooms, and sees a therapist's calendar as the therapist does",
+    phone,
+    async ({ page, f, open }) => {
+      f.accounts.push({
+        ...structuredClone(f.accounts[0]),
+        id: "account-tB",
+        name: "QA Therapist B",
+        email: "qa-therapist-b@example.test",
+        role: "therapist",
+        therapistId: "tB",
+      });
+      await open();
+      assert.equal(await openMode(page), "rooms");
+      await navigate(page, "team");
+      await page.locator('[data-team="tB"]').click();
+      await page.locator("#access-preview").click();
+      await page.locator("#account-preview-banner").waitFor();
+      await page.locator("#calendar-grid").waitFor();
+      assert.equal(await openMode(page), "therapists");
+      await page.locator("#preview-return").click();
+      await page.locator("#team-add").waitFor();
+      await navigate(page, "calendar");
+      await page.locator("#calendar-grid").waitFor();
+      assert.equal(await openMode(page), "rooms");
+    },
+  );
+  await scenario(
+    "a saved blocked time that the calendar does not show at present is one touch away",
+    phone,
+    async ({ page, open }) => {
+      const show = page.locator("#toast .toast-action"),
+        entry = (title) =>
+          page.locator("[data-calendar-block]").filter({ hasText: title }),
+        save = async (title, { type, id, day = date }) => {
+          await openAdd(page, "block");
+          await blockControl(page, "title").fill(title);
+          await blockControl(page, "date").fill(day);
+          await blockControl(page, "start").fill("15:00");
+          await blockControl(page, "resourceType").selectOption(type);
+          await blockControl(page, "resourceId").selectOption(id);
+          await page.locator("#form-save").click();
+          await page.locator("#drawer").waitFor({ state: "hidden" });
+          await page
+            .locator("#toast")
+            .filter({ hasText: "Calendar entry saved." })
+            .waitFor();
+        };
+      await open();
+      await save("Fictional room repair", { type: "room", id: "r1" });
+      assert.equal(await show.count(), 0);
+      await entry("Fictional room repair").waitFor();
+
+      await save("Fictional lunch", { type: "therapist", id: "tA" });
+      assert.equal(await entry("Fictional lunch").count(), 0);
+      await show.click();
+      await entry("Fictional lunch").waitFor();
+      assert.equal(await openMode(page), "therapists");
+
+      await save("Fictional cleaning", {
+        type: "room",
+        id: "r2",
+        day: nextDate,
+      });
+      await show.click();
+      await entry("Fictional cleaning").waitFor();
+      assert.equal(await openMode(page), "rooms");
+      assert.equal(await page.locator("#calendar-date").inputValue(), nextDate);
+    },
+  );
   await scenario(
     "headers tell working hours, days off and tables, and fetch a photo once",
     desktop,
@@ -13659,11 +14498,11 @@ try {
             ),
           );
       assert.deepEqual(await details(), [
+        "QA Couple: 2 tables",
+        "QA Single: 1 table",
         "QA Therapist A: 10:00–22:00",
         "QA Therapist B: Day off",
         "QA Therapist C: Inactive",
-        "QA Couple: 2 tables",
-        "QA Single: 1 table",
       ]);
       const photos = () =>
         f.requests
@@ -13684,10 +14523,10 @@ try {
       await page.locator("#calendar-next").click();
       await page.locator('[data-appointment="tomorrow"]').first().waitFor();
       assert.deepEqual(await details(), [
-        "QA Therapist A: 10:00–22:00",
-        "QA Therapist B: 10:00–22:00",
         "QA Couple: 2 tables",
         "QA Single: 1 table",
+        "QA Therapist A: 10:00–22:00",
+        "QA Therapist B: 10:00–22:00",
       ]);
       await page.waitForFunction(() =>
         [...document.querySelectorAll("#calendar-headers img")].every(
