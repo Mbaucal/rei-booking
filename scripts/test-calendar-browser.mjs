@@ -16,6 +16,7 @@ import {
   receptionPermissions,
   starredPermissions,
 } from "../public/permissions.js";
+import { version as pageVersion } from "../public/new-version.js";
 import { reportFailure } from "./browser-failure.mjs";
 
 const modulePath = process.env.REI_PLAYWRIGHT_MODULE;
@@ -164,6 +165,11 @@ function fixture() {
     previewExitFailure: false,
     previewCatalogueResponses: [],
     authenticated: true,
+    // A release replaces the server and the files of the page. How often the page
+    // itself was asked for tells whether it opened again.
+    serverVersion: pageVersion,
+    filesVersion: null,
+    opened: 0,
     mustChangePassword: false,
     serviceWrites: [],
     clientResponses: [],
@@ -572,6 +578,7 @@ const server = createServer(async (req, res) => {
   res.setHeader("Content-Security-Policy", csp);
   const url = new URL(req.url, "http://localhost"),
     f = fixtures.get(req.headers["x-rei-fixture"]);
+  if (f) res.setHeader("X-App-Version", f.serverVersion);
   const json = (value, status = 200) => {
     res.writeHead(status, {
       "Content-Type": "application/json",
@@ -1375,18 +1382,23 @@ const server = createServer(async (req, res) => {
         '<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;min-height:200vh;touch-action:auto}main{height:100vh;background:linear-gradient(#fff,#ccc)}</style><main>Fictional unconstrained zoom control</main>',
       );
     }
-    const path = resolve(
-      root,
-      "." +
-        (url.pathname === "/"
-          ? "/index.html"
-          : decodeURIComponent(url.pathname)),
-    );
+    // The scripts stand in a folder named after the release.
+    const name = decodeURIComponent(url.pathname).replace(
+        /^\/v[\d.]+(?=\/)/,
+        "",
+      ),
+      path = resolve(root, "." + (name === "/" ? "/index.html" : name));
     if (!path.startsWith(root + sep)) {
       res.writeHead(403);
       return res.end();
     }
-    const body = await readFile(path);
+    let body = await readFile(path);
+    if (f && url.pathname === "/") f.opened++;
+    // The files of a release, as far as the page can tell.
+    if (f?.filesVersion && name === "/new-version.js") {
+      body = String(body).replace(`"${pageVersion}"`, `"${f.filesVersion}"`);
+      assert.ok(body.includes(f.filesVersion));
+    }
     res.writeHead(200, {
       "Content-Type": mime[extname(path)] || "application/octet-stream",
       "Cache-Control": "no-store",
@@ -1885,6 +1897,16 @@ async function selectMode(page, mode) {
     await page.locator("#drawer").waitFor({ state: "hidden" });
   }
 }
+const shownMode = (page) =>
+  page.evaluate(() => {
+    const kinds = new Set(
+      [...document.querySelectorAll("#calendar-headers > [data-kind]")].map(
+        (header) => header.dataset.kind,
+      ),
+    );
+    if (kinds.size > 1) return "all";
+    return kinds.has("room") ? "rooms" : "therapists";
+  });
 async function openAdd(page, kind) {
   const desktop = page.locator(
     kind === "block" ? "#calendar-block-add" : "#appointment-add",
@@ -2032,6 +2054,37 @@ async function swipe(page, from, x, y) {
   await new Promise((done) => setTimeout(done, 100));
   await touch.end();
   await renderedFrames(page);
+}
+const release = (f, version) =>
+  Object.assign(f, { serverVersion: version, filesVersion: version });
+// The page looks at the server every half a minute and whenever the window comes
+// forward. Nothing else tells it the time here.
+function clockOf(page, start = Date.parse("2026-10-01T06:00:00Z")) {
+  return (seconds) => page.clock.setFixedTime(new Date(start + seconds * 1000));
+}
+function sessionAnswer(page) {
+  return page.waitForResponse(
+    (response) => new URL(response.url()).pathname === "/api/session",
+  );
+}
+async function look(page) {
+  const answer = sessionAnswer(page);
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await answer;
+  // Long enough for a page that opens itself again to be gone.
+  await page.waitForTimeout(150);
+}
+const mark = (page) => page.evaluate(() => void (window.qaBefore = true));
+async function openedAgain(page) {
+  await page.waitForFunction(() => !window.qaBefore);
+  await page.locator("#calendar-headers > [data-kind]").first().waitFor();
+}
+async function signIn(page) {
+  await page.locator('#login-form [name="email"]').fill("owner@example.test");
+  await page
+    .locator('#login-form [name="password"]')
+    .fill("FictionalQAOwner123");
+  await page.locator('#login-form button[type="submit"]').click();
 }
 async function longPress(page, locator) {
   const touch = await touchStart(page, await bodyPoint(locator));
@@ -5440,6 +5493,24 @@ try {
           .filter({ hasText: "Sale response interrupted" })
           .waitFor();
         await page.locator("#package-cancel").click();
+        // Only this page knows that the sale may have been saved. A release must
+        // not take it away, neither here nor on a page that opens itself again.
+        const opened = f.opened;
+        release(f, "99.0.0");
+        for (const [place, ...hours] of [
+          ["sales", 13, 14],
+          ["calendar", 15, 16],
+        ]) {
+          await navigate(page, place);
+          for (const hour of hours) {
+            await page.clock.setFixedTime(new Date(`2026-10-02T${hour}:00Z`));
+            await look(page);
+          }
+          assert.equal(f.opened, opened, place);
+        }
+        release(f, pageVersion);
+        await page.clock.setFixedTime(new Date("2026-10-02T12:00:00Z"));
+        await navigate(page, "sales");
         await page.locator("#sales-gift-vouchers").click();
         await page.locator("#new-sale").waitFor();
         await page.locator("#sales-massage-packages").click();
@@ -6739,6 +6810,279 @@ try {
       },
     );
   await scenario(
+    "date, time and month fields keep to their place on an iPhone",
+    phone,
+    async ({ page, open }) => {
+      await open();
+      await add(page);
+      // Only Safari on a phone gives such a field a width of its own. Nothing of
+      // that shows here, but the rule that prevents it does.
+      assert.deepEqual(
+        await page.evaluate(() => {
+          const month = document.createElement("input");
+          month.type = "month";
+          document.querySelector("#appointment-form").append(month);
+          return ["date", "time", "month"].map((type) =>
+            [...document.querySelectorAll(`input[type="${type}"]`)].every(
+              (field) => getComputedStyle(field).appearance === "none",
+            ),
+          );
+        }),
+        [true, true, true],
+      );
+    },
+  );
+  for (const device of [desktop, phone])
+    await scenario(
+      "a page from before a release opens itself again once nobody uses it, where it was",
+      device,
+      async ({ page, f, open }) => {
+        const mode = device.mobile ? "therapists" : "rooms",
+          at = clockOf(page);
+        await open();
+        await selectMode(page, mode);
+        await mark(page);
+        const before = f.opened,
+          address = page.url();
+        await at(0);
+        await look(page);
+        await at(4000);
+        await look(page);
+        assert.equal(f.opened, before, "The same version stays");
+
+        release(f, "99.0.0");
+        await look(page);
+        await at(4059);
+        await look(page);
+        assert.equal(f.opened, before, "A release needs a minute to arrive");
+        await at(4070);
+        await page.keyboard.press("Shift");
+        await at(4089);
+        await look(page);
+        assert.equal(f.opened, before, "Somebody is just using the page");
+        await at(4090);
+        await look(page);
+        await openedAgain(page);
+        assert.equal(f.opened, before + 1);
+        assert.equal(page.url(), address);
+        assert.equal(await shownMode(page), mode);
+        assert.equal(await page.locator("#calendar-date").inputValue(), date);
+
+        await mark(page);
+        await at(9000);
+        await look(page);
+        assert.equal(f.opened, before + 1, "The new page stays");
+      },
+    );
+  for (const device of [desktop, phone])
+    await scenario(
+      "a page from before a release keeps whatever a refresh would lose",
+      device,
+      async ({ page, f, open }) => {
+        let now = 0;
+        const at = clockOf(page),
+          { mobile } = device,
+          note = control(page, "note"),
+          close = async () => {
+            await page.locator("#drawer-close").click();
+            await page.locator("#drawer").waitFor({ state: "hidden" });
+          };
+        f.appointments = [booking("visit", "tA", "r1", 0, 600)];
+        await mockEmptyGiftVoucherRegister(page);
+        await open();
+        await mark(page);
+        const before = f.opened;
+        await at(0);
+        release(f, "99.0.0");
+        await look(page);
+        const stays = async (what) => {
+          // Hours later, and nobody has touched the page in between.
+          await at((now += 7200));
+          await look(page);
+          assert.equal(f.opened, before, what);
+        };
+
+        await add(page);
+        await note.fill("Fictional note of an open form");
+        await stays("An open form");
+        assert.equal(await note.inputValue(), "Fictional note of an open form");
+        await close();
+
+        if (mobile) {
+          await longPress(page, page.locator('[data-appointment="visit"]'));
+          await stays("A move in the calendar");
+          await page
+            .locator("#calendar-reschedule-bar")
+            .getByRole("button", { name: "Cancel" })
+            .click();
+        }
+
+        const hold = deferred();
+        f.delayed.set(nextDate, hold);
+        await page.locator("#calendar-next").click();
+        await stays("A day that is still on its way");
+        hold.release();
+        f.delayed.delete(nextDate);
+
+        await page.evaluate(() => {
+          document.querySelector("#toast").hidden = false;
+        });
+        await stays("A message that may offer Undo");
+        await page.evaluate(() => {
+          document.querySelector("#toast").hidden = true;
+        });
+
+        await navigate(page, "clients");
+        const search = page.locator("#client-search");
+        await search.fill("Fictional");
+        await stays("A search");
+        assert.equal(await search.inputValue(), "Fictional");
+
+        await navigate(page, "sales");
+        await page.locator("#new-sale").click();
+        await page.locator("#complete-sale").waitFor();
+        await stays("A sale");
+
+        await page.evaluate(() => (location.hash = "#page=client-transfer"));
+        await page.locator("#transfer-csv").waitFor();
+        await stays("An import");
+
+        // With nothing left to lose the release opens, hours later or not.
+        await navigate(page, "calendar");
+        await page.locator("#calendar-headers > [data-kind]").first().waitFor();
+        await at((now += 20));
+        await look(page);
+        await openedAgain(page);
+        assert.equal(f.opened, before + 1);
+        assert.deepEqual(f.writes, []);
+      },
+    );
+  await scenario(
+    "a page from before a release that comes back into view opens again at once, if nobody touches it first",
+    phone,
+    async ({ page, f, open }) => {
+      const at = clockOf(page),
+        // A phone stops a page that is not on the screen.
+        inView = (visible, touched = false) =>
+          page.evaluate(
+            ([visible, touched]) => {
+              Object.defineProperty(document, "hidden", {
+                configurable: true,
+                get: () => !visible,
+              });
+              document.dispatchEvent(new Event("visibilitychange"));
+              if (touched) window.dispatchEvent(new Event("pointerdown"));
+            },
+            [visible, touched],
+          );
+      await open();
+      await mark(page);
+      const before = f.opened;
+      await at(0);
+      await page.keyboard.press("Shift");
+      await inView(false);
+      release(f, "99.0.0");
+      await at(3600);
+      await inView(true);
+      await openedAgain(page);
+      assert.equal(f.opened, before + 1);
+
+      await mark(page);
+      await inView(false);
+      release(f, "99.0.1");
+      await at(7200);
+      const answer = sessionAnswer(page);
+      await inView(true, true);
+      await answer;
+      await page.waitForTimeout(150);
+      assert.equal(f.opened, before + 1, "Somebody has begun to use it");
+      await at(7260);
+      await look(page);
+      await openedAgain(page);
+      assert.equal(f.opened, before + 2);
+    },
+  );
+  for (const device of [desktop, phone])
+    await scenario(
+      "an earlier page that the browser brings back opens once more, and not over and over",
+      device,
+      async ({ page, f }) => {
+        const at = clockOf(page),
+          calendar = `${origin}/#page=calendar&date=${date}`,
+          drawn = () =>
+            page.locator("#calendar-headers > [data-kind]").first().waitFor();
+        await at(0);
+        release(f, "99.0.0");
+        await page.goto(calendar, { waitUntil: "commit" });
+        await drawn();
+        assert.equal(
+          f.opened,
+          1,
+          "The files of the release need no second look",
+        );
+
+        // The browser hands out the files from before the next release.
+        f.serverVersion = "99.0.1";
+        await page.goto(`${origin}/?earlier#page=calendar&date=${date}`, {
+          waitUntil: "commit",
+        });
+        await drawn();
+        assert.equal(f.opened, 3);
+        await mark(page);
+        await at(599);
+        await look(page);
+        assert.equal(f.opened, 3);
+        f.filesVersion = "99.0.1";
+        await at(600);
+        await look(page);
+        await openedAgain(page);
+        assert.equal(f.opened, 4);
+        await mark(page);
+        await at(5000);
+        await look(page);
+        assert.equal(f.opened, 4);
+      },
+    );
+  await scenario(
+    "signing in opens the release, but a form that waits for the sign-in comes first",
+    phone,
+    async ({ page, f, open }) => {
+      const at = clockOf(page),
+        note = control(page, "note");
+      f.authenticated = false;
+      await page.goto(`${origin}/#page=calendar&date=${date}`);
+      await page.locator("#login-form").waitFor();
+      await mark(page);
+      await at(0);
+      release(f, "99.0.0");
+      await signIn(page);
+      await openedAgain(page);
+      assert.equal(f.opened, 2);
+      assert.equal(f.loginAttempts.length, 1);
+      assert.equal(await page.locator("#calendar-date").inputValue(), date);
+
+      await mark(page);
+      await add(page);
+      await note.fill("Fictional note before the session ended");
+      f.authenticated = false;
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      await page
+        .locator("#login-error")
+        .filter({ hasText: "to return to your form" })
+        .waitFor();
+      release(f, "99.0.1");
+      await at(3600);
+      await signIn(page);
+      await note.waitFor();
+      assert.equal(
+        await note.inputValue(),
+        "Fictional note before the session ended",
+      );
+      await page.waitForTimeout(150);
+      assert.equal(f.opened, 2);
+    },
+  );
+  await scenario(
     "booking details follow what was saved from the profile, by someone else or without a reload",
     desktop,
     async ({ page, f, open }) => {
@@ -7284,7 +7628,7 @@ try {
           return (
             params.get("page") === "calendar" &&
             params.get("date") === chosenDate &&
-            params.get("mode") === "rooms"
+            params.get("show") === "rooms"
           );
         });
         await page.reload();
@@ -7742,10 +8086,12 @@ try {
           restoredDate,
         );
         assert.notEqual(restoredDate, "2026-02-31");
-        const restoredMode = new URLSearchParams(
-          new URL(page.url()).hash.slice(1),
-        ).get("mode");
-        assert.equal(restoredMode, device.mobile ? "rooms" : "all");
+        assert.equal(
+          new URL(page.url()).hash,
+          `#page=calendar&date=${restoredDate}`,
+          "An unknown mode is nobody's choice",
+        );
+        assert.equal(await shownMode(page), device.mobile ? "rooms" : "all");
         assert.equal(
           f.requests.some((r) => r.query.includes("2026-02-31")),
           false,
@@ -10123,7 +10469,7 @@ try {
         const card = (a) => page.locator(`[data-appointment="${a.id}"]`);
         await card(native).waitFor();
         const location = page.url();
-        assert.match(location, /date=2026-10-01.*mode=therapists/);
+        assert.match(location, /date=2026-10-01&show=therapists$/);
         const grid = page.locator("#calendar-scroll");
         const workday = await pixelAt(page, 570);
         await grid.evaluate((el, top) => {
@@ -14156,13 +14502,9 @@ try {
     },
   );
   const columnNames = (page) =>
-      page
-        .locator("#calendar-headers > [data-kind] .resource-name")
-        .allTextContents(),
-    openMode = (page) =>
-      page.evaluate(() =>
-        new URLSearchParams(location.hash.slice(1)).get("mode"),
-      );
+    page
+      .locator("#calendar-headers > [data-kind] .resource-name")
+      .allTextContents();
   for (const device of [desktop, phone])
     await scenario(
       "the owner gives every therapist a place in the calendar",
@@ -14323,7 +14665,7 @@ try {
           start = !device.mobile || device === tablet ? "all" : "rooms",
           expected = role === "therapist" ? "therapists" : start;
         await open();
-        assert.equal(await openMode(page), expected);
+        assert.equal(await shownMode(page), expected);
         assert.deepEqual(
           await columnNames(page),
           { all: [...rooms, ...people], rooms, therapists: people }[expected],
@@ -14379,16 +14721,16 @@ try {
         // What was chosen stays after a refresh and a look at another page.
         const other = expected === "therapists" ? "rooms" : "therapists";
         await selectMode(page, other);
-        assert.equal(await openMode(page), other);
+        assert.equal(await shownMode(page), other);
         await page.reload();
         await page.locator("#calendar-grid").waitFor();
-        assert.equal(await openMode(page), other);
+        assert.equal(await shownMode(page), other);
         if (role === "therapist") return;
         await navigate(page, "clients");
         await page.locator("#client-search").waitFor();
         await navigate(page, "calendar");
         await page.locator("#calendar-grid").waitFor();
-        assert.equal(await openMode(page), other);
+        assert.equal(await shownMode(page), other);
 
         // The form of a booking asks for the room first as well.
         await add(page);
@@ -14406,6 +14748,28 @@ try {
         );
       },
     );
+  // What an earlier version wrote, what opens now, and what is left of it in the
+  // address: only a choice that somebody made.
+  for (const [device, role, earlier, shown, kept] of [
+    [phone, "owner", "therapists", "rooms", ""],
+    [phone, "reception", "therapists", "rooms", ""],
+    [phone, "therapist", "therapists", "therapists", ""],
+    [phone, "owner", "all", "all", "&show=all"],
+    [desktop, "owner", "all", "all", ""],
+    [desktop, "reception", "rooms", "rooms", "&show=rooms"],
+  ])
+    await scenario(
+      `an address with ${earlier} from an earlier version shows ${shown} to ${role}`,
+      device,
+      async ({ page, f }) => {
+        f.role = role;
+        const calendar = `${origin}/#page=calendar&date=${date}`;
+        await page.goto(`${calendar}&mode=${earlier}`);
+        await page.locator("#calendar-headers > [data-kind]").first().waitFor();
+        assert.equal(await shownMode(page), shown);
+        assert.equal(page.url(), calendar + kept);
+      },
+    );
   await scenario(
     "an owner on a phone starts with the rooms, and sees a therapist's calendar as the therapist does",
     phone,
@@ -14419,18 +14783,18 @@ try {
         therapistId: "tB",
       });
       await open();
-      assert.equal(await openMode(page), "rooms");
+      assert.equal(await shownMode(page), "rooms");
       await navigate(page, "team");
       await page.locator('[data-team="tB"]').click();
       await page.locator("#access-preview").click();
       await page.locator("#account-preview-banner").waitFor();
       await page.locator("#calendar-grid").waitFor();
-      assert.equal(await openMode(page), "therapists");
+      assert.equal(await shownMode(page), "therapists");
       await page.locator("#preview-return").click();
       await page.locator("#team-add").waitFor();
       await navigate(page, "calendar");
       await page.locator("#calendar-grid").waitFor();
-      assert.equal(await openMode(page), "rooms");
+      assert.equal(await shownMode(page), "rooms");
     },
   );
   await scenario(
@@ -14463,7 +14827,7 @@ try {
       assert.equal(await entry("Fictional lunch").count(), 0);
       await show.click();
       await entry("Fictional lunch").waitFor();
-      assert.equal(await openMode(page), "therapists");
+      assert.equal(await shownMode(page), "therapists");
 
       await save("Fictional cleaning", {
         type: "room",
@@ -14472,7 +14836,7 @@ try {
       });
       await show.click();
       await entry("Fictional cleaning").waitFor();
-      assert.equal(await openMode(page), "rooms");
+      assert.equal(await shownMode(page), "rooms");
       assert.equal(await page.locator("#calendar-date").inputValue(), nextDate);
     },
   );

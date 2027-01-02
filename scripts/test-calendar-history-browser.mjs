@@ -370,7 +370,7 @@ const server = createServer(async (req, res) => {
       "." +
         (url.pathname === "/"
           ? "/index.html"
-          : decodeURIComponent(url.pathname)),
+          : decodeURIComponent(url.pathname).replace(/^\/v[\d.]+(?=\/)/, "")),
     );
     assert.ok(file.startsWith(publicRoot + sep));
     const body = await readFile(file);

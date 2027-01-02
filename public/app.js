@@ -118,6 +118,7 @@ import {
   readPageLocation,
   writePageLocation,
 } from "./navigation.js";
+import { noteVersion, openNewVersion } from "./new-version.js";
 import { pageTabs, voucherReportAddress } from "./page-tabs.js";
 import {
   calendarDayPath,
@@ -325,6 +326,7 @@ function placeToast() {
       `${$("drawer-footer").offsetHeight}px`,
     );
 }
+let requestsUnderWay = 0;
 async function api(path, { method = "GET", body, signal } = {}) {
   if (
     state.preview &&
@@ -341,18 +343,25 @@ async function api(path, { method = "GET", body, signal } = {}) {
   }
   const epoch = sessionEpoch,
     requestVersion = authRequestEpoch;
-  const response = await ((method === "GET" && takeFirstAnswer(path)) ||
-    fetch("/api" + path, {
-      method,
-      credentials: "same-origin",
-      signal,
-      headers: {
-        ...(body ? { "Content-Type": "application/json" } : {}),
-        ...(method === "GET" ? {} : { "X-CSRF-Token": state.csrf }),
-      },
-      body: body ? JSON.stringify(body) : undefined,
-    }));
-  const data = await response.json();
+  let response, data;
+  requestsUnderWay++;
+  try {
+    response = await ((method === "GET" && takeFirstAnswer(path)) ||
+      fetch("/api" + path, {
+        method,
+        credentials: "same-origin",
+        signal,
+        headers: {
+          ...(body ? { "Content-Type": "application/json" } : {}),
+          ...(method === "GET" ? {} : { "X-CSRF-Token": state.csrf }),
+        },
+        body: body ? JSON.stringify(body) : undefined,
+      }));
+    noteVersion(response);
+    data = await response.json();
+  } finally {
+    requestsUnderWay--;
+  }
   if (epoch !== sessionEpoch || requestVersion !== authRequestEpoch)
     throw new Error("The session changed.");
   if (response.status === 401 && path !== "/login") {
@@ -909,6 +918,29 @@ const changedPermissions = (session) =>
     $("drawer").open ||
     calendarReschedule?.isActive() ||
     Boolean($("complete-sale"));
+// A page from before a release opens itself again, but only one that shows what is
+// saved. Sales, imports and the other pages have steps, results or keys of which
+// the server knows nothing, and a search is not in the address.
+const pagesToOpenAgain = new Set([
+    "calendar",
+    "dashboard",
+    "clients",
+    "team",
+    "services",
+    "users",
+    "reports",
+    "starred",
+  ]),
+  nothingToLose = () =>
+    pagesToOpenAgain.has(state.page) &&
+    !unfinishedWork() &&
+    !requestsUnderWay &&
+    !packageRequests.issue &&
+    !packageRequests.visits.size &&
+    $("toast").hidden &&
+    ![...document.querySelectorAll('#page-content input[type="search"]')].some(
+      (search) => search.value,
+    );
 // Gifts in the cart are lost with the page, so leaving them takes a second word.
 // So does a sale on its way to the server: its confirmation would be missed.
 const filledCart = () => document.querySelector(".cart-items article"),
@@ -928,6 +960,7 @@ async function refreshSessionContext() {
     const before = sessionContext(state),
       previousPreview = !!state.preview;
     const session = await api("/session", { signal: controller.signal });
+    if (nothingToLose() && openNewVersion()) return;
     if (sessionContext(session) !== before) {
       await enterApp(session, {
         page: session.preview
@@ -1001,8 +1034,12 @@ const openRoute = () =>
     user: state.user,
     compact: mobileCalendarMedia.matches,
     date: today(),
-    mode: calendarMode(calendarLayout()),
   });
+const writeAddress = (replace, reportId) =>
+  writePageLocation(
+    { ...state, reportId, mode: chosenModes.get(calendarLayout()) },
+    replace,
+  );
 async function restorePageLocation({ opening = false } = {}) {
   if (!state.user || state.mustChangePassword || state.preview?.unavailable)
     return;
@@ -1010,9 +1047,9 @@ async function restorePageLocation({ opening = false } = {}) {
     route = openRoute();
   if (route.page === "calendar") {
     state.date = route.date;
-    state.mode = route.mode;
+    if (route.mode) chosenModes.set(layout, route.mode);
+    state.mode = calendarMode(layout);
     calendarLayoutKey = layout;
-    chosenModes.set(layout, route.mode);
   }
   await setPage(route.page, null, {
     replace: true,
@@ -1104,10 +1141,7 @@ async function setPage(page, initialFilters = null, navigation = {}) {
   disposeCalendarUI();
   state.page = page;
   state.view = navigation.view || {};
-  writePageLocation(
-    { ...state, reportId: navigation.reportId },
-    navigation.replace,
-  );
+  writeAddress(navigation.replace, navigation.reportId);
   showPageFrame(page, state.view);
   openPlace();
   // A menu opened while the app was loading stays open over its first page.
@@ -1124,7 +1158,7 @@ async function setPage(page, initialFilters = null, navigation = {}) {
       if (state.version !== shown || !state.user) return;
       const sameTab = view.tab === state.view.tab;
       state.view = view;
-      writePageLocation(state, sameTab);
+      writeAddress(sameTab);
       if (!sameTab) openPlace();
       const vouchers = $("report-vouchers");
       if (page === "reports" && vouchers)
@@ -1323,29 +1357,35 @@ async function downloadReport(
   endpoint = "/api/reports/appointments.csv?",
 ) {
   const epoch = sessionEpoch;
-  const response = await fetch(endpoint + query, {
-    credentials: "same-origin",
-  });
-  if (epoch !== sessionEpoch) throw new Error("The session changed.");
-  if (response.status === 401) {
-    endSession();
-    throw new Error("Please sign in again.");
+  requestsUnderWay++;
+  try {
+    const response = await fetch(endpoint + query, {
+      credentials: "same-origin",
+    });
+    if (epoch !== sessionEpoch) throw new Error("The session changed.");
+    if (response.status === 401) {
+      endSession();
+      throw new Error("Please sign in again.");
+    }
+    if (!response.ok)
+      throw new Error((await response.json()).error || "Export failed.");
+    const blob = await response.blob();
+    if (epoch !== sessionEpoch) throw new Error("The session changed.");
+    const url = URL.createObjectURL(blob),
+      link = document.createElement("a");
+    link.href = url;
+    link.download =
+      response.headers
+        .get("content-disposition")
+        ?.match(/filename="([^"]+)"/)?.[1] || "rei-report.csv";
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } finally {
+    // The browser takes the file a moment after the click.
+    setTimeout(() => requestsUnderWay--, 1000);
   }
-  if (!response.ok)
-    throw new Error((await response.json()).error || "Export failed.");
-  const blob = await response.blob();
-  if (epoch !== sessionEpoch) throw new Error("The session changed.");
-  const url = URL.createObjectURL(blob),
-    link = document.createElement("a");
-  link.href = url;
-  link.download =
-    response.headers
-      .get("content-disposition")
-      ?.match(/filename="([^"]+)"/)?.[1] || "rei-report.csv";
-  document.body.append(link);
-  link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 function resources(mode = state.mode) {
   return [
@@ -1641,11 +1681,10 @@ function renderCalendarShell() {
   disposeCalendarUI();
   const layout = calendarLayout();
   if (layout !== calendarLayoutKey) {
-    chosenModes.set(calendarLayoutKey, state.mode);
     state.mode = calendarMode(layout);
     calendarLayoutKey = layout;
   }
-  writePageLocation(state, true);
+  writeAddress(true);
   $("page-content").innerHTML =
     `<div class="toolbar calendar-toolbar"><div class="toolgroup calendar-primary-tools"><div class="calendar-date-controls"><button class="btn" id="calendar-today">Today</button><button class="btn" id="calendar-prev" aria-label="Previous day">‹</button><input id="calendar-date" type="date" value="${state.date}" aria-label="Calendar date"><button class="btn" id="calendar-next" aria-label="Next day">›</button><button type="button" class="btn mobile-calendar-control" id="calendar-view-options" aria-label="Calendar view and options" aria-haspopup="dialog">View</button></div><div class="calendar-resource-controls"><div class="segments" role="group" aria-label="Calendar resources">${[
       ["all", "All"],
@@ -1738,7 +1777,7 @@ async function changeCalendarDate(chosen) {
     disposeCalendarUI();
     state.date = date;
     state.calendarDataDate = null;
-    writePageLocation(state, true);
+    writeAddress(true);
   }
   $("calendar-date").value = date;
   updateClock();
@@ -4433,7 +4472,8 @@ $("login-form").onsubmit = async (event) => {
       body: Object.fromEntries(new FormData(form)),
     });
     form.reset();
-    if (!restoreOpenForm(session)) await enterApp(session);
+    if (!restoreOpenForm(session) && !openNewVersion({ atOnce: true }))
+      await enterApp(session);
   } catch (error) {
     signInNotice(error.message);
   } finally {
@@ -4491,18 +4531,21 @@ document.addEventListener("visibilitychange", () => {
 setInterval(updateClock, 15000);
 // Links and the Back button work while the first page is still loading.
 window.addEventListener("hashchange", () => {
-  if (!leaveCart()) return writePageLocation(state);
+  if (!leaveCart()) return writeAddress();
   void restorePageLocation().catch(showAppError);
 });
 window.addEventListener("beforeunload", (event) => {
   if (filledCart()) event.preventDefault();
 });
 keepPlace();
-try {
-  await enterApp(await api("/session"));
-} catch (error) {
-  signOutView();
-  if (error.status !== 401) signInNotice(error.message);
-} finally {
-  dropFirstAnswers();
-}
+const firstSession = api("/session");
+await firstSession.catch(() => {});
+if (!openNewVersion({ atOnce: true }))
+  try {
+    await enterApp(await firstSession);
+  } catch (error) {
+    signOutView();
+    if (error.status !== 401) signInNotice(error.message);
+  } finally {
+    dropFirstAnswers();
+  }

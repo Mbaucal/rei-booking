@@ -1,6 +1,6 @@
 # Rei Booking
 
-Current implementation release, **0.30.0** — 2 January 2027.
+Current implementation release, **0.30.1** — 2 January 2027.
 
 An English-language internal booking application for Rei Thailand Massage. This is a working development slice with a real server and persistent database. The test Worker is deployed, the database tables exist, and the owner confirmed successful hosted sign-in. This is **not the complete approved product**. The approved v11 prototype remains the reference for the remaining screens and workflows.
 
@@ -26,6 +26,7 @@ An English-language internal booking application for Rei Thailand Massage. This 
 - Dashboard → Open detailed reports keeps the displayed period, source and comparison, with previous detail-only filters cleared. Client profiles show lifetime Rei booking counts and all appointments in pages of 50, including records older than the former 500-row cutoff. These display fixes do not change stored bookings or reporting rules.
 
 - **A refresh stays where you were.** The open page and its tab come back, with the chosen period, filters and place on the page: vouchers or packages in Sales, each part of Reports, the date and view of the calendar. The browser tab names the open page. Back and Forward move between the tabs and return to the same place in a list, and a filled sales cart asks before it is left. Navigation URLs contain no client details, searches or unsaved forms.
+- **A new release opens by itself.** A page that was left open, also on a phone, notices a release and opens it where it was: as soon as it comes back into view, or once nobody has touched it for a while. It waits while a form, a search, a sale, an import or a move in the calendar is open.
 
 - **Sales → Gift vouchers**: sold register, search/date filters, the owner's CSV, treatment/custom-amount cart and atomic checkout with an optional buyer.
 - Voucher code lookup from Sales/Calendar, completed-appointment use, partial amount balances, exact treatment entitlements and auditable corrections. See [voucher use](docs/voucher-redemption.md).
