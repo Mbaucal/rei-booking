@@ -1,4 +1,4 @@
-import { databaseObjects } from "./database-setup.mjs";
+import { databaseObjects, prepareOnce } from "./database-setup.mjs";
 // The catalogue stores the chosen colour. Rendering never guesses or overrides
 // a manually saved colour, even when it matches the former import default.
 export const TREATMENT_COLOURS = Object.freeze(
@@ -38,25 +38,15 @@ export function suggestedTreatmentColour(name, fallback) {
   return TREATMENT_COLOURS.find((entry) => entry.key === family).color;
 }
 
-const initialized = new WeakMap();
-
 // A bounded upgrade of untouched entries created by historical salon setup.
 // Existing catalogue links alone do not prove that setup created the service:
 // the service, link and setup receipt must share the creation timestamp too.
-// No tables are installed and no existing custom colour is changed.
-export async function ensureImportedTreatmentColours(db, actorId) {
-  let pending = initialized.get(db);
-  if (!pending) {
-    pending = applyImportedTreatmentColours(db, actorId).catch((error) => {
-      initialized.delete(db);
-      throw error;
-    });
-    initialized.set(db, pending);
-  }
-  return pending;
-}
+// No tables are installed and no existing custom colour is changed. Tells whether
+// it changed a colour after the caller may have read the catalogue.
+export const ensureImportedTreatmentColours = prepareOnce(
+  applyImportedTreatmentColours,
+);
 
-// Tells whether a colour changed after the caller may have read the catalogue.
 async function applyImportedTreatmentColours(db, actorId) {
   const objects = await databaseObjects(db);
   if (

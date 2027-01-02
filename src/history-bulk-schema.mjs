@@ -1,3 +1,4 @@
+import { prepareOnce } from "./database-setup.mjs";
 import { ensureHistoryArchiveSchema } from "./history-archive-schema.mjs";
 // Durable import jobs never depend on the lifetime of a temporary CSV preview.
 export const HISTORY_BULK_SCHEMA = [
@@ -45,15 +46,6 @@ export const HISTORY_BULK_SCHEMA = [
     result_version INTEGER NOT NULL,PRIMARY KEY(job_id,request_id)
   )`,
 ];
-const initialized = new WeakMap();
-export async function ensureHistoryBulkSchema(db) {
-  let promise = initialized.get(db);
-  if (!promise) {
-    promise = ensureHistoryArchiveSchema(db).catch((e) => {
-      initialized.delete(db);
-      throw e;
-    });
-    initialized.set(db, promise);
-  }
-  await promise;
-}
+export const ensureHistoryBulkSchema = prepareOnce((db) =>
+  ensureHistoryArchiveSchema(db),
+);

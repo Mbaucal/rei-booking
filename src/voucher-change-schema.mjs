@@ -1,4 +1,4 @@
-import { applySchema } from "./database-setup.mjs";
+import { applySchema, prepareOnce } from "./database-setup.mjs";
 // Additive records. Keep synchronized with migrations/0005_voucher_changes.sql.
 export const VOUCHER_CHANGE_SCHEMA = [
   `CREATE TABLE IF NOT EXISTS voucher_changes (
@@ -79,15 +79,6 @@ END`,
 END`,
   ),
 ];
-const initialized = new WeakMap();
-export async function ensureVoucherChangeSchema(db) {
-  let pending = initialized.get(db);
-  if (!pending) {
-    pending = applySchema(db, VOUCHER_CHANGE_SCHEMA).catch((error) => {
-      initialized.delete(db);
-      throw error;
-    });
-    initialized.set(db, pending);
-  }
-  await pending;
-}
+export const ensureVoucherChangeSchema = prepareOnce((db) =>
+  applySchema(db, VOUCHER_CHANGE_SCHEMA),
+);

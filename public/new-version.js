@@ -2,7 +2,7 @@
 // release replaces its files. Every answer of the server names the version there,
 // so a page from before the release notices and opens itself again. Whether it
 // would lose anything is for the page to say.
-export const version = "0.30.2";
+export const version = "0.30.3";
 
 const note = "rei-booking:opened-again",
   pause = 10 * 60_000,

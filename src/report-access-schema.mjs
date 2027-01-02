@@ -1,5 +1,5 @@
 import { ensureAccountAccessSchema } from "./account-access-schema.mjs";
-import { applySchema } from "./database-setup.mjs";
+import { applySchema, prepareOnce } from "./database-setup.mjs";
 
 export const REPORT_ACCESS_SCHEMA = [
   `CREATE TABLE IF NOT EXISTS report_api_tokens (
@@ -15,16 +15,7 @@ export const REPORT_ACCESS_SCHEMA = [
  key TEXT PRIMARY KEY, window_start INTEGER NOT NULL, attempts INTEGER NOT NULL
 )`,
 ];
-const initialized = new WeakMap();
-export async function ensureReportAccessSchema(db) {
+export const ensureReportAccessSchema = prepareOnce(async (db) => {
   await ensureAccountAccessSchema(db);
-  let pending = initialized.get(db);
-  if (!pending) {
-    pending = applySchema(db, REPORT_ACCESS_SCHEMA).catch((error) => {
-      initialized.delete(db);
-      throw error;
-    });
-    initialized.set(db, pending);
-  }
-  await pending;
-}
+  await applySchema(db, REPORT_ACCESS_SCHEMA);
+});

@@ -5,7 +5,7 @@ import {
   ensureCalendarCorrectionSchema,
   overlaps,
 } from "./calendar-corrections-schema.mjs";
-import { applySchema } from "./database-setup.mjs";
+import { applySchema, prepareOnce } from "./database-setup.mjs";
 import { ensureStarSchema } from "./star-schema.mjs";
 
 // Keep synchronized with migrations/0041_calendar_overlaps.sql.
@@ -66,21 +66,10 @@ export const CALENDAR_OVERLAP_SCHEMA = ["INSERT", "UPDATE"].flatMap((op) =>
   }),
 );
 
-const initialized = new WeakMap();
 /** Everything that a booking or blocked time needs before it is written. */
-export async function ensureCalendarOverlapSchema(db) {
-  let pending = initialized.get(db);
-  if (!pending) {
-    pending = (async () => {
-      await ensureCalendarCorrectionSchema(db);
-      await ensureAccountAccessSchema(db);
-      await ensureStarSchema(db);
-      await applySchema(db, CALENDAR_OVERLAP_SCHEMA);
-    })().catch((error) => {
-      initialized.delete(db);
-      throw error;
-    });
-    initialized.set(db, pending);
-  }
-  await pending;
-}
+export const ensureCalendarOverlapSchema = prepareOnce(async (db) => {
+  await ensureCalendarCorrectionSchema(db);
+  await ensureAccountAccessSchema(db);
+  await ensureStarSchema(db);
+  await applySchema(db, CALENDAR_OVERLAP_SCHEMA);
+});

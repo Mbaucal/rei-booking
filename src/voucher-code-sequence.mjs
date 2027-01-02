@@ -1,5 +1,5 @@
 import { fail } from "./security.mjs";
-import { applySchema } from "./database-setup.mjs";
+import { applySchema, prepareOnce } from "./database-setup.mjs";
 
 // Keep synchronized with migrations/0023_voucher_code_sequence.sql.
 export const VOUCHER_CODE_SEQUENCE_SCHEMA = [
@@ -25,21 +25,12 @@ BEGIN
 END`,
 ];
 
-const initialized = new WeakMap();
-export async function ensureVoucherCodeSchema(db) {
-  let pending = initialized.get(db);
-  if (!pending) {
-    pending = applySchema(db, [
-      ...VOUCHER_CODE_SEQUENCE_SCHEMA,
-      ...VOUCHER_CUSTOM_CODE_SCHEMA,
-    ]).catch((error) => {
-      initialized.delete(db);
-      throw error;
-    });
-    initialized.set(db, pending);
-  }
-  await pending;
-}
+export const ensureVoucherCodeSchema = prepareOnce((db) =>
+  applySchema(db, [
+    ...VOUCHER_CODE_SEQUENCE_SCHEMA,
+    ...VOUCHER_CUSTOM_CODE_SCHEMA,
+  ]),
+);
 
 export function customVoucherCode(value) {
   const code = typeof value === "string" ? value.trim() : value;

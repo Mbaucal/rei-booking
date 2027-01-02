@@ -1,4 +1,4 @@
-import { applySchema } from "./database-setup.mjs";
+import { applySchema, prepareOnce } from "./database-setup.mjs";
 // Keep synchronized with migrations/0029_history_appointment_corrections.sql.
 export const HISTORY_APPOINTMENT_CORRECTION_SCHEMA = [
   `CREATE TABLE IF NOT EXISTS history_appointment_corrections (
@@ -67,21 +67,10 @@ export const historyPeriodCandidates = `WITH candidates(id) AS (
     WHERE json_type(override_json,'$.date')='text' AND json_extract(override_json,'$.date') BETWEEN ?1 AND ?2
 )`;
 
-const initialized = new WeakMap();
 // Initialize after the archive schema so the evidence view and its clock exist.
-export async function ensureHistoryAppointmentCorrectionSchema(db) {
-  let pending = initialized.get(db);
-  if (!pending) {
-    pending = (async () => {
-      await applySchema(db, [
-        ...HISTORY_APPOINTMENT_CORRECTION_SCHEMA,
-        ...HISTORY_DATE_SCHEMA,
-      ]);
-    })().catch((error) => {
-      initialized.delete(db);
-      throw error;
-    });
-    initialized.set(db, pending);
-  }
-  await pending;
-}
+export const ensureHistoryAppointmentCorrectionSchema = prepareOnce((db) =>
+  applySchema(db, [
+    ...HISTORY_APPOINTMENT_CORRECTION_SCHEMA,
+    ...HISTORY_DATE_SCHEMA,
+  ]),
+);

@@ -377,7 +377,7 @@ const server = createServer(async (req, res) => {
       if (f.delays.has(key)) await f.delays.get(key).promise;
       const failure = f.failures.get(key);
       if (failure) {
-        f.failures.delete(key);
+        if (!(--failure.times > 0)) f.failures.delete(key);
         return json({ error: failure.message }, failure.status);
       }
       return await api(f, url, req.method, body, json);
@@ -713,6 +713,8 @@ try {
       f.failures.set("GET /api/history/salon/preview", {
         status: 503,
         message: "Temporary read failure",
+        // A page reads up to three times before it says so.
+        times: 3,
       });
       await openSalon(page, false);
       await page.locator("#salon-reload").waitFor();

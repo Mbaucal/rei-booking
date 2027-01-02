@@ -126,8 +126,8 @@ import {
 } from "./reports.mjs";
 
 // The page has the same number, in public/new-version.js and in the address of each
-// of its scripts: /v0.30.2/app.js is the file app.js.
-const VERSION = "0.30.2",
+// of its scripts: /v0.30.3/app.js is the file app.js.
+const VERSION = "0.30.3",
   releaseFolder = /^\/v\d+\.\d+\.\d+(?=\/[\w-]+\.js$)/;
 const now = () => new Date().toISOString();
 const json = (value, status = 200, headers = {}) =>
@@ -1117,6 +1117,36 @@ async function routes(request, env) {
   }
   fail(404, "This feature is not available in the first development release.");
 }
+// Nobody did anything wrong when the server itself fails. What was being saved may be
+// saved all the same, with only the answer of the database missing.
+const unexpectedMessage = ({ method, url }) =>
+  method === "GET" || new URL(url).pathname === "/api/login"
+    ? "Rei Booking could not answer. Try again in a moment."
+    : "Rei Booking could not finish this. Check whether it went through before you try again.";
+// Why it failed, for whoever looks for the cause. Cloudflare keeps these notes for a
+// few days, so they leave out whom the request was about: the address loses its
+// identifiers and everything typed, the reason what it quotes and every long number.
+function noteUnexpected({ method, url }, error) {
+  const plain = (text) =>
+    String(text ?? "")
+      .replace(/(["'`]).*?\1/gs, "…")
+      .replace(/\d{4,}/g, "…")
+      .slice(0, 300);
+  console.error({
+    message: "Unexpected error",
+    method,
+    path: new URL(url).pathname
+      .split("/")
+      .map((part) => (/^[a-z-]*(\.csv)?$/.test(part) ? part : "…"))
+      .join("/"),
+    reason: `${error?.name || "Error"}: ${plain(error?.message)}`,
+    at: String(error?.stack || "")
+      .split("\n")
+      .filter((line) => /^\s*at /.test(line))
+      .slice(0, 6)
+      .map((line) => line.trim()),
+  });
+}
 // An open page compares the version with its own and opens itself again.
 function apiAnswer(response) {
   const out = secureHeaders(response);
@@ -1150,7 +1180,7 @@ export default {
         message =
           error instanceof HttpError || error instanceof CSVError
             ? error.message
-            : "The request could not be completed.";
+            : unexpectedMessage(request);
       const detail = String(error?.message || "");
       if (detail.includes("target_tag_limit")) {
         status = 409;
@@ -1206,6 +1236,7 @@ export default {
         message =
           "A selected client, therapist, room or treatment no longer exists.";
       }
+      if (status === 500) noteUnexpected(request, error);
       return apiAnswer(
         json(
           {

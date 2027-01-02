@@ -1,5 +1,9 @@
 import { ensureCalendarBlockSchema } from "./calendar-block-schema.mjs";
-import { changeSchema, databaseObjects } from "./database-setup.mjs";
+import {
+  changeSchema,
+  databaseObjects,
+  prepareOnce,
+} from "./database-setup.mjs";
 
 // Keep the runtime upgrade synchronized with 0020_calendar_corrections.sql.
 // The context exists only inside the successful correction transaction. It
@@ -137,20 +141,9 @@ export const CALENDAR_CORRECTION_SCHEMA = [
   ]),
 ];
 
-const initialized = new WeakMap();
-export async function ensureCalendarCorrectionSchema(db) {
-  let pending = initialized.get(db);
-  if (!pending) {
-    pending = (async () => {
-      await ensureCalendarBlockSchema(db);
-      const objects = await databaseObjects(db);
-      if (!objects.has("calendar_correction_context"))
-        await changeSchema(db, CALENDAR_CORRECTION_SCHEMA);
-    })().catch((error) => {
-      initialized.delete(db);
-      throw error;
-    });
-    initialized.set(db, pending);
-  }
-  await pending;
-}
+export const ensureCalendarCorrectionSchema = prepareOnce(async (db) => {
+  await ensureCalendarBlockSchema(db);
+  const objects = await databaseObjects(db);
+  if (!objects.has("calendar_correction_context"))
+    await changeSchema(db, CALENDAR_CORRECTION_SCHEMA);
+});

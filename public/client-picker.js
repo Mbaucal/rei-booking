@@ -1,3 +1,4 @@
+import { typingPause } from "./ask-again.js";
 import { avatar } from "./photos.js";
 
 // The server lists no more of them.
@@ -146,7 +147,8 @@ export function mountClientPicker(
     drawHint();
     fit();
   }
-  async function find() {
+  // With the event of a letter it waits for the next one, without it asks at once.
+  async function find(typed) {
     const text = search.value.trim(),
       own = ++sequence;
     if (!text) {
@@ -160,6 +162,8 @@ export function mountClientPicker(
     document.addEventListener("focusin", leave, true);
     window.visualViewport?.addEventListener("resize", fit);
     try {
+      if (typed) await typingPause();
+      if (own !== sequence || !isCurrent()) return;
       const { clients } = await api("/clients?q=" + encodeURIComponent(text));
       if (own !== sequence || !isCurrent()) return;
       const open = clients.filter(allowed);

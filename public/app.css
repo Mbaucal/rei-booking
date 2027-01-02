@@ -280,6 +280,23 @@ input::-webkit-date-and-time-value {
   margin: 15px 0;
   font-size: 14px;
 }
+#login-error .btn {
+  display: block;
+  margin-top: 10px;
+}
+/* The page goes on showing what it has. Empty, the note takes no room. */
+.connection-note {
+  flex-shrink: 0;
+  margin: 0;
+  color: var(--warn-ink);
+  font-size: 14px;
+}
+.connection-note:not(:empty) {
+  margin: 0 0 10px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--warn-fill);
+}
 .badge,
 .status {
   font-size: 12px;
@@ -5052,6 +5069,12 @@ body:has(.is-rescheduling) .calendar-today-floating {
     margin: 0;
     padding: 6px 10px;
     font-size: 12px;
+  }
+  .shell[data-page="calendar"] .connection-note:not(:empty) {
+    margin: 0;
+    padding: 6px 10px;
+    border-radius: 0;
+    font-size: 13px;
   }
   .calendar-event {
     border-left-width: 3px;

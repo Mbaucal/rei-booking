@@ -74,7 +74,7 @@ test("calendar block migration is additive, repeatable, matches automatic schema
     ensureCalendarBlockSchema(fake),
   ]);
   await ensureCalendarBlockSchema(fake);
-  assert.equal(attempts, 2);
+  assert.equal(attempts, 3, "Two at once do not wait for each other");
 });
 
 test("Calendar blocks Worker + D1: full-day notes, private projections and atomic resource conflicts", async (t) => {

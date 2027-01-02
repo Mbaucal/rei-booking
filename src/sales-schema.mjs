@@ -1,4 +1,4 @@
-import { applySchema } from "./database-setup.mjs";
+import { applySchema, prepareOnce } from "./database-setup.mjs";
 // Additive only. Keep synchronized with migrations/0003_sales.sql.
 export const SALES_SCHEMA = [
   `CREATE TABLE IF NOT EXISTS voucher_settings (
@@ -64,15 +64,6 @@ END`,
  recipient TEXT PRIMARY KEY COLLATE NOCASE, reason TEXT NOT NULL, created_at TEXT NOT NULL
 )`,
 ];
-const initialized = new WeakMap();
-export async function ensureSalesSchema(db) {
-  let pending = initialized.get(db);
-  if (!pending) {
-    pending = applySchema(db, SALES_SCHEMA).catch((error) => {
-      initialized.delete(db);
-      throw error;
-    });
-    initialized.set(db, pending);
-  }
-  await pending;
-}
+export const ensureSalesSchema = prepareOnce((db) =>
+  applySchema(db, SALES_SCHEMA),
+);

@@ -26,6 +26,14 @@
     "binding": "ASSETS",
     "run_worker_first": true
   },
+  "observability": {
+    "enabled": true,
+    "redact_query_string": true,
+    "logs": {
+      "enabled": true,
+      "invocation_logs": false
+    }
+  },
   "env": {
     "test": {
       "name": "rei-booking",

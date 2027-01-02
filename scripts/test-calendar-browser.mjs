@@ -2074,6 +2074,39 @@ async function look(page) {
   // Long enough for a page that opens itself again to be gone.
   await page.waitForTimeout(150);
 }
+// A page reads up to three times before it says that an answer is missing.
+const outage = () => [1, 2, 3].map(() => ({ fail: true }));
+// Loses the next answers of one address, half of them on the way and half as a
+// failure of the server.
+async function losing(page, path) {
+  let left = 0,
+    asked = 0;
+  await page.route(
+    (url) => url.pathname === path,
+    (route) => {
+      asked++;
+      if (left <= 0) return route.continue();
+      left--;
+      return asked % 2
+        ? route.abort()
+        : route.fulfill({
+            status: 500,
+            json: { error: "Rei Booking could not answer." },
+          });
+    },
+  );
+  return {
+    asked: () => asked,
+    next(answers) {
+      left = answers;
+      asked = 0;
+    },
+    async reaches(count) {
+      for (let wait = 0; asked < count && wait < 100; wait++)
+        await page.waitForTimeout(50);
+    },
+  };
+}
 const mark = (page) => page.evaluate(() => void (window.qaBefore = true));
 async function openedAgain(page) {
   await page.waitForFunction(() => !window.qaBefore);
@@ -5602,7 +5635,7 @@ try {
         );
         requests.push(criteria);
         if (criteria.clientId === "c1") await firstLookup.promise;
-        if (criteria.clientId === "c2" && requests.length === 2) {
+        if (criteria.clientId === "c2" && requests.length <= 4) {
           await route.fulfill({
             status: 503,
             json: { error: "Fictional package outage" },
@@ -5676,7 +5709,7 @@ try {
       await duration.fill("76");
       await status.filter({ hasText: "5-minute steps" }).waitFor();
       assert.equal(await picker.isDisabled(), true);
-      assert.equal(requests.length, 3);
+      assert.equal(requests.length, 5, "Three tries, then one by hand");
       await duration.fill("75");
       await picker
         .locator('option[value="c2-s60-75"]')
@@ -5946,7 +5979,7 @@ try {
     "report access retries loading but never duplicates a pending issuance or restores a late secret",
     phone,
     async ({ page, f }) => {
-      f.reportCredentialResponses.push({ fail: true });
+      f.reportCredentialResponses.push(...outage());
       await page.goto(origin + "#page=report-access");
       await page
         .getByText("Fictional report access outage", { exact: false })
@@ -6325,7 +6358,7 @@ try {
     desktop,
     async ({ page, f }) => {
       const account = accessAccount(f);
-      f.accessResponses.push({ fail: true });
+      f.accessResponses.push(...outage());
       await page.goto(origin + "#page=team");
       await page.locator('[data-team="tA"]').click();
       await page.locator("#access-reload").waitFor();
@@ -6460,7 +6493,7 @@ try {
           .querySelector("#client-native-bookings")
           ?.textContent.includes("Page 1 of 2"),
       );
-      f.clientProfileResponses.push({ fail: true });
+      f.clientProfileResponses.push(...outage());
       await page.locator("#client-bookings-next").click();
       await page.locator("#client-bookings-retry").waitFor();
       assert.match(
@@ -9161,7 +9194,7 @@ try {
         false,
         "Clients are read only when somebody looks for one",
       );
-      f.clientResponses.push({ fail: true });
+      f.clientResponses.push(...outage());
       const search = page.locator("#booking-client-search"),
         hint = page.locator("#booking-client-hint");
       await search.fill("qa");
@@ -9742,6 +9775,64 @@ try {
       assert.equal(f.writes.at(-1).body.clientId, "k2");
     },
   );
+  for (const device of [desktop, phone])
+    await scenario(
+      "a name typed letter by letter is looked for once the typing stops",
+      device,
+      async ({ page, open }) => {
+        const asked = [],
+          // Letters come faster than the pause, then something else may happen.
+          type = (field, text, then = "") =>
+            page.evaluate(
+              async ([field, text, then]) => {
+                const input = document.querySelector(field);
+                for (let end = 1; end <= text.length; end++) {
+                  if (end > 1)
+                    await new Promise((next) => setTimeout(next, 100));
+                  input.value = text.slice(0, end);
+                  input.dispatchEvent(new Event("input", { bubbles: true }));
+                }
+                if (then.startsWith("#page=")) location.hash = then;
+                else if (then) document.querySelector(then).click();
+              },
+              [field, text, then],
+            ),
+          pause = () => page.waitForTimeout(400);
+        page.on("request", (request) => {
+          const { pathname, searchParams } = new URL(request.url());
+          if (pathname === "/api/clients") asked.push(searchParams.get("q"));
+        });
+        const option = page.locator('[data-client-option="c1"]');
+        await open();
+        await add(page);
+        await type("#booking-client-search", "fic");
+        await option.waitFor();
+        await type("#booking-client-search", "client");
+        await pause();
+        assert.deepEqual(asked, ["fic", "client"]);
+        // A list that was closed comes back without a pause.
+        await page.locator("#booking-client-search").press("Escape");
+        await option.waitFor({ state: "hidden" });
+        await page.locator("#booking-client-search").press("ArrowDown");
+        await option.waitFor();
+        assert.deepEqual(asked.splice(0), ["fic", "client", "client"]);
+        await type("#booking-client-search", "late", "#form-cancel");
+        await page.locator("#drawer").waitFor({ state: "hidden" });
+        await pause();
+        assert.deepEqual(asked, [], "Nobody waits for it in a closed form");
+
+        await navigate(page, "clients");
+        await page.locator('[data-profile="c1"]').waitFor();
+        await type("#client-search", "fictional");
+        await pause();
+        assert.deepEqual(asked.splice(0), ["", "fictional"]);
+        await type("#client-search", "late", "#page=team");
+        await page.locator('[data-team="tA"]').waitFor();
+        await pause();
+        assert.deepEqual(asked, [], "Nor on a page that was left");
+        assert.equal(await page.locator("#app-error").isVisible(), false);
+      },
+    );
   await scenario(
     "a long list of clients says that it is cut",
     phone,
@@ -14606,6 +14697,188 @@ try {
       assert.equal((await again).status(), 200);
       await rested();
       assert.ok((await page.locator('[data-appointment="after"]').count()) > 0);
+      assert.equal(
+        await page.locator("#app-error").isVisible(),
+        false,
+        "What was missing is here, so nothing says that it is missing",
+      );
+    },
+  );
+  for (const device of [desktop, phone])
+    await scenario(
+      "an open page tells only of a lasting outage, and only as long as it lasts",
+      device,
+      async ({ page, f, open }) => {
+        f.appointments = [booking("visit", "tA", "r1", 0, 660)];
+        await open();
+        const lost = await losing(page, "/api/session"),
+          note = page.locator("#connection-note"),
+          // One check asks up to three times.
+          check = async (answers) => {
+            const asked = lost.asked();
+            // A phone that comes back to the page reports both at once.
+            await page.evaluate(() => {
+              document.dispatchEvent(new Event("visibilitychange"));
+              window.dispatchEvent(new Event("focus"));
+            });
+            await lost.reaches(asked + answers);
+            await page.waitForTimeout(150);
+            assert.equal(lost.asked(), asked + answers);
+            assert.equal(await page.locator("#app-error").isVisible(), false);
+            assert.ok(
+              await page
+                .locator('[data-appointment="visit"]')
+                .first()
+                .isVisible(),
+              "The day stays readable",
+            );
+          };
+        lost.next(1);
+        await check(2);
+        assert.equal(await note.innerText(), "");
+        const room = async () =>
+            (await page.locator("#calendar-scroll").boundingBox()).height,
+          whole = await room();
+
+        lost.next(Infinity);
+        await check(3);
+        assert.equal(await note.innerText(), "", "One missed check is no news");
+        await check(3);
+        assert.equal(
+          await note.innerText(),
+          "Not connected. What you see may be out of date.",
+        );
+        assert.ok(await note.isVisible());
+        assert.ok(
+          await page.evaluate(
+            () => document.documentElement.scrollWidth <= innerWidth,
+          ),
+        );
+        await check(3);
+
+        lost.next(0);
+        f.appointments.push(booking("later", "tB", "r2", 0, 660));
+        await check(1);
+        await page.locator('[data-appointment="later"]').first().waitFor();
+        assert.equal(await note.innerText(), "");
+        assert.equal(await room(), whole, "The note leaves no gap behind");
+
+        // The same on a page that reads nothing again by itself.
+        await navigate(page, "team");
+        await page.locator('[data-team="tA"]').waitFor();
+        const elsewhere = async (answers) => {
+          const asked = lost.asked();
+          await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+          await lost.reaches(asked + answers);
+          await page.waitForTimeout(150);
+        };
+        lost.next(6);
+        await elsewhere(3);
+        await elsewhere(3);
+        assert.match(await note.innerText(), /^Not connected\./);
+        await elsewhere(1);
+        assert.equal(await note.innerText(), "");
+        assert.equal(await page.locator("#app-error").isVisible(), false);
+      },
+    );
+  for (const device of [desktop, phone])
+    await scenario(
+      "the app opens although answers go missing, and offers to try again when none comes",
+      device,
+      async ({ page, f, open }) => {
+        const visit = page.locator('[data-appointment="visit"]').first(),
+          shown = async () => {
+            await visit.waitFor();
+            assert.equal(await page.locator("#app-error").isVisible(), false);
+            assert.equal(
+              await page.locator("#calendar-load-state").isVisible(),
+              false,
+            );
+            assert.equal(
+              await page.locator("#login-screen").isVisible(),
+              false,
+            );
+          };
+        f.appointments = [booking("visit", "tA", "r1", 0, 660)];
+        // The address of the calendar also opens it on a computer.
+        await open();
+        const session = await losing(page, "/api/session"),
+          catalogue = await losing(page, "/api/catalogue"),
+          calendar = await losing(page, "/api/appointments");
+        for (const answer of [session, catalogue, calendar]) answer.next(1);
+        await page.reload();
+        await shown();
+        for (const answer of [session, catalogue, calendar])
+          assert.equal(answer.asked(), 2);
+
+        session.next(Infinity);
+        await page.reload();
+        const notice = page.locator("#login-error");
+        await notice.waitFor();
+        assert.match(
+          await notice.innerText(),
+          /^Rei Booking could not be opened\.\s*Try again$/,
+        );
+        assert.equal(await page.locator("#app").isVisible(), false);
+        const again = notice.getByRole("button", { name: "Try again" });
+        assert.ok((await again.boundingBox()).height >= 44);
+        session.next(0);
+        await again.click();
+        await shown();
+
+        // Without the team and the treatments there is nothing to draw.
+        catalogue.next(3);
+        await page.reload();
+        await page.locator("#app-error").waitFor();
+        assert.equal(await page.locator("#calendar-grid").count(), 0);
+        await navigate(page, "clients");
+        await page.locator("#client-search").waitFor();
+        assert.equal(await page.locator("#app-error").isVisible(), false);
+        await navigate(page, "calendar");
+        await page.locator("#calendar-date").fill(date);
+        await shown();
+        assert.ok(
+          (await page.locator("#calendar-headers > [data-kind]").count()) > 1,
+        );
+
+        // Or the page opens by itself as soon as somebody looks at it again.
+        catalogue.next(3);
+        await page.reload();
+        await page.locator("#app-error").waitFor();
+        await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+        await shown();
+      },
+    );
+  await scenario(
+    "what saves is sent once, and a lost answer asks to check before another try",
+    desktop,
+    async ({ page, f, open }) => {
+      f.catalogue.services[0].version = 1;
+      const sent = [];
+      let answer = (route) => route.abort();
+      await page.route("**/api/services/s60", (route) => {
+        sent.push(route.request().method());
+        return answer(route);
+      });
+      await open();
+      await navigate(page, "services");
+      await page.locator('[data-service="s60"]').click();
+      const name = page.locator('#service-form [name="name"]').first(),
+        error = page.locator("#form-error");
+      await name.fill("QA Saved Name");
+      await page.locator("#form-save").click();
+      await error.waitFor();
+      assert.equal(
+        await error.innerText(),
+        "Rei Booking did not answer. Check whether it went through before you try again.",
+      );
+      await page.waitForTimeout(2200);
+      assert.deepEqual(sent, ["PUT"], "Nothing is saved twice by itself");
+      assert.equal(await name.inputValue(), "QA Saved Name");
+      answer = (route) => route.fulfill({ json: { ok: true } });
+      await page.locator("#form-save").click();
+      await page.locator("#drawer").waitFor({ state: "hidden" });
+      assert.deepEqual(sent, ["PUT", "PUT"]);
     },
   );
   const columnNames = (page) =>

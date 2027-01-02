@@ -1,4 +1,8 @@
-import { changeSchema, databaseObjects } from "./database-setup.mjs";
+import {
+  changeSchema,
+  databaseObjects,
+  prepareOnce,
+} from "./database-setup.mjs";
 // Keep synchronized with migrations/0027_history_archive_revisions.sql.
 export const HISTORY_REVISION_SCHEMA = [
   `CREATE TABLE IF NOT EXISTS history_archive_revisions (
@@ -46,19 +50,8 @@ export const HISTORY_REVISION_SCHEMA = [
     )`,
 ];
 
-const initialized = new WeakMap();
-export async function ensureHistoryRevisionSchema(db) {
-  let promise = initialized.get(db);
-  if (!promise) {
-    promise = (async () => {
-      const view = (await databaseObjects(db)).get("history_archive_effective");
-      if (!/\brevision_import_id\b/.test(view))
-        await changeSchema(db, HISTORY_REVISION_SCHEMA);
-    })().catch((error) => {
-      initialized.delete(db);
-      throw error;
-    });
-    initialized.set(db, promise);
-  }
-  await promise;
-}
+export const ensureHistoryRevisionSchema = prepareOnce(async (db) => {
+  const view = (await databaseObjects(db)).get("history_archive_effective");
+  if (!/\brevision_import_id\b/.test(view))
+    await changeSchema(db, HISTORY_REVISION_SCHEMA);
+});

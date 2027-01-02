@@ -1,4 +1,4 @@
-import { applySchema } from "./database-setup.mjs";
+import { applySchema, prepareOnce } from "./database-setup.mjs";
 // Additive schema; keep synchronized with 0011_calendar_blocks.sql.
 const blockJSON = (row) =>
   `json_object('date',${row}.date,'start',${row}.start_minute,'duration',${row}.duration,'resourceType',${row}.resource_type,'resourceId',${row}.resource_id,'bed',${row}.bed,'title',${row}.title,'note',${row}.note,'blocksAvailability',${row}.blocks_availability,'version',${row}.version,'deletedAt',${row}.deleted_at)`;
@@ -53,15 +53,6 @@ END`,
 END`,
 ];
 
-const initialized = new WeakMap();
-export async function ensureCalendarBlockSchema(db) {
-  let pending = initialized.get(db);
-  if (!pending) {
-    pending = applySchema(db, CALENDAR_BLOCK_SCHEMA).catch((error) => {
-      initialized.delete(db);
-      throw error;
-    });
-    initialized.set(db, pending);
-  }
-  await pending;
-}
+export const ensureCalendarBlockSchema = prepareOnce((db) =>
+  applySchema(db, CALENDAR_BLOCK_SCHEMA),
+);
