@@ -1,3 +1,4 @@
+import "./last-input.js";
 import { downloadGiftPDF } from "./gift-pdf.js";
 import {
   DEFAULT_GIFT_LANGUAGE,

@@ -457,6 +457,44 @@ try {
     "PASS Sales previews and issues the chosen code, and the share link and PDF display it",
   );
 
+  // After a touch Chrome draws no frame around the title or the envelope that the
+  // page moves to, but Safari does. A real key, followed by a touch that only the page
+  // hears of, brings Chrome to the same.
+  const touchGift = (id) =>
+      customGift.locator("#" + id).evaluate((button) => {
+        button.dispatchEvent(
+          new PointerEvent("pointerdown", { bubbles: true }),
+        );
+        button.click();
+      }),
+    giftFocus = () =>
+      customGift.evaluate(() => {
+        const at = document.activeElement;
+        return [
+          at.id,
+          at.matches(":focus-visible"),
+          getComputedStyle(at).outlineStyle !== "none",
+        ];
+      });
+  await customGift.locator("#gift-close").focus();
+  await customGift.keyboard.press("ArrowLeft");
+  assert.deepEqual(await giftFocus(), ["gift-close", true, true]);
+  await touchGift("gift-close");
+  await customGift.locator("#gift-open").waitFor();
+  assert.deepEqual(await giftFocus(), ["gift-open", true, false]);
+  await touchGift("gift-open");
+  await customGift.getByText(customCode, { exact: true }).waitFor();
+  assert.deepEqual(await giftFocus(), ["gift-title", true, false]);
+  await customGift.locator("#gift-close").focus();
+  await customGift.keyboard.press("Enter");
+  await customGift.locator("#gift-open").waitFor();
+  assert.deepEqual(await giftFocus(), ["gift-open", true, true]);
+  await touchGift("gift-open");
+  await customGift.getByText(customCode, { exact: true }).waitFor();
+  console.log(
+    "PASS a touch leaves no frame around the title or the envelope, a key does",
+  );
+
   const customArtifacts = process.env.REI_GIFT_CUSTOM_ARTIFACT_DIR;
   if (customArtifacts) {
     await mkdir(customArtifacts, { recursive: true });

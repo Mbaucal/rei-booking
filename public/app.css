@@ -98,6 +98,11 @@ textarea:focus-visible,
   outline: 3px solid var(--gold);
   outline-offset: 3px;
 }
+/* After a touch or a click nobody needs the frame. Safari would still draw it around
+   every button that the app itself moves to (last-input.js). */
+:where([data-input="pointer"]) :is(button, [tabindex]):focus-visible {
+  outline: none;
+}
 button:disabled {
   opacity: 0.45;
   cursor: default;
@@ -907,9 +912,12 @@ main {
 #calendar-slot-add-block:hover {
   background: var(--calendar-hover-fill, #edf1e9);
 }
-#calendar-slot-close:focus-visible,
-#calendar-slot-add:focus-visible,
-#calendar-slot-add-block:focus-visible {
+:where(:root:not([data-input="pointer"]))
+  :is(
+    #calendar-slot-close,
+    #calendar-slot-add,
+    #calendar-slot-add-block
+  ):focus-visible {
   outline-offset: -3px;
   background: var(--calendar-hover-fill, #edf1e9);
 }
@@ -1136,7 +1144,7 @@ main {
     inset 0 0 0 1.5px var(--calendar-treatment-edge),
     0 3px 10px #16302a2e;
 }
-.calendar-event:focus-visible {
+:where(:root:not([data-input="pointer"])) .calendar-event:focus-visible {
   outline-color: #24433a;
   outline-offset: -3px;
   box-shadow: 0 3px 10px #16302a2e;
