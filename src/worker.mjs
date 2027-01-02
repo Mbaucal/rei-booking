@@ -23,6 +23,7 @@ import {
 } from "./client-contacts.mjs";
 import { permissionSetRoutes } from "./permission-sets.mjs";
 import { clientTransferRoutes } from "./client-transfer.mjs";
+import { clientSearch } from "./client-search.mjs";
 import { ensureClientStaffAlertSchema } from "./client-staff-alert-schema.mjs";
 import {
   clientCalendarContext,
@@ -64,9 +65,7 @@ import {
   isoDate,
   email,
   clientPhone,
-  clientPhoneKey,
   clientInput,
-  contains,
   therapistInput,
   workingHoursInput,
   serviceInput,
@@ -109,6 +108,7 @@ import {
 import { freeTable, soldWithStar, starredRoutes } from "./starred.mjs";
 import { appointmentTagStatements, tagRoutes } from "./tags.mjs";
 import { ensureTagSchema } from "./tag-schema.mjs";
+import { therapistOrderRoutes } from "./therapist-order.mjs";
 import {
   appointmentPaymentStatements,
   DEFAULT_MASSAGE_PACKAGE_NAME,
@@ -753,7 +753,7 @@ async function routes(request, env) {
   if (path === "/api/v1/reports/performance")
     return performanceApi(request, env);
   if (path === "/api/health" && method === "GET")
-    return json({ ok: true, version: "0.29.0", environment: env.APP_ENV });
+    return json({ ok: true, version: "0.30.0", environment: env.APP_ENV });
   if (path === "/api/login" && method === "POST") return login(request, env);
   const tokenHash = sessionTokenHash(request);
   const [principal, savedPreview, access] = await Promise.all([
@@ -831,6 +831,8 @@ async function routes(request, env) {
   if (accountResponse) return accountResponse;
   const permissionResponse = await permissionSetRoutes(request, db, user);
   if (permissionResponse) return permissionResponse;
+  const orderResponse = await therapistOrderRoutes(request, db, user);
+  if (orderResponse) return orderResponse;
   const historyCorrection = await historyAppointmentCorrectionRoutes(
     request,
     db,
@@ -943,16 +945,16 @@ async function routes(request, env) {
     requirePermission(user, "clients", "bookings", "vouchers", "packages");
     const q = (url.searchParams.get("q") || "").trim();
     if (q.length > 100) fail(400, "Search is too long.");
-    const columns = ["c.name", "c.phone", "c.email"],
-      profile = q.match(
-        /^(?:https?:\/\/)?(?:www\.)?instagram\.com\/([^/?#]+)/i,
-      );
+    // A form that already knows its client asks for this one only.
+    const id = url.searchParams.get("id"),
+      { where, order, values } =
+        id === null
+          ? clientSearch(q)
+          : { where: "c.id=?", order: "c.name", values: [id] };
     const rows = await all(
       db,
-      `SELECT c.id,c.name,c.phone,c.email,c.note,c.version,c.created_at,COALESCE(i.instagram,'') AS instagram FROM clients c LEFT JOIN client_instagram i ON i.client_id=c.id WHERE (${[...columns, "c.phone_key", "i.instagram"].map((column) => contains(column)).join(" OR ")}) AND ${seen(user, "client", "c.id")} ORDER BY c.name LIMIT 100`,
-      ...columns.map(() => q),
-      clientPhoneKey(q, { partial: true }) || null,
-      profile ? profile[1] : q.replace(/^@/, ""),
+      `SELECT c.id,c.name,c.phone,c.email,c.note,c.version,c.created_at,COALESCE(i.instagram,'') AS instagram FROM clients c LEFT JOIN client_instagram i ON i.client_id=c.id WHERE ${where} AND ${seen(user, "client", "c.id")} ORDER BY ${order} LIMIT 100`,
+      ...values,
     );
     return json({
       clients: await addPhotoMetadata(

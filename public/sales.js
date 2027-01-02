@@ -1,4 +1,5 @@
 import { closedClientsHint, mountClientMatches } from "./client-matches.js";
+import { mountClientPicker } from "./client-picker.js";
 import { renderMassagePackages } from "./massage-packages.js";
 import { moreFiltersButton, mountMoreFilters } from "./more-filters.js";
 import { starMark, starPlace, updateStarMarks } from "./stars.js";
@@ -296,7 +297,7 @@ ${history ? '<p class="hint">Dates select the original sale period. Totals inclu
 <section class="sale-panel cart-panel"><h3>Your cart <span class="badge">${cart.length}</span></h3>
 <div class="cart-items">${cart.length ? cart.map((v, i) => `<article><div><strong>${e(v.serviceName)}${starMark(v)}</strong><small>${v.duration ? `${v.duration} min · ` : ""}${money(v.priceCents)}</small><small>For ${e(v.recipientName || "Gift recipient")}</small>${v.code ? `<small>Code ${e(v.code)}</small>` : ""}</div><div>${button("edit-cart-" + i, "Edit")}${button("remove-cart-" + i, "Remove")}</div></article>`).join("") : '<p class="hint">Select a massage or a custom amount to begin.</p>'}</div>
 <label>Buyer<select id="buyer-mode"><option value="walkin"${choice(buyerMode, "walkin")}>Walk-in / no client linked</option><option value="existing"${choice(buyerMode, "existing")}>Existing client</option><option value="new"${choice(buyerMode, "new")}>Add new client</option></select></label>
-<div id="buyer-fields">${buyerMode === "existing" ? `${field("buyerSearch", "Search name, phone, email or Instagram", "", "search", 'id="buyer-search"')}<div id="buyer-results"></div><p class="hint" id="buyer-selected">${buyer ? `Selected: ${e(buyer.name)}` : "Choose a client from the results."}</p>` : buyerMode === "new" ? `<div class="sales-form">${field("buyerName", "Buyer name", newBuyer.name, "text", 'id="buyer-name" maxlength="100"')}${field("buyerPhone", "Phone", newBuyer.phone, "tel", 'id="buyer-phone" maxlength="30"')}${field("buyerEmail", "Buyer email (optional)", newBuyer.email, "email", 'id="buyer-email" maxlength="254"')}${field("buyerInstagram", "Instagram (optional)", newBuyer.instagram, "text", 'id="buyer-instagram" maxlength="250" placeholder="@username or profile URL"')}<label>Client note<textarea name="buyerNote" id="buyer-note" maxlength="2000">${e(newBuyer.note)}</textarea></label></div><div id="buyer-matches" class="client-matches" hidden></div>` : ""}</div>
+<div id="buyer-fields">${buyerMode === "existing" ? '<div id="buyer-picker"></div>' : buyerMode === "new" ? `<div class="sales-form">${field("buyerName", "Buyer name", newBuyer.name, "text", 'id="buyer-name" maxlength="100"')}${field("buyerPhone", "Phone", newBuyer.phone, "tel", 'id="buyer-phone" maxlength="30"')}${field("buyerEmail", "Buyer email (optional)", newBuyer.email, "email", 'id="buyer-email" maxlength="254"')}${field("buyerInstagram", "Instagram (optional)", newBuyer.instagram, "text", 'id="buyer-instagram" maxlength="250" placeholder="@username or profile URL"')}<label>Client note<textarea name="buyerNote" id="buyer-note" maxlength="2000">${e(newBuyer.note)}</textarea></label></div><div id="buyer-matches" class="client-matches" hidden></div>` : ""}</div>
 <p class="hint">The buyer is recorded on the sale. Choose a delivery email separately after issuing the voucher.</p>
 <label>Payment received by<select id="sale-payment"><option value="cash"${choice(paymentMethod, "cash")}>Cash</option><option value="card"${choice(paymentMethod, "card")}>Card</option><option value="bank_transfer"${choice(paymentMethod, "bank_transfer")}>Bank transfer</option><option value="other"${choice(paymentMethod, "other")}>Other</option></select></label>
 ${field("reference", "Payment reference (optional)", paymentReference, "text", 'id="sale-reference" maxlength="120"')}
@@ -380,40 +381,17 @@ ${errorHTML}${button("complete-sale", "Complete sale & issue vouchers", true)}</
         },
       });
     }
-    if (buyerMode === "existing") {
-      let seq = 0;
-      $("buyer-search").oninput = async (event) => {
-        const own = ++seq,
-          element = event.target,
-          q = element.value;
-        if (!q.trim()) {
-          $("buyer-results").textContent = "";
-          return;
-        }
-        try {
-          const results = await api("/clients?q=" + encodeURIComponent(q));
-          if (!isCurrent() || own !== seq || !element.isConnected) return;
-          $("buyer-results").innerHTML =
-            results.clients
-              .map(
-                (c) =>
-                  `<button class="btn" type="button" data-buyer="${e(c.id)}">${e(c.name)}${c.phone ? ` · ${e(c.phone)}` : ""}</button>`,
-              )
-              .join("") ||
-            `<p class="hint">No matching clients.${ctx.starredOnly ? ` ${closedClientsHint("choose “Add new client”")}` : ""}</p>`;
-          root.querySelectorAll("[data-buyer]").forEach(
-            (b) =>
-              (b.onclick = () => {
-                buyer = results.clients.find((c) => c.id === b.dataset.buyer);
-                $("buyer-selected").textContent = "Selected: " + buyer.name;
-                $("buyer-results").textContent = "";
-              }),
-          );
-        } catch (error) {
-          err(error);
-        }
-      };
-    }
+    if (buyerMode === "existing")
+      mountClientPicker($("buyer-picker"), {
+        id: "buyer",
+        hint: "Type a name or phone number and choose the client.",
+        none: `No clients found.${ctx.starredOnly ? ` ${closedClientsHint("choose “Add new client”")}` : ""}`,
+        client: buyer,
+        api,
+        esc: e,
+        isCurrent,
+        onChange: (client) => (buyer = client),
+      });
     $("sale-payment").onchange = (event) =>
       (paymentMethod = event.target.value);
     $("sale-reference").oninput = (event) =>

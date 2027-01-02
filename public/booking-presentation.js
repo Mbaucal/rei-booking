@@ -91,5 +91,5 @@ export function bookingSummary(selection, catalogue = {}) {
 
 export function bookingSummaryHTML(selection, catalogue) {
   const summary = bookingSummary(selection, catalogue);
-  return `<p class="booking-summary-label">Current selection</p><p class="booking-summary-date">${escape(summary.date)}</p><div class="booking-summary-when"><strong class="booking-summary-time">${escape(summary.time)}</strong><span class="booking-summary-duration">${escape(summary.duration)}</span></div><p class="booking-summary-treatment">${escape(summary.treatment)}</p><p class="booking-summary-resources">${escape(summary.therapist)} · ${escape(summary.room)} · ${escape(summary.table)}</p>`;
+  return `<p class="booking-summary-label">Current selection</p><p class="booking-summary-date">${escape(summary.date)}</p><div class="booking-summary-when"><strong class="booking-summary-time">${escape(summary.time)}</strong><span class="booking-summary-duration">${escape(summary.duration)}</span></div><p class="booking-summary-treatment">${escape(summary.treatment)}</p><p class="booking-summary-resources">${escape(summary.room)} · ${escape(summary.table)} · ${escape(summary.therapist)}</p>`;
 }

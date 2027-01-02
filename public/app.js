@@ -1,4 +1,5 @@
 import { mountAccountAccess } from "./team-access.js";
+import { mountTherapistOrder } from "./therapist-order.js";
 import { mountTimeOff, nextTimeOff } from "./time-off.js";
 import { keepPlace, openPlace } from "./keep-place.js";
 import {
@@ -13,6 +14,7 @@ import {
   closedClientsHintBeside,
   mountClientMatches,
 } from "./client-matches.js";
+import { clientContact, mountClientPicker } from "./client-picker.js";
 import { mountBookingAvailability } from "./calendar-availability.js";
 import {
   appointmentPaymentFields,
@@ -182,7 +184,17 @@ const statusName = (value) =>
 const starredItems = starredView({ esc, clock, prettyDate, stamp, statusName });
 const calendarLayout = () =>
   mobileCalendarMedia.matches ? "mobile" : "desktop";
-const calendarModes = { mobile: "therapists", desktop: "all" };
+// Rooms come before people everywhere: there are fewer of them, so a taken one is
+// noticed first. A phone has space for one of the two and starts with the rooms,
+// but a therapist looks there for the own bookings.
+const chosenModes = new Map(),
+  calendarMode = (layout) =>
+    chosenModes.get(layout) ||
+    (layout === "desktop"
+      ? "all"
+      : state.user?.role === "therapist"
+        ? "therapists"
+        : "rooms");
 const calendarClientNamesKey = "rei-booking:calendar-show-client-names";
 const calendarDarkKey = "rei-booking:calendar-dark";
 function readCalendarPreference(key, defaultValue) {
@@ -229,7 +241,7 @@ let state = {
     preview: null,
     page: "calendar",
     date: today(),
-    mode: calendarModes[calendarLayoutKey],
+    mode: "all",
     // The open tab, the period and what is chosen from the lists of the page.
     view: {},
     ...emptyCalendar(),
@@ -785,6 +797,7 @@ async function enterApp(session, { page = null } = {}) {
   $("page-tabs").hidden = true;
   $("app-error").hidden = true;
   $("app-error").textContent = "";
+  const another = session.user?.id !== state.user?.id;
   state = {
     ...state,
     user: session.user,
@@ -795,6 +808,11 @@ async function enterApp(session, { page = null } = {}) {
     clients: [],
     version: state.version + 1,
   };
+  if (another) {
+    chosenModes.clear();
+    calendarLayoutKey = calendarLayout();
+    state.mode = calendarMode(calendarLayoutKey);
+  }
   $("mobile-navigation").hidden = !!session.mustChangePassword;
   // A phone has room for two pages next to the menu, which lists all of them.
   const mobilePages = [...document.querySelectorAll("nav [data-mobile-page]")],
@@ -983,7 +1001,7 @@ const openRoute = () =>
     user: state.user,
     compact: mobileCalendarMedia.matches,
     date: today(),
-    mode: calendarModes[calendarLayout()],
+    mode: calendarMode(calendarLayout()),
   });
 async function restorePageLocation({ opening = false } = {}) {
   if (!state.user || state.mustChangePassword || state.preview?.unavailable)
@@ -994,7 +1012,7 @@ async function restorePageLocation({ opening = false } = {}) {
     state.date = route.date;
     state.mode = route.mode;
     calendarLayoutKey = layout;
-    calendarModes[layout] = route.mode;
+    chosenModes.set(layout, route.mode);
   }
   await setPage(route.page, null, {
     replace: true,
@@ -1331,6 +1349,9 @@ async function downloadReport(
 }
 function resources(mode = state.mode) {
   return [
+    ...(mode === "therapists"
+      ? []
+      : state.catalogue.rooms.map((r) => ({ ...r, kind: "room" }))),
     ...(mode === "rooms"
       ? []
       : calendarHistoryTherapists(
@@ -1341,9 +1362,6 @@ function resources(mode = state.mode) {
           kind: "therapist",
           capacity: 1,
         }))),
-    ...(mode === "therapists"
-      ? []
-      : state.catalogue.rooms.map((r) => ({ ...r, kind: "room" }))),
   ];
 }
 function updateMobileNavigation(page) {
@@ -1443,13 +1461,14 @@ function calendarLegendHTML() {
       .join("")
   );
 }
+const calendarShows = (mode) => ["all", mode].includes(state.mode);
 function selectCalendarMode(mode) {
   if (
     !["all", "therapists", "rooms"].includes(mode) ||
     state.page !== "calendar"
   )
     return;
-  calendarModes[calendarLayout()] = mode;
+  chosenModes.set(calendarLayout(), mode);
   state.mode = mode;
   calendarLayoutKey = calendarLayout();
   renderCalendarShell();
@@ -1526,8 +1545,8 @@ function calendarOptions() {
     "View and options",
     `<div class="calendar-mobile-options">${releasedCount ? `<button type="button" class="btn" id="mobile-calendar-released">${releasedBookingsLabel(releasedCount)}</button>` : ""}${calendarDisplayControls("mobile-calendar")}<div class="mobile-menu-list">${[
       ["all", "All resources"],
-      ["therapists", "Therapists"],
       ["rooms", "Rooms"],
+      ["therapists", "Therapists"],
     ]
       .map(
         ([mode, label]) =>
@@ -1622,16 +1641,16 @@ function renderCalendarShell() {
   disposeCalendarUI();
   const layout = calendarLayout();
   if (layout !== calendarLayoutKey) {
-    calendarModes[calendarLayoutKey] = state.mode;
-    state.mode = calendarModes[layout];
+    chosenModes.set(calendarLayoutKey, state.mode);
+    state.mode = calendarMode(layout);
     calendarLayoutKey = layout;
   }
   writePageLocation(state, true);
   $("page-content").innerHTML =
     `<div class="toolbar calendar-toolbar"><div class="toolgroup calendar-primary-tools"><div class="calendar-date-controls"><button class="btn" id="calendar-today">Today</button><button class="btn" id="calendar-prev" aria-label="Previous day">‹</button><input id="calendar-date" type="date" value="${state.date}" aria-label="Calendar date"><button class="btn" id="calendar-next" aria-label="Next day">›</button><button type="button" class="btn mobile-calendar-control" id="calendar-view-options" aria-label="Calendar view and options" aria-haspopup="dialog">View</button></div><div class="calendar-resource-controls"><div class="segments" role="group" aria-label="Calendar resources">${[
       ["all", "All"],
-      ["therapists", "Therapists"],
       ["rooms", "Rooms"],
+      ["therapists", "Therapists"],
     ]
       .map(
         ([value, label]) =>
@@ -2333,56 +2352,6 @@ async function appointmentDialog(existing = null, defaults = {}) {
       $("booking-team-setup").onclick = () => setPage("team");
     return;
   }
-  showDrawer(
-    existing ? "Appointment details" : "New appointment",
-    prettyDate(openingDate),
-    '<p id="booking-opening" class="hint" role="status" aria-live="polite" aria-busy="true">Loading appointment…</p>',
-  );
-  $("drawer-footer").innerHTML =
-    '<button class="btn" id="form-cancel">Cancel</button>';
-  $("form-cancel").onclick = closeDrawer;
-  const openingEpoch = drawerEpoch,
-    openingVersion = state.version,
-    openingSession = sessionEpoch,
-    openingCurrent = () =>
-      $("drawer").open &&
-      drawerEpoch === openingEpoch &&
-      state.version === openingVersion &&
-      sessionEpoch === openingSession &&
-      can("bookings");
-  let clients;
-  try {
-    clients = (await api("/clients")).clients;
-    if (!openingCurrent()) return;
-    if (!Array.isArray(clients))
-      throw new Error("Client details could not be loaded. Please try again.");
-    if (
-      existing?.clientId &&
-      !clients.some((c) => c.id === existing.clientId)
-    ) {
-      // Without the client list the booking itself says whose it is.
-      const { client } = can("clients")
-        ? await api("/clients/" + existing.clientId)
-        : { client: { id: existing.clientId, name: existing.clientName } };
-      if (!openingCurrent()) return;
-      if (client?.id !== existing.clientId)
-        throw new Error(
-          "Client details could not be loaded. Please try again.",
-        );
-      clients.push(client);
-    }
-  } catch (error) {
-    if (!openingCurrent()) return;
-    $("drawer-content").innerHTML =
-      `<p class="error" id="booking-opening-error" role="alert">${esc(error.message)}</p><button class="btn primary" id="booking-opening-retry" type="button">Try again</button>`;
-    $("booking-opening-retry").onclick = () => {
-      if (openingCurrent())
-        void appointmentDialog(existing, { ...defaults, date: openingDate });
-    };
-    return;
-  }
-  if (!openingCurrent()) return;
-  state.clients = clients;
   const paymentEnabled = !state.preview;
   const first = state.catalogue.services.find((s) => s.active),
     a = existing || {
@@ -2412,14 +2381,16 @@ async function appointmentDialog(existing = null, defaults = {}) {
       <aside id="booking-summary" class="booking-summary" role="status" aria-live="polite" aria-atomic="true"></aside>
       <section class="booking-form-section" aria-labelledby="booking-client-heading">
         <h3 id="booking-client-heading" class="booking-section-heading">Client</h3>
-        <div class="booking-client-controls"><div id="booking-client-photo"></div>
-          <label><span>Find a client</span><input id="booking-client-search" type="search" placeholder="Search name, phone, email or Instagram"></label>
-          ${starredOnly() ? '<p class="hint" id="booking-client-hint" role="status" hidden></p>' : ""}
-          <div class="booking-client-selection"><label><span>Selected client</span><select name="clientId" id="booking-client">${opts(state.clients, a.clientId, "Walk-in · no client selected")}</select></label>${state.preview ? "" : '<button class="btn tag-add" type="button" id="booking-tag-add">Add tag</button>'}</div>
+        <div class="booking-client-controls">
+          <div id="booking-client-picker"></div>
           <div id="booking-client-context" class="appointment-client-context" aria-live="polite" hidden></div>
-          ${!existing ? '<label class="check"><input type="checkbox" id="new-client-check">Create a new client</label><fieldset id="new-client-fields" hidden disabled><legend>New client</legend><div class="fields booking-section-fields">' + input("newName", "Full name", "", "text", 'maxlength="100"') + input("newPhone", "Phone · optional", "", "tel") + input("newEmail", "Email · optional", "", "email") + input("newInstagram", "Instagram · optional", "", "text", 'maxlength="250" placeholder="@username or profile URL"') + '<label class="wide"><span>Client note</span><textarea name="newNote" maxlength="2000"></textarea></label><div id="booking-client-matches" class="client-matches wide" hidden></div>' + "</div></fieldset>" : ""}
+          <div class="booking-client-actions">
+            ${existing ? "" : '<label class="check"><input type="checkbox" id="new-client-check">Create a new client</label>'}
+            ${existing?.clientId && can("clients") ? '<button class="btn link" type="button" id="booking-open-profile">Open client profile</button>' : ""}
+            ${state.preview ? "" : '<button class="btn tag-add" type="button" id="booking-tag-add">Add tag</button>'}
+          </div>
+          ${!existing ? '<fieldset id="new-client-fields" hidden disabled><legend>New client</legend><div class="fields booking-section-fields">' + input("newName", "Full name", "", "text", 'maxlength="100"') + input("newPhone", "Phone · optional", "", "tel") + input("newEmail", "Email · optional", "", "email") + input("newInstagram", "Instagram · optional", "", "text", 'maxlength="250" placeholder="@username or profile URL"') + '<label class="wide"><span>Client note</span><textarea name="newNote" maxlength="2000"></textarea></label><div id="booking-client-matches" class="client-matches wide" hidden></div>' + "</div></fieldset>" : ""}
           <div id="booking-tags"></div>
-          ${existing?.clientId && can("clients") ? '<button class="btn link" type="button" id="booking-open-profile">Open client profile</button>' : ""}
         </div>
       </section>
       <section class="booking-form-section" aria-labelledby="booking-treatment-heading">
@@ -2442,14 +2413,14 @@ async function appointmentDialog(existing = null, defaults = {}) {
         </div>
       </section>
       <section class="booking-form-section" aria-labelledby="booking-resources-heading">
-        <h3 id="booking-resources-heading" class="booking-section-heading">Therapist &amp; room</h3>
+        <h3 id="booking-resources-heading" class="booking-section-heading">Room &amp; therapist</h3>
         <div class="fields booking-section-fields">
+          <label><span>Room</span><select name="roomId" id="booking-room">${opts(state.catalogue.rooms, a.roomId)}</select></label>
+          <label><span>Table</span><select name="bed" id="booking-bed"></select></label>
           <label class="wide"><span>Therapist</span><select name="therapistId" required>${opts(
             initialTherapists,
             a.therapistId,
           )}</select></label>
-          <label><span>Room</span><select name="roomId" id="booking-room">${opts(state.catalogue.rooms, a.roomId)}</select></label>
-          <label><span>Table</span><select name="bed" id="booking-bed"></select></label>
         </div>
       </section>
       <section class="booking-form-section" aria-labelledby="booking-pricing-heading"><h3 id="booking-pricing-heading" class="booking-section-heading">Pricing</h3>${
@@ -2469,12 +2440,14 @@ async function appointmentDialog(existing = null, defaults = {}) {
   );
   const form = $("appointment-form"),
     formEpoch = drawerEpoch,
+    formVersion = state.version,
+    formSession = sessionEpoch,
     formCurrent = () =>
       form.isConnected &&
       $("drawer").open &&
       drawerEpoch === formEpoch &&
-      state.version === openingVersion &&
-      sessionEpoch === openingSession &&
+      state.version === formVersion &&
+      sessionEpoch === formSession &&
       can("bookings"),
     beds = (selected = a.bed) => {
       const capacity = room($("booking-room").value)?.capacity || 0;
@@ -2491,6 +2464,37 @@ async function appointmentDialog(existing = null, defaults = {}) {
       ? savedBookingStar(existing)
       : { starred, onChange: (value) => (starred = value) },
   );
+  const clientPicker = mountClientPicker($("booking-client-picker"), {
+    id: "booking-client",
+    name: "clientId",
+    hint: "Walk-in · no client selected",
+    unfinished: "Choose a client from the list, or save as a walk-in.",
+    none: starredOnly()
+      ? `No clients found. ${existing ? closedClientsHintBeside(can) : closedClientsHint("choose “Create a new client”")}`
+      : undefined,
+    client: a.clientId
+      ? { id: a.clientId, name: a.clientName || "Client name unavailable" }
+      : null,
+    api,
+    esc,
+    isCurrent: formCurrent,
+  });
+  // The booking knows the name of its client. The photo and the contacts follow.
+  async function completeClient({ id, name }) {
+    let client;
+    try {
+      [client] = (await api("/clients?id=" + encodeURIComponent(id))).clients;
+    } catch {}
+    if (formCurrent())
+      clientPicker.fill(
+        client || {
+          id,
+          name,
+          contact: "Contact details could not be loaded.",
+        },
+      );
+  }
+  if (clientPicker.client) void completeClient(clientPicker.client);
   const bookingTags = mountTagEditor({
     root: $("booking-tags"),
     addButton: $("booking-tag-add"),
@@ -2593,12 +2597,7 @@ async function appointmentDialog(existing = null, defaults = {}) {
       email: "newEmail",
       current: () => epoch === drawerEpoch && operator() && $("drawer").open,
       onUse: (c) => {
-        if (!state.clients.some((x) => x.id === c.id)) state.clients.push(c);
-        $("booking-client").innerHTML = opts(
-          state.clients,
-          c.id,
-          "Walk-in · no client selected",
-        );
+        clientPicker.set(c);
         $("new-client-check").checked = false;
         $("new-client-check").dispatchEvent(new Event("change"));
         toast("Selected existing client: " + c.name);
@@ -2630,56 +2629,22 @@ async function appointmentDialog(existing = null, defaults = {}) {
       );
     refreshSummary();
   };
-  const showClientPhoto = () => {
-    const c = state.clients.find((c) => c.id === $("booking-client").value);
-    $("booking-client-photo").innerHTML =
-      c && !$("new-client-check")?.checked
-        ? `<div class="profile-top">${avatar("clients", c, esc)}</div>`
-        : "";
-  };
-  $("booking-client").addEventListener("change", showClientPhoto);
   $("booking-client").addEventListener("change", updateTagClient);
   $("booking-client").addEventListener("change", updateClientContext);
-  showClientPhoto();
+  // This opens the profile of the saved client, so only as long as it is chosen.
+  $("booking-client").addEventListener("change", () => {
+    if ($("booking-open-profile"))
+      $("booking-open-profile").hidden =
+        clientPicker.client?.id !== existing.clientId;
+  });
   updateClientContext();
-  let searchSequence = 0;
-  $("booking-client-search").oninput = async () => {
-    const sequence = ++searchSequence;
-    try {
-      const data = await api(
-        "/clients?q=" + encodeURIComponent($("booking-client-search").value),
-      );
-      if (sequence !== searchSequence || !formCurrent()) return;
-      const selected = $("booking-client").value,
-        known = state.clients.find((c) => c.id === selected);
-      state.clients =
-        known && !data.clients.some((c) => c.id === known.id)
-          ? [known, ...data.clients]
-          : data.clients;
-      $("booking-client").innerHTML = opts(
-        state.clients,
-        selected,
-        "Walk-in · no client selected",
-      );
-      showClientPhoto();
-      const hint = $("booking-client-hint");
-      if (!hint) return;
-      hint.hidden = data.clients.length > 0;
-      hint.textContent = hint.hidden
-        ? ""
-        : `No clients found. ${existing ? closedClientsHintBeside(can) : closedClientsHint("choose “Create a new client”")}`;
-    } catch (error) {
-      if (sequence === searchSequence && formCurrent()) formError(error);
-    }
-  };
   if (!existing)
     $("new-client-check").onchange = () => {
       const enabled = $("new-client-check").checked;
       $("new-client-fields").hidden = !enabled;
       $("new-client-fields").disabled = !enabled;
       form.elements.newName.required = enabled;
-      $("booking-client").disabled = enabled;
-      showClientPhoto();
+      clientPicker.disabled = enabled;
       updateTagClient();
       updateClientContext();
     };
@@ -2994,14 +2959,16 @@ function calendarBlockDialog(existing = null, defaults = {}) {
         throw new Error(
           "Choose a time and duration in 5-minute steps ending by 24:00 on the same day.",
         );
-      const resourceType = data.get("resourceType");
+      const resourceType = data.get("resourceType"),
+        date = data.get("date"),
+        mode = resourceType === "room" ? "rooms" : "therapists";
       await api(
         "/calendar-blocks" +
           (existing ? "/" + encodeURIComponent(existing.id) : ""),
         {
           method: existing ? "PUT" : "POST",
           body: {
-            date: data.get("date"),
+            date,
             start,
             duration,
             resourceType,
@@ -3023,8 +2990,18 @@ function calendarBlockDialog(existing = null, defaults = {}) {
       closeDrawer();
       const session = sessionEpoch,
         shown = await reloadCalendarAfterSave(state.date);
-      if (sessionEpoch === session && state.user)
-        toast(savedMessage("Calendar entry saved.", shown));
+      if (sessionEpoch !== session || !state.user) return;
+      // A phone shows either rooms or people, and the entry may be on another day.
+      const seen = date === state.date && calendarShows(mode);
+      toast(
+        savedMessage("Calendar entry saved.", shown),
+        seen
+          ? null
+          : {
+              label: "Show",
+              run: () => showInCalendar(date, mode).catch(showAppError),
+            },
+      );
     },
     "Save calendar entry",
   );
@@ -3151,11 +3128,11 @@ async function importedAppointmentDialog(a) {
         </div>
       </section>
       <section class="booking-form-section" aria-labelledby="imported-resources-heading">
-        <h3 id="imported-resources-heading" class="booking-section-heading">Therapist &amp; room</h3>
+        <h3 id="imported-resources-heading" class="booking-section-heading">Room &amp; therapist</h3>
         <div class="fields booking-section-fields">
-          <label class="wide"><span>Therapist</span><select name="therapistId">${importedAppointmentOptions(state.catalogue.therapists, values.therapistId, values.therapistName, values.therapistId ? "Use source therapist" : sourceOption(values.therapistName, "Therapist not recorded"))}</select></label>
           <label><span>Room</span><select name="roomId">${importedAppointmentOptions(rooms, roomValue, values.roomName, "No assigned room")}</select></label>
           <label><span>Table · optional</span><select name="bed"></select></label>
+          <label class="wide"><span>Therapist</span><select name="therapistId">${importedAppointmentOptions(state.catalogue.therapists, values.therapistId, values.therapistName, values.therapistId ? "Use source therapist" : sourceOption(values.therapistName, "Therapist not recorded"))}</select></label>
         </div>
       </section>
       ${
@@ -3228,9 +3205,15 @@ async function importedAppointmentDialog(a) {
         selected && selected !== sourceValue
           ? [{ id: selected, name: clientId.selectedOptions[0].textContent }]
           : [];
-      const choices = clients.some((client) => client.id === selected)
-        ? clients
-        : [...current, ...clients];
+      const found = clients.map((client) => ({
+          id: client.id,
+          name: [client.name, clientContact(client)]
+            .filter(Boolean)
+            .join(" · "),
+        })),
+        choices = found.some((client) => client.id === selected)
+          ? found
+          : [...current, ...found];
       clientId.innerHTML = clientOptions(choices, selected);
     } catch (error) {
       if (!formCurrent() || sequence !== searchSequence) return;
@@ -3757,13 +3740,17 @@ function highlightCalendarBooking(id) {
     for (const card of cards) card.classList.remove("is-highlighted");
   }, 2400);
 }
-async function showBookingInCalendar(a) {
+async function showInCalendar(date, mode) {
   closeDrawer();
-  if (state.page === "calendar") await changeCalendarDate(a.date);
+  if (state.page === "calendar") await changeCalendarDate(date);
   else {
-    state.date = a.date;
+    state.date = date;
     await setPage("calendar");
   }
+  if (mode && !calendarShows(mode)) selectCalendarMode(mode);
+}
+async function showBookingInCalendar(a) {
+  await showInCalendar(a.date);
   if (state.page === "calendar" && state.calendarDataDate === a.date)
     highlightCalendarBooking(a.id);
 }
@@ -4074,9 +4061,10 @@ async function renderTeam() {
   await loadCatalogue();
   if (state.page !== "team") return;
   // Reception changes only the working hours, when the owner allows it.
-  const edit = owner();
+  const edit = owner(),
+    columns = state.catalogue.therapists.filter(({ active }) => active);
   $("page-content").innerHTML =
-    `<div class="toolbar"><p class="hint">${edit ? "Profiles, working hours and time off." : "Working hours and days off. The owner changes the rest."}</p>${edit ? '<button class="btn" id="team-history">Set up from history</button><button class="btn primary" id="team-add">+ Team member</button>' : ""}</div><div class="cards">${
+    `<div class="toolbar"><p class="hint">${edit ? "Profiles, working hours and time off." : "Working hours and days off. The owner changes the rest."}</p>${edit ? `<button class="btn" id="team-history">Set up from history</button>${columns.length > 1 ? '<button class="btn" id="team-order">Order in calendar</button>' : ""}<button class="btn primary" id="team-add">+ Team member</button>` : ""}</div><div class="cards">${
       state.catalogue.therapists
         .filter((t) => edit || t.active)
         .map(
@@ -4098,6 +4086,27 @@ async function renderTeam() {
   if (!edit) return;
   $("team-history").onclick = () => setPage("history-salon");
   $("team-add").onclick = () => teamDialog();
+  if ($("team-order"))
+    $("team-order").onclick = () => therapistOrderDialog(columns);
+}
+function therapistOrderDialog(therapists) {
+  showDrawer(
+    "Order in calendar",
+    "Team",
+    `<form id="order-form"><p class="hint">The number is the place in the calendar, counted from the left. Choose another number and the others make room.</p><div id="therapist-order"></div><p class="hint">A booking that starts from a room is offered to the first free therapist in this order.</p>${errorBox()}</form>`,
+  );
+  const order = mountTherapistOrder($("therapist-order"), therapists, esc);
+  bindForm(
+    "order-form",
+    async (_, current) => {
+      await api("/therapist-order", {
+        method: "PUT",
+        body: { order: order() },
+      });
+      await closeSavedForm(renderTeam, current, "Order in the calendar saved.");
+    },
+    "Save order",
+  );
 }
 const weeklyHoursFields = (week) =>
   `<h3 class="form-section">Weekly working hours</h3>${[1, 2, 3, 4, 5, 6, 0].map((d) => `<div class="weekly-row"><label><input type="checkbox" name="day-${d}" ${week[d].enabled ? "checked" : ""}>${weekdays[d]}</label><input name="start-${d}" type="time" value="${clock(week[d].start)}" step="300" required aria-label="Start on day ${d}"><span>–</span><input name="end-${d}" type="time" value="${clock(week[d].end)}" step="300" required aria-label="End on day ${d}"></div>`).join("")}`;

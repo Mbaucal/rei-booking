@@ -1,4 +1,5 @@
 import { closedClientsHintBeside } from "./client-matches.js";
+import { clientContact, mountClientPicker } from "./client-picker.js";
 import { mountPackageConfirmation } from "./package-confirmation.js";
 import { starMark } from "./stars.js";
 
@@ -215,10 +216,6 @@ export function renderMassagePackages({
     }
   }
 
-  function searchHTML(kind, label) {
-    return `<label>${label}<input id="package-${kind}-search" type="search" maxlength="100" autocomplete="off" aria-controls="package-${kind}-results"></label><p class="hint" id="package-${kind}-status" role="status"></p><div class="sales-actions" id="package-${kind}-results"></div>`;
-  }
-
   function checklistHTML() {
     return `<section class="package-checklist" id="package-checklist" aria-labelledby="package-use-heading">
       <div class="package-checklist-heading"><div><h3 id="package-use-heading" tabindex="-1">Massage checklist</h3><p class="hint" id="package-balance" role="status"></p></div><button class="btn" type="button" id="package-usage-refresh">Refresh</button></div>
@@ -417,8 +414,7 @@ export function renderMassagePackages({
 ${
   existing
     ? ""
-    : `${searchHTML("buyer", "Search client name")}
-<p id="package-buyer-selected" aria-live="polite">${buyer ? `Selected: ${esc(buyer.name)}` : "Choose the client the package belongs to."}</p>
+    : `<div id="package-buyer-picker"></div>
 <label>Package name<input id="package-sale-name" type="text" name="name" value="${esc(captured?.name ?? "")}" autocomplete="off" maxlength="100" required></label>
 <fieldset><legend>Eligible treatment variants</legend>${active.length ? active.map((service) => `<label class="sales-check"><input type="checkbox" name="serviceId" value="${esc(service.id)}"${captured?.serviceIds.includes(service.id) ? " checked" : ""}>${esc(service.name)} · ${esc(service.duration)} min</label>`).join("") : '<p class="hint">Add an active treatment in Treatments before issuing a package.</p>'}</fieldset>
 <fieldset><legend>Sale</legend><div class="form-grid"><label>Sale amount (RSD)<input type="number" name="amount" min="0.01" max="1000000" step="0.01" inputmode="decimal" value="${captured ? (captured.amountCents / 100).toFixed(2) : ""}" required></label><label>Payment method<select name="paymentMethod" required><option value="">Choose payment method</option>${Object.entries(
@@ -430,7 +426,7 @@ ${
         )
         .join("")}</select></label></div></fieldset>`
 }
-<fieldset><legend>Share with other clients</legend><p class="hint">Each limit is the most that client can use from the same package balance.</p>${searchHTML("share", "Search another client by name")}
+<fieldset><legend>Share with other clients</legend><p class="hint">Each limit is the most that client can use from the same package balance.</p><div id="package-share-picker"></div>
 <div id="package-shared-list" class="cart-items"></div></fieldset>
 </fieldset>${existing ? "" : '<p class="hint" id="package-issue-status" role="status" hidden></p>'}<p id="package-form-error" class="error" role="alert" hidden></p></form>${existing ? correctionsHTML() : ""}`,
     );
@@ -482,7 +478,7 @@ ${
         ? [...shared.values()]
             .map(
               (person) =>
-                `<article><strong>${esc(person.name)}</strong><label>Massage limit for ${esc(person.name)}<select data-package-limit="${esc(person.clientId)}">${Array.from({ length: TOTAL }, (_, index) => `<option${person.limit === index + 1 ? " selected" : ""}>${index + 1}</option>`).join("")}</select></label><button class="btn" type="button" data-package-remove="${esc(person.clientId)}" aria-label="Remove ${esc(person.name)}">Remove</button></article>`,
+                `<article><div><strong>${esc(person.name)}</strong>${person.contact ? `<small>${esc(person.contact)}</small>` : ""}</div><label>Massage limit for ${esc(person.name)}<select data-package-limit="${esc(person.clientId)}">${Array.from({ length: TOTAL }, (_, index) => `<option${person.limit === index + 1 ? " selected" : ""}>${index + 1}</option>`).join("")}</select></label><button class="btn" type="button" data-package-remove="${esc(person.clientId)}" aria-label="Remove ${esc(person.name)}">Remove</button></article>`,
             )
             .join("")
         : '<p class="hint">Only the package client can use it.</p>';
@@ -757,80 +753,41 @@ ${
       }
     }
 
-    function wireSearch(kind, allowed, select) {
-      const input = $("package-" + kind + "-search"),
-        results = $("package-" + kind + "-results"),
-        status = $("package-" + kind + "-status");
-      let sequence = 0;
-      input.onkeydown = (event) => {
-        if (event.key === "Enter") event.preventDefault();
-      };
-      input.oninput = async () => {
-        const version = ++sequence,
-          search = input.value.trim();
-        results.replaceChildren();
-        status.textContent = search ? "Searching clients…" : "";
-        if (!search) return;
-        try {
-          const { clients } = await api(
-            "/clients?q=" + encodeURIComponent(search),
-          );
-          if (!current() || version !== sequence || fields.disabled) return;
-          const choices = clients.filter(allowed);
-          status.textContent = choices.length
-            ? "Choose a matching client."
-            : `No matching clients to select.${starredOnly ? ` ${closedClientsHintBeside(can)}` : ""}`;
-          for (const client of choices) {
-            const button = document.createElement("button");
-            button.type = "button";
-            button.className = "btn";
-            button.dataset.packageClient = client.id;
-            button.textContent =
-              client.name +
-              (client.phone
-                ? ` · ${client.phone}`
-                : client.email
-                  ? ` · ${client.email}`
-                  : "");
-            button.onclick = () => {
-              if (!allowed(client)) return;
-              select(client);
-              input.value = "";
-              input.focus();
-              results.replaceChildren();
-              status.textContent = "";
-              error.hidden = true;
-            };
-            results.append(button);
-          }
-        } catch (failure) {
-          if (current() && version === sequence && !fields.disabled)
-            status.textContent = failure.message;
-        }
-      };
-    }
-
+    const findClient = {
+      none: `No clients found.${starredOnly ? ` ${closedClientsHintBeside(can)}` : ""}`,
+      api,
+      esc,
+      isCurrent: () => current() && !fields.disabled,
+    };
     if (!existing)
-      wireSearch(
-        "buyer",
-        (client) => !shared.has(client.id),
-        (client) => {
+      mountClientPicker($("package-buyer-picker"), {
+        ...findClient,
+        id: "package-buyer",
+        hint: "Choose the client the package belongs to.",
+        client: buyer,
+        allowed: (client) => !shared.has(client.id),
+        onChange: (client) => {
           buyer = client;
-          $("package-buyer-selected").textContent = "Selected: " + client.name;
+          error.hidden = true;
         },
-      );
-    wireSearch(
-      "share",
-      (client) => client.id !== buyer?.id && !shared.has(client.id),
-      (client) => {
+      });
+    mountClientPicker($("package-share-picker"), {
+      ...findClient,
+      id: "package-share",
+      label: "Find another client",
+      keep: false,
+      allowed: (client) => client.id !== buyer?.id && !shared.has(client.id),
+      onChange: (client) => {
         shared.set(client.id, {
           clientId: client.id,
           name: client.name,
+          contact: clientContact(client),
           limit: 1,
         });
+        error.hidden = true;
         drawShared();
       },
-    );
+    });
     drawShared();
 
     if (existing) {
@@ -957,7 +914,7 @@ ${
               paymentMethod: formData.get("paymentMethod"),
               ...(starred && { starred }),
             },
-            buyer: { id: buyer.id, name: buyer.name },
+            buyer,
             shared: [...shared.values()].map((client) => ({ ...client })),
             action: null,
           };
