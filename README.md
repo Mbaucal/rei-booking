@@ -1,6 +1,6 @@
 # Rei Booking
 
-Current implementation release, **0.28.0** — 29 December 2026.
+Current implementation release, **0.29.0** — 2 January 2027.
 
 An English-language internal booking application for Rei Thailand Massage. This is a working development slice with a real server and persistent database. The test Worker is deployed, the database tables exist, and the owner confirmed successful hosted sign-in. This is **not the complete approved product**. The approved v11 prototype remains the reference for the remaining screens and workflows.
 
@@ -34,7 +34,7 @@ An English-language internal booking application for Rei Thailand Massage. This 
 - Owner Reports with shared filters, nine groupings, Summary/Appointment list, and CSV export without client identities.
 - Monthly report schedules in Belgrade time, immutable archives and corrected versions, previous-month comparisons and three saved CSV exports. Verified-recipient email notifications are implemented but remain disabled until sender setup. See [monthly reports](docs/monthly-reports.md).
 - Team bonus settings: 100 RSD/hour regular, 500 RSD/hour fulfilled requested by default; optional percentages on full price. Report totals reconcile with the appointment list.
-- Cookie-based sign-in, password change, first-login password replacement and owner-managed accounts.
+- Cookie-based sign-in, password change, first-login password replacement and owner-managed accounts. An eye in every password field shows what is being typed.
 - Server-enforced owner, reception, therapist and starred-only permissions.
 - Private client/team photo upload, preview, replace/remove/undo and persistent avatars in profiles, lists, booking details and calendar headers. See [profile photos](docs/profile-photos.md).
 - Client records with notes, Instagram profile links, name/phone/email/Instagram search and visit history. Named duplicate warnings and profile/use-existing actions protect entry from Clients, Calendar and Sales; therapist views still omit client identities.

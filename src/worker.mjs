@@ -753,7 +753,7 @@ async function routes(request, env) {
   if (path === "/api/v1/reports/performance")
     return performanceApi(request, env);
   if (path === "/api/health" && method === "GET")
-    return json({ ok: true, version: "0.28.0", environment: env.APP_ENV });
+    return json({ ok: true, version: "0.29.0", environment: env.APP_ENV });
   if (path === "/api/login" && method === "POST") return login(request, env);
   const tokenHash = sessionTokenHash(request);
   const [principal, savedPreview, access] = await Promise.all([

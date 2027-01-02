@@ -50,6 +50,7 @@
     <link rel="modulepreload" href="/monthly.js" />
     <link rel="modulepreload" href="/more-filters.js" />
     <link rel="modulepreload" href="/package-confirmation.js" />
+    <link rel="modulepreload" href="/password-eye.js" />
     <link rel="modulepreload" href="/photos.js" />
     <link rel="modulepreload" href="/recent-sales.js" />
     <link rel="modulepreload" href="/report-access.js" />
@@ -81,15 +82,18 @@
               autocapitalize="none"
               spellcheck="false"
               autocomplete="username"
-              required /></label
-          ><label
-            >Password<input
-              name="password"
-              type="password"
-              autocomplete="current-password"
-              maxlength="128"
               required
           /></label>
+          <div class="password-field">
+            <label
+              >Password<input
+                name="password"
+                type="password"
+                autocomplete="current-password"
+                maxlength="128"
+                required
+            /></label>
+          </div>
           <p class="error" id="login-error" role="alert" hidden></p>
           <button class="btn primary" type="submit">Sign in</button>
         </form>
