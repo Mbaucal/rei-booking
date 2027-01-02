@@ -9264,10 +9264,14 @@ try {
       assert.equal(await chosen(), "");
       held.release();
       await page.locator('[data-client-option="k2"]').waitFor();
+      // Nor does it count when its client was already marked with an arrow.
+      await search.press("ArrowDown");
+      assert.equal(await active(), "k2");
       const newer = deferred();
       f.delayed.set("newer-text", newer);
       f.clientResponses.push({ wait: newer, clients: [f.clients[2]] });
       await search.fill("fictional vera");
+      assert.equal(await active(), null);
       await search.press("Enter");
       await renderedFrames(page);
       assert.equal(await chosen(), "", "The list is still that of “vera”");

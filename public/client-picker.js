@@ -128,7 +128,6 @@ export function mountClientPicker(
   // Without a match the list stays away from what follows, where a new client is
   // created, and the line under the field says so.
   function show(clients, message, text) {
-    asking = false;
     shown = clients;
     shownFor = text;
     notice = clients.length ? "" : message;
@@ -155,6 +154,8 @@ export function mountClientPicker(
       return;
     }
     asking = true;
+    // A mark made in the list of the earlier text must not choose from it.
+    activate(-1);
     document.addEventListener("pointerdown", leave, true);
     document.addEventListener("focusin", leave, true);
     window.visualViewport?.addEventListener("resize", fit);
@@ -173,6 +174,8 @@ export function mountClientPicker(
       );
     } catch (error) {
       if (own === sequence && isCurrent()) show([], error.message, text);
+    } finally {
+      if (own === sequence) asking = false;
     }
   }
   // Brings a closed list back, unless its answer is already on the way.
