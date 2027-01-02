@@ -1,4 +1,4 @@
-import { applySchema } from "./database-setup.mjs";
+import { applySchema, prepareOnce } from "./database-setup.mjs";
 // Idempotent additive migration. Keep synchronized with 0002_report_bonuses.sql.
 // Authenticated app requests may install these empty tables, so a deployment
 // never requires the owner to repeat terminal setup. Wrangler may apply the
@@ -56,17 +56,6 @@ export const BONUS_RULE_JOIN = `LEFT JOIN appointment_bonus_rules b ON b.appoint
 LEFT JOIN therapist_bonus_periods bp ON bp.therapist_id=a.therapist_id AND bp.valid_from=(
  SELECT MAX(valid_from) FROM therapist_bonus_periods WHERE therapist_id=a.therapist_id AND valid_from<=a.date
 )`;
-const initialized = new WeakMap();
-export async function ensureReportSchema(db) {
-  let pending = initialized.get(db);
-  if (!pending) {
-    pending = applySchema(db, [...REPORT_SCHEMA, ...BONUS_PERIOD_SCHEMA]).catch(
-      (error) => {
-        initialized.delete(db);
-        throw error;
-      },
-    );
-    initialized.set(db, pending);
-  }
-  await pending;
-}
+export const ensureReportSchema = prepareOnce((db) =>
+  applySchema(db, [...REPORT_SCHEMA, ...BONUS_PERIOD_SCHEMA]),
+);

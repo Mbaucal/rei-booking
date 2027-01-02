@@ -1,6 +1,10 @@
 import { ensureSalesSchema } from "./sales-schema.mjs";
 import { ensureRedemptionSchema } from "./redemption-schema.mjs";
-import { changeSchema, databaseObjects } from "./database-setup.mjs";
+import {
+  changeSchema,
+  databaseObjects,
+  prepareOnce,
+} from "./database-setup.mjs";
 
 // Additive only. Keep synchronized with migrations/0025_massage_packages.sql.
 const validateAllocation = `NEW.method='package' AND NOT EXISTS (
@@ -299,31 +303,20 @@ END`,
   ),
 ];
 
-const initialized = new WeakMap();
-export async function ensureMassagePackageSchema(db) {
-  let pending = initialized.get(db);
-  if (!pending) {
-    pending = (async () => {
-      await ensureSalesSchema(db);
-      await ensureRedemptionSchema(db);
-      const objects = await databaseObjects(db);
-      const missing = [
-        ...(objects.has("massage_package_active_uses")
-          ? []
-          : [...MASSAGE_PACKAGE_SCHEMA, ...MASSAGE_PACKAGE_LEDGER_SCHEMA]),
-        ...(objects.has("massage_package_names")
-          ? []
-          : MASSAGE_PACKAGE_NAME_SCHEMA),
-        ...(objects.has("massage_package_changes")
-          ? []
-          : MASSAGE_PACKAGE_CHANGE_SCHEMA),
-      ];
-      if (missing.length) await changeSchema(db, missing);
-    })().catch((error) => {
-      initialized.delete(db);
-      throw error;
-    });
-    initialized.set(db, pending);
-  }
-  await pending;
-}
+export const ensureMassagePackageSchema = prepareOnce(async (db) => {
+  await ensureSalesSchema(db);
+  await ensureRedemptionSchema(db);
+  const objects = await databaseObjects(db);
+  const missing = [
+    ...(objects.has("massage_package_active_uses")
+      ? []
+      : [...MASSAGE_PACKAGE_SCHEMA, ...MASSAGE_PACKAGE_LEDGER_SCHEMA]),
+    ...(objects.has("massage_package_names")
+      ? []
+      : MASSAGE_PACKAGE_NAME_SCHEMA),
+    ...(objects.has("massage_package_changes")
+      ? []
+      : MASSAGE_PACKAGE_CHANGE_SCHEMA),
+  ];
+  if (missing.length) await changeSchema(db, missing);
+});

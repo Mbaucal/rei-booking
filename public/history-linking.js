@@ -54,8 +54,7 @@ export function renderHistoryLinking({
   };
   const showError = (error) => {
     if (!live()) return;
-    $("links-error").textContent =
-      error.message || "The request could not be completed.";
+    $("links-error").textContent = error.message || "Something went wrong.";
     $("links-error").hidden = false;
   };
   function lock(value) {

@@ -1,4 +1,4 @@
-import { applySchema } from "./database-setup.mjs";
+import { applySchema, prepareOnce } from "./database-setup.mjs";
 // Bounded processed portraits; no originals or public object URLs are stored.
 export const PHOTO_SCHEMA = [
   `CREATE TABLE IF NOT EXISTS profile_photos (
@@ -28,15 +28,6 @@ END`,
 END`,
   ),
 ];
-const initialized = new WeakMap();
-export async function ensurePhotoSchema(db) {
-  let promise = initialized.get(db);
-  if (!promise) {
-    promise = applySchema(db, PHOTO_SCHEMA).catch((e) => {
-      initialized.delete(db);
-      throw e;
-    });
-    initialized.set(db, promise);
-  }
-  await promise;
-}
+export const ensurePhotoSchema = prepareOnce((db) =>
+  applySchema(db, PHOTO_SCHEMA),
+);

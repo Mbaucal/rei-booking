@@ -1,7 +1,7 @@
 import { text } from "./domain.mjs";
 import { belgradeToday } from "./reports.mjs";
 import { fail, requireRole } from "./security.mjs";
-import { applySchema } from "./database-setup.mjs";
+import { applySchema, prepareOnce } from "./database-setup.mjs";
 
 const entities = {
   appointment: { table: "appointments", auditName: "appointment" },
@@ -65,18 +65,9 @@ export function calendarCorrectionStatements(
 export const PRICE_HISTORY_SCHEMA = [
   "CREATE INDEX IF NOT EXISTS audit_entity_history ON audit_log(entity,entity_id,id)",
 ];
-const priceHistoryReady = new WeakMap();
-async function ensurePriceHistorySchema(db) {
-  let pending = priceHistoryReady.get(db);
-  if (!pending) {
-    pending = applySchema(db, PRICE_HISTORY_SCHEMA).catch((error) => {
-      priceHistoryReady.delete(db);
-      throw error;
-    });
-    priceHistoryReady.set(db, pending);
-  }
-  await pending;
-}
+const ensurePriceHistorySchema = prepareOnce((db) =>
+  applySchema(db, PRICE_HISTORY_SCHEMA),
+);
 
 // The audit log keeps every version of an appointment. A booking entered with a
 // discount counts as a change from its full price.

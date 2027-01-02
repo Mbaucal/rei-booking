@@ -254,6 +254,20 @@ test("import palette upgrade is guarded, audited, repeatable and leaves manual c
     3,
   );
 
+  // Two pages that open at the same moment change a colour and note it once.
+  await seed("twice", "Foot 30");
+  await Promise.all([
+    ensureImportedTreatmentColours(facade(), "owner"),
+    ensureImportedTreatmentColours(facade(), "owner"),
+  ]);
+  assert.equal(
+    (
+      await sql(
+        "SELECT count(*) AS n FROM audit_log WHERE action='apply_treatment_palette' AND entity_id='twice'",
+      ).first()
+    ).n,
+    1,
+  );
   await seed("race", "Foot 60");
   const racingDb = facade();
   racingDb.batch = async (prepared) => {

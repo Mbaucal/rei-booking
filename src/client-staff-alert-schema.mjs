@@ -1,4 +1,4 @@
-import { applySchema } from "./database-setup.mjs";
+import { applySchema, prepareOnce } from "./database-setup.mjs";
 // Additive only. Keep synchronized with migrations/0021_client_staff_alerts.sql.
 export const MAX_STAFF_ALERT_LENGTH = 500;
 export const CLIENT_STAFF_ALERT_SCHEMA = [
@@ -8,15 +8,6 @@ export const CLIENT_STAFF_ALERT_SCHEMA = [
 )`,
 ];
 
-const initialized = new WeakMap();
-export async function ensureClientStaffAlertSchema(db) {
-  let pending = initialized.get(db);
-  if (!pending) {
-    pending = applySchema(db, CLIENT_STAFF_ALERT_SCHEMA).catch((error) => {
-      initialized.delete(db);
-      throw error;
-    });
-    initialized.set(db, pending);
-  }
-  await pending;
-}
+export const ensureClientStaffAlertSchema = prepareOnce((db) =>
+  applySchema(db, CLIENT_STAFF_ALERT_SCHEMA),
+);

@@ -49,3 +49,20 @@ export async function applySchema(db, statements) {
   });
   if (!complete) await changeSchema(db, statements);
 }
+
+/**
+ * A step that each newly started server takes once, before its first use. Only a
+ * finished one is remembered. One that is still on its way belongs to the request
+ * that took it: when the page behind it is closed or opened again, that request is
+ * dropped and the step never ends, so no other request may wait for it. Two can
+ * therefore take the same step at the same time, which every step has to allow.
+ */
+export function prepareOnce(step) {
+  const done = new WeakSet();
+  return async (db, ...rest) => {
+    if (done.has(db)) return;
+    const result = await step(db, ...rest);
+    done.add(db);
+    return result;
+  };
+}

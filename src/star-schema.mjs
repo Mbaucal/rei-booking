@@ -1,4 +1,4 @@
-import { applySchema } from "./database-setup.mjs";
+import { applySchema, prepareOnce } from "./database-setup.mjs";
 const starTable = ([
   name,
   parent,
@@ -20,17 +20,6 @@ export const STARRED_WORK_SCHEMA = [
   ["clients", "clients"],
 ].map(starTable);
 
-const initialized = new WeakMap();
-export async function ensureStarSchema(db) {
-  let pending = initialized.get(db);
-  if (!pending) {
-    pending = applySchema(db, [...STAR_SCHEMA, ...STARRED_WORK_SCHEMA]).catch(
-      (error) => {
-        initialized.delete(db);
-        throw error;
-      },
-    );
-    initialized.set(db, pending);
-  }
-  await pending;
-}
+export const ensureStarSchema = prepareOnce((db) =>
+  applySchema(db, [...STAR_SCHEMA, ...STARRED_WORK_SCHEMA]),
+);

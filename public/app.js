@@ -1,4 +1,5 @@
 import "./last-input.js";
+import { answerTo, typingPause } from "./ask-again.js";
 import { mountAccountAccess } from "./team-access.js";
 import { mountTherapistOrder } from "./therapist-order.js";
 import { mountTimeOff, nextTimeOff } from "./time-off.js";
@@ -228,6 +229,7 @@ let calendarLayoutKey = calendarLayout(),
   calendarResizeFrame = 0;
 const emptyCalendar = () => ({
   catalogue: { therapists: [], rooms: [], services: [] },
+  catalogueMissing: false,
   calendarDataDate: null,
   calendarLoadFailed: false,
   appointments: [],
@@ -327,6 +329,9 @@ function placeToast() {
       `${$("drawer-footer").offsetHeight}px`,
     );
 }
+// Nothing is wrong with what the person did: the server did not answer.
+const unanswered = (message) =>
+  Object.assign(new Error(message), { unanswered: true });
 let requestsUnderWay = 0;
 async function api(path, { method = "GET", body, signal } = {}) {
   if (
@@ -342,29 +347,44 @@ async function api(path, { method = "GET", body, signal } = {}) {
     error.status = 403;
     throw error;
   }
-  const epoch = sessionEpoch,
-    requestVersion = authRequestEpoch;
-  let response, data;
-  requestsUnderWay++;
-  try {
-    response = await ((method === "GET" && takeFirstAnswer(path)) ||
+  const reading = method === "GET",
+    epoch = sessionEpoch,
+    requestVersion = authRequestEpoch,
+    current = () =>
+      epoch === sessionEpoch && requestVersion === authRequestEpoch;
+  const send = async () => {
+    const response = await ((reading && takeFirstAnswer(path)) ||
       fetch("/api" + path, {
         method,
         credentials: "same-origin",
         signal,
         headers: {
           ...(body ? { "Content-Type": "application/json" } : {}),
-          ...(method === "GET" ? {} : { "X-CSRF-Token": state.csrf }),
+          ...(reading ? {} : { "X-CSRF-Token": state.csrf }),
         },
         body: body ? JSON.stringify(body) : undefined,
       }));
     noteVersion(response);
-    data = await response.json();
+    return response;
+  };
+  let response, data;
+  requestsUnderWay++;
+  try {
+    ({ response, data } = await answerTo(send, {
+      again: reading,
+      wanted: current,
+    }));
+  } catch (error) {
+    if (error.name === "AbortError") throw error;
+    throw unanswered(
+      reading || path === "/login"
+        ? "Rei Booking did not answer. Check the connection and try again."
+        : "Rei Booking did not answer. Check whether it went through before you try again.",
+    );
   } finally {
     requestsUnderWay--;
   }
-  if (epoch !== sessionEpoch || requestVersion !== authRequestEpoch)
-    throw new Error("The session changed.");
+  if (!current()) throw new Error("The session changed.");
   if (response.status === 401 && path !== "/login") {
     if (path === "/logout") signOutView();
     else endSession();
@@ -374,6 +394,7 @@ async function api(path, { method = "GET", body, signal } = {}) {
   }
   if (!response.ok) {
     const error = new Error(data.error || "Something went wrong.");
+    error.unanswered = reading && response.status >= 500;
     error.status = response.status;
     error.matches = data.matches;
     throw error;
@@ -423,6 +444,7 @@ function signOutView() {
 function showSignIn() {
   cancelSessionRefresh();
   clearInterval(refreshTimer);
+  noteMissedChecks(0);
   clearTimeout(toastTimer);
   $("toast").hidden = true;
   $("toast").textContent = "";
@@ -441,6 +463,16 @@ function showSignIn() {
 function signInNotice(message) {
   $("login-error").textContent = message;
   $("login-error").hidden = false;
+}
+// Whoever was signed in still is, only the page could not find out.
+function openingNotice() {
+  const again = document.createElement("button");
+  again.type = "button";
+  again.className = "btn";
+  again.textContent = "Try again";
+  again.onclick = () => location.reload();
+  signInNotice("Rei Booking could not be opened. ");
+  $("login-error").append(again);
 }
 // The server no longer accepts this session. Only someone who was signed in
 // gets the notice; a first visit just shows the sign-in form.
@@ -882,15 +914,26 @@ async function openFirstPage(epoch, page) {
     if (page) await setPage(page, null, { replace: true, opening: true });
     else await restorePageLocation({ opening: true });
   } catch (error) {
-    if (epoch === sessionEpoch) showAppError(error);
+    if (epoch !== sessionEpoch) return;
+    state.catalogueMissing = true;
+    showAppError(error);
   }
 }
 function startSessionRefresh() {
   clearInterval(refreshTimer);
   refreshTimer = setInterval(() => {
     if (state.user && !document.hidden && !calendarReschedule?.isActive())
-      refreshSessionContext().catch(showAppError);
+      void refreshSessionContext();
   }, 30000);
+}
+// An open page asks by itself every half a minute, and when somebody comes back to
+// it. What it shows stays, so one check without an answer is no news. After the next
+// it may be out of date, and the page says so until an answer comes.
+let missedChecks = 0;
+function noteMissedChecks(count) {
+  missedChecks = count;
+  $("connection-note").textContent =
+    count > 1 ? "Not connected. What you see may be out of date." : "";
 }
 function cancelSessionRefresh() {
   sessionRefreshController?.abort();
@@ -970,6 +1013,8 @@ async function refreshSessionContext() {
             ? "team"
             : null,
       });
+    } else if (state.catalogueMissing) {
+      await openFirstPage(sessionEpoch);
     } else if (changedPermissions(session) && !unfinishedWork()) {
       await enterApp(session);
       toast("The owner changed what your account can do.");
@@ -990,7 +1035,13 @@ async function refreshSessionContext() {
       state.user.permissionName = session.user.permissionName;
       showSignedAccount();
     }
-  })();
+  })().then(
+    () => noteMissedChecks(0),
+    (error) => {
+      if (error.unanswered) noteMissedChecks(missedChecks + 1);
+      else showAppError(error);
+    },
+  );
   sessionRefreshPromise = refresh;
   try {
     await refresh;
@@ -1021,14 +1072,22 @@ async function returnToOwner() {
     button.disabled = false;
   }
 }
+let missingAnswerShown = false;
+// What the page could not load a moment ago is here after all.
+function answerArrived() {
+  noteMissedChecks(0);
+  if (missingAnswerShown) $("app-error").hidden = true;
+}
 function showAppError(error) {
   if (error.name === "AbortError" || error.message === "The session changed.")
     return;
   $("app-error").textContent = error.message;
   $("app-error").hidden = false;
+  missingAnswerShown = !!error.unanswered;
 }
 async function loadCatalogue() {
   state.catalogue = await api("/catalogue");
+  state.catalogueMissing = false;
 }
 const openRoute = () =>
   readPageLocation(location.hash, {
@@ -1166,6 +1225,12 @@ async function setPage(page, initialFilters = null, navigation = {}) {
         vouchers.href = voucherReportAddress(view);
     };
   try {
+    // Nothing can be drawn without the team, the rooms and the treatments, and
+    // the opening got no answer about them.
+    if (state.catalogueMissing) {
+      await loadCatalogue();
+      if (state.version !== shown) return;
+    }
     if (page === "calendar") {
       state.calendarDataDate = null;
       renderCalendarShell();
@@ -1815,6 +1880,7 @@ async function loadCalendar({
     return;
   }
   if (!current()) return;
+  answerArrived();
   const received = {
     appointments: data.appointments,
     blocks: data.blocks || [],
@@ -3232,10 +3298,12 @@ async function importedAppointmentDialog(a) {
   const search = $("imported-appointment-client-search");
   const clientError = $("imported-appointment-client-error");
   let searchSequence = 0;
-  async function searchClients() {
+  async function searchClients(typed) {
     const sequence = ++searchSequence;
     clientError.hidden = true;
     try {
+      if (typed) await typingPause();
+      if (!formCurrent() || sequence !== searchSequence) return;
       const { clients } = await api(
         `/clients?q=${encodeURIComponent(search.value)}`,
       );
@@ -3887,18 +3955,20 @@ async function renderClients() {
   }
   $("client-add").onclick = () => clientDialog();
   let sequence = 0;
-  const search = async () => {
-    const current = ++sequence;
+  const search = async (typed) => {
+    const current = ++sequence,
+      wanted = () =>
+        current === sequence &&
+        state.page === "clients" &&
+        state.version === version;
     try {
+      if (typed) await typingPause();
+      if (!wanted()) return;
       const data = await api(
         "/clients?q=" + encodeURIComponent($("client-search").value),
       );
-      if (
-        current !== sequence ||
-        state.page !== "clients" ||
-        state.version !== version
-      )
-        return;
+      if (!wanted()) return;
+      answerArrived();
       state.clients = data.clients;
       $("client-results").innerHTML = data.clients.length
         ? `<div class="table-wrap"><table class="list-table"><thead><tr><th>Client</th><th>Phone</th><th>Email / Instagram</th><th></th></tr></thead><tbody>${data.clients.map((c) => `<tr><td><div class="name-cell">${avatar("clients", c, esc)}<strong>${esc(c.name)}</strong></div></td><td>${esc(c.phone)}</td><td class="contact">${[c.email, c.instagram && `@${c.instagram}`].filter(Boolean).map(esc).join("<br>")}</td><td><button class="btn" data-profile="${esc(c.id)}">Profile</button></td></tr>`).join("")}</tbody></table></div><p class="hint">Up to 100 matching clients. Use search to narrow the list.</p>`
@@ -4523,11 +4593,10 @@ $("page-tabs").onclick = (event) => {
   if (leaveCart()) restorePageLocation().catch(showAppError);
 };
 window.addEventListener("focus", () => {
-  if (state.user) refreshSessionContext().catch(showAppError);
+  if (state.user) void refreshSessionContext();
 });
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden && state.user)
-    refreshSessionContext().catch(showAppError);
+  if (!document.hidden && state.user) void refreshSessionContext();
 });
 setInterval(updateClock, 15000);
 // Links and the Back button work while the first page is still loading.
@@ -4546,7 +4615,8 @@ if (!openNewVersion({ atOnce: true }))
     await enterApp(await firstSession);
   } catch (error) {
     signOutView();
-    if (error.status !== 401) signInNotice(error.message);
+    if (error.unanswered) openingNotice();
+    else if (error.status !== 401) signInNotice(error.message);
   } finally {
     dropFirstAnswers();
   }

@@ -1,6 +1,6 @@
 import { belgradeToday } from "./reports.mjs";
 import { fail, token } from "./security.mjs";
-import { applySchema } from "./database-setup.mjs";
+import { applySchema, prepareOnce } from "./database-setup.mjs";
 
 const pathToken = /^\/(?:api\/)?gift\/([A-Za-z0-9_-]{43})$/;
 const giftUnavailable = "This gift voucher is unavailable.";
@@ -14,18 +14,7 @@ const schema = `CREATE TABLE IF NOT EXISTS voucher_gift_links (
  voucher_id TEXT PRIMARY KEY NOT NULL REFERENCES gift_vouchers(id),
  secret TEXT NOT NULL UNIQUE CHECK(length(secret)=43 AND secret NOT GLOB '*[^A-Za-z0-9_-]*')
 )`;
-const initialized = new WeakMap();
-async function ensureGiftLinkSchema(db) {
-  let pending = initialized.get(db);
-  if (!pending) {
-    pending = applySchema(db, [schema]).catch((error) => {
-      initialized.delete(db);
-      throw error;
-    });
-    initialized.set(db, pending);
-  }
-  await pending;
-}
+const ensureGiftLinkSchema = prepareOnce((db) => applySchema(db, [schema]));
 
 // The same availability conditions as voucher_register, using the indexed
 // redemptions for just this voucher to avoid aggregating the whole register.

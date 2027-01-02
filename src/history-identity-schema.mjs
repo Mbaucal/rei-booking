@@ -2,6 +2,7 @@ import {
   applySchema,
   changeSchema,
   databaseObjects,
+  prepareOnce,
 } from "./database-setup.mjs";
 // Source history stays immutable. A later, reviewed client link is an overlay.
 const ARCHIVE_COLUMNS =
@@ -94,7 +95,6 @@ export function historyIdentityMigration() {
   ];
 }
 
-const initialized = new WeakMap();
 async function shape(db) {
   const objects = await databaseObjects(db);
   const tables = ["history_archive", "history_import_job_keys"].map((name) =>
@@ -108,23 +108,13 @@ async function shape(db) {
     ),
   };
 }
-export async function ensureHistoryIdentitySchema(db) {
-  let promise = initialized.get(db);
-  if (!promise) {
-    promise = (async () => {
-      const before = await shape(db);
-      if (before.ready) {
-        await applySchema(db, HISTORY_IDENTITY_ADDITIONS);
-        return;
-      }
-      // Every statement is repeat-safe as a complete atomic batch. Another
-      // isolate may have read the old shape too; its rebuild preserves our rows.
-      await changeSchema(db, historyIdentityMigration());
-    })().catch((error) => {
-      initialized.delete(db);
-      throw error;
-    });
-    initialized.set(db, promise);
+export const ensureHistoryIdentitySchema = prepareOnce(async (db) => {
+  const before = await shape(db);
+  if (before.ready) {
+    await applySchema(db, HISTORY_IDENTITY_ADDITIONS);
+    return;
   }
-  await promise;
-}
+  // Every statement is repeat-safe as a complete atomic batch. Another
+  // isolate may have read the old shape too; its rebuild preserves our rows.
+  await changeSchema(db, historyIdentityMigration());
+});

@@ -1,22 +1,13 @@
 import { fail, HttpError } from "./security.mjs";
 import { clientPhoneKey } from "./domain.mjs";
-import { applySchema } from "./database-setup.mjs";
+import { applySchema, prepareOnce } from "./database-setup.mjs";
 import { seen } from "./stars.mjs";
 export const CLIENT_CONTACT_SCHEMA = [
   `CREATE TABLE IF NOT EXISTS client_instagram (client_id TEXT PRIMARY KEY REFERENCES clients(id) ON DELETE CASCADE, instagram TEXT UNIQUE CHECK(instagram IS NULL OR length(instagram) BETWEEN 1 AND 30))`,
 ];
-const initialized = new WeakMap();
-export async function ensureClientContacts(db) {
-  let p = initialized.get(db);
-  if (!p) {
-    p = applySchema(db, CLIENT_CONTACT_SCHEMA).catch((e) => {
-      initialized.delete(db);
-      throw e;
-    });
-    initialized.set(db, p);
-  }
-  await p;
-}
+export const ensureClientContacts = prepareOnce((db) =>
+  applySchema(db, CLIENT_CONTACT_SCHEMA),
+);
 export function instagramHandle(value = "") {
   if (typeof value !== "string" || value.length > 250)
     fail(400, "Enter a valid Instagram username or profile URL.");
