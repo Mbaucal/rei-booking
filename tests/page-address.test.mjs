@@ -14,7 +14,6 @@ const owner = { role: "owner" },
       user,
       compact: false,
       date: "2027-07-16",
-      mode: "all",
     }),
   view = (hash, user) => read(hash, user).view,
   // What a page shows, written into its address and read again after a refresh.
@@ -109,9 +108,42 @@ test("an address opens no part of a page that the account may not open", () => {
     page: "calendar",
     reportId: null,
     date: "2027-07-16",
-    mode: "all",
+    mode: null,
     view: {},
   });
+});
+
+test("the calendar's address names rooms or therapists only after a choice", () => {
+  const day = { page: "calendar", date: "2027-07-16" },
+    mode = (hash, compact) =>
+      readPageLocation(hash, { user: owner, compact, date: day.date }).mode;
+  assert.equal(pageAddress(day), "#page=calendar&date=2027-07-16");
+  assert.equal(mode(pageAddress(day), true), null);
+  for (const chosen of ["all", "rooms", "therapists"])
+    for (const compact of [true, false])
+      assert.equal(
+        mode(pageAddress({ ...day, mode: chosen }), compact),
+        chosen,
+      );
+  assert.equal(mode("#page=calendar&show=tables", true), null);
+  assert.equal(mode("#page=clients&show=rooms", true), null);
+});
+
+test("an address of an earlier version keeps a choice, but not what everybody started with", () => {
+  const mode = (value, compact) =>
+    readPageLocation(`#page=calendar&date=2027-07-16&mode=${value}`, {
+      user: owner,
+      compact,
+      date: "2027-07-16",
+    }).mode;
+  // A phone started with the therapists, a computer with everything.
+  assert.equal(mode("therapists", true), null);
+  assert.equal(mode("all", false), null);
+  assert.equal(mode("all", true), "all");
+  assert.equal(mode("rooms", true), "rooms");
+  assert.equal(mode("rooms", false), "rooms");
+  assert.equal(mode("therapists", false), "therapists");
+  assert.equal(mode("tables", false), null);
 });
 
 test("tabs name the parts of Sales and Reports that the account may open", () => {

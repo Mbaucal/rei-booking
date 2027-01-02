@@ -241,6 +241,14 @@ select:not([multiple]) {
   background-repeat: no-repeat;
   text-overflow: ellipsis;
 }
+/* An iPhone gives date and time fields a width of their own, past the end of
+   their place, and centres what they say, unless they are drawn like the rest. */
+input:is([type="date"], [type="time"], [type="month"]) {
+  appearance: none;
+}
+input::-webkit-date-and-time-value {
+  text-align: inherit;
+}
 /* The short delay keeps a form from flashing while it saves. */
 :is(input, select, textarea):disabled {
   border-color: var(--line);

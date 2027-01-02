@@ -6,6 +6,7 @@ import { Miniflare, Log, LogLevel, convertV4MiniflareOptions } from "miniflare";
 import { defaultWeek } from "../src/domain.mjs";
 import { HISTORY_DATE_SCHEMA } from "../src/history-appointment-correction-schema.mjs";
 import { digest, token } from "../src/security.mjs";
+import { version } from "../public/new-version.js";
 import worker from "../src/worker.mjs";
 
 const compact = (sql) => sql.replace(/\s+/g, " ").replace(/;$/, "").trim();
@@ -28,8 +29,11 @@ function statements(sql) {
   return out;
 }
 
-test("the page names every script it needs, so that none waits for another", async () => {
+// Safari runs a script it has kept even after a refresh. An address of its own for
+// every release brings the new ones together with the new page.
+test("the page names every script it needs, each in the folder of its release", async () => {
   const html = await readFile("public/index.html", "utf8"),
+    folder = `/v${version}`,
     needed = new Set(),
     read = async (file) => {
       if (needed.has(file)) return;
@@ -43,13 +47,16 @@ test("the page names every script it needs, so that none waits for another", asy
   const entries = [...html.matchAll(/<script\b[^>]*\bsrc="([^"]+)"/g)].map(
     ([, file]) => file,
   );
-  assert.deepEqual(entries, ["/first-answers.js", "/app.js"]);
-  for (const file of entries) await read(file);
+  assert.deepEqual(entries, [folder + "/first-answers.js", folder + "/app.js"]);
+  for (const file of entries) await read(file.slice(folder.length));
   const named = [
     ...html.matchAll(/<link rel="modulepreload" href="([^"]+)"/g),
   ].map(([, file]) => file);
   assert.equal(new Set(named).size, named.length, "No script is named twice");
-  assert.deepEqual([...named].sort(), [...needed].sort());
+  assert.deepEqual(
+    [...named].sort(),
+    [...needed].map((file) => folder + file).sort(),
+  );
 });
 
 test("the migration for one day of imported history matches the runtime schema", async () => {

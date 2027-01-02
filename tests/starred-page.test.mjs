@@ -195,7 +195,6 @@ test("an account with Starred only has the pages of its functions and the list o
       user,
       compact: false,
       date: "2027-07-16",
-      mode: "all",
     });
     return [page, date];
   };

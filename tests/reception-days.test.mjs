@@ -65,7 +65,6 @@ test("an address with an earlier day opens today for reception without earlier d
       user,
       compact: false,
       date: "2027-07-16",
-      mode: "all",
     }).date;
   assert.equal(open(reception, "2027-07-15"), "2027-07-16");
   assert.equal(open(reception, "2027-07-16"), "2027-07-16");

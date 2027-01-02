@@ -127,14 +127,23 @@ function knownView(page, values) {
   return view;
 }
 
+// Rooms or therapists, if someone chose between them. Before 0.30.1 every address
+// had a mode. What the calendar used to start with is not anybody's choice.
+function chosenMode(params, compact) {
+  const earlier = params.get("mode"),
+    start = compact ? "therapists" : "all",
+    mode = params.get("show") || (earlier === start ? null : earlier);
+  return modes.has(mode) ? mode : null;
+}
+
 // Persist only navigation, never client data, a search or unfinished forms.
-export function readPageLocation(hash, { user, compact, date, mode }) {
+export function readPageLocation(hash, { user, compact, date }) {
   if (user.role === "owner" && /^#report=[a-f0-9]{64}$/.test(hash))
     return {
       page: "monthly",
       reportId: hash.slice(8),
       date,
-      mode,
+      mode: null,
       view: {},
     };
   const params = new URLSearchParams(hash.replace(/^#/, ""));
@@ -158,14 +167,14 @@ export function readPageLocation(hash, { user, compact, date, mode }) {
       )
         ? params.get("date")
         : date,
-    mode:
-      page === "calendar" && modes.has(params.get("mode"))
-        ? params.get("mode")
-        : mode,
+    mode: page === "calendar" ? chosenMode(params, compact) : null,
   };
 }
 
-/** The address of a page, for a link to it and for the page that is open. */
+/**
+ * The address of a page, for a link to it and for the page that is open. Its mode
+ * is the one somebody chose, so that the calendar may start with another later.
+ */
 export function pageAddress({ page, date, mode, reportId, view = {} }) {
   if (page === "monthly" && /^[a-f0-9]{64}$/.test(reportId || ""))
     return "#report=" + reportId;
@@ -173,7 +182,9 @@ export function pageAddress({ page, date, mode, reportId, view = {} }) {
     "#" +
     new URLSearchParams({
       page,
-      ...(page === "calendar" ? { date, mode } : knownView(page, view)),
+      ...(page === "calendar"
+        ? { date, ...(mode ? { show: mode } : {}) }
+        : knownView(page, view)),
     })
   );
 }

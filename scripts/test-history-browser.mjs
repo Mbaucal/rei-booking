@@ -819,7 +819,7 @@ const server = createServer(async (req, res) => {
       "." +
         (url.pathname === "/"
           ? "/index.html"
-          : decodeURIComponent(url.pathname)),
+          : decodeURIComponent(url.pathname).replace(/^\/v[\d.]+(?=\/)/, "")),
     );
     if (!file.startsWith(publicRoot + sep)) {
       res.writeHead(403);

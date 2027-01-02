@@ -125,6 +125,10 @@ import {
   reportCSV,
 } from "./reports.mjs";
 
+// The page has the same number, in public/new-version.js and in the address of each
+// of its scripts: /v0.30.1/app.js is the file app.js.
+const VERSION = "0.30.1",
+  releaseFolder = /^\/v\d+\.\d+\.\d+(?=\/[\w-]+\.js$)/;
 const now = () => new Date().toISOString();
 const json = (value, status = 200, headers = {}) =>
   Response.json(value, { status, headers });
@@ -753,7 +757,7 @@ async function routes(request, env) {
   if (path === "/api/v1/reports/performance")
     return performanceApi(request, env);
   if (path === "/api/health" && method === "GET")
-    return json({ ok: true, version: "0.30.0", environment: env.APP_ENV });
+    return json({ ok: true, version: VERSION, environment: env.APP_ENV });
   if (path === "/api/login" && method === "POST") return login(request, env);
   const tokenHash = sessionTokenHash(request);
   const [principal, savedPreview, access] = await Promise.all([
@@ -1113,18 +1117,30 @@ async function routes(request, env) {
   }
   fail(404, "This feature is not available in the first development release.");
 }
+// An open page compares the version with its own and opens itself again.
+function apiAnswer(response) {
+  const out = secureHeaders(response);
+  out.headers.set("X-App-Version", VERSION);
+  return out;
+}
 export default {
   async scheduled(controller, env, ctx) {
     ctx.waitUntil(runMonthly(env, controller.scheduledTime));
   },
   async fetch(request, env) {
     try {
-      const path = new URL(request.url).pathname;
+      const url = new URL(request.url),
+        path = url.pathname;
       // The files of the page hold no salon data. The browser may keep them, but
       // asks each time whether they changed, so a release is seen at once.
-      if (!path.startsWith("/api/") && !isGiftPage(path))
-        return secureHeaders(await env.ASSETS.fetch(request), "no-cache");
-      return secureHeaders(await routes(request, env));
+      if (!path.startsWith("/api/") && !isGiftPage(path)) {
+        url.pathname = path.replace(releaseFolder, "");
+        return secureHeaders(
+          await env.ASSETS.fetch(new Request(url, request)),
+          "no-cache",
+        );
+      }
+      return apiAnswer(await routes(request, env));
     } catch (caught) {
       const error = massagePackageWriteError(caught);
       let status =
@@ -1190,7 +1206,7 @@ export default {
         message =
           "A selected client, therapist, room or treatment no longer exists.";
       }
-      return secureHeaders(
+      return apiAnswer(
         json(
           {
             error: message,
