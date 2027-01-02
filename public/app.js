@@ -89,6 +89,7 @@ import {
   restoredBookingStatus,
 } from "./booking-status.js";
 import { renderMonthly } from "./monthly.js";
+import { addPasswordEyes } from "./password-eye.js";
 import { avatar, mountPhotoEditor } from "./photos.js";
 import { openVoucherRedemption } from "./voucher-redemption.js";
 import { renderReports } from "./reports.js";
@@ -4389,8 +4390,9 @@ function passwordDialog(required = false) {
   showDrawer(
     "Change password",
     required ? "First sign-in" : "Your account",
-    `<form id="password-form"><div class="fields"><label class="wide"><span>Current password</span><input name="currentPassword" type="password" autocomplete="current-password" required maxlength="128"></label><label class="wide"><span>New password · at least 12 characters</span><input name="newPassword" type="password" autocomplete="new-password" required minlength="12" maxlength="128"></label><label class="wide"><span>Repeat new password</span><input name="repeat" type="password" autocomplete="new-password" required minlength="12" maxlength="128"></label></div>${errorBox()}</form>`,
+    `<form id="password-form"><div class="fields"><div class="password-field wide"><label><span>Current password</span><input name="currentPassword" type="password" autocomplete="current-password" required maxlength="128"></label></div><div class="password-field wide"><label><span>New password · at least 12 characters</span><input name="newPassword" type="password" autocomplete="new-password" required minlength="12" maxlength="128"></label></div><div class="password-field wide"><label><span>Repeat new password</span><input name="repeat" type="password" autocomplete="new-password" required minlength="12" maxlength="128"></label></div></div>${errorBox()}</form>`,
   );
+  addPasswordEyes($("password-form"));
   bindForm(
     "password-form",
     async (fd) => {
@@ -4408,10 +4410,11 @@ $("drawer").addEventListener("cancel", (event) => {
   event.preventDefault();
   closeDrawer();
 });
+addPasswordEyes($("login-form"));
 $("login-form").onsubmit = async (event) => {
   event.preventDefault();
   const form = event.currentTarget,
-    button = form.querySelector("button");
+    button = form.querySelector('[type="submit"]');
   button.disabled = true;
   $("login-error").hidden = true;
   cancelSessionRefresh();

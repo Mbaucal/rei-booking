@@ -2286,6 +2286,25 @@ async function openTeamAccess(page, therapistId = "tA") {
   await page.locator(`[data-team="${therapistId}"]`).click();
   await page.locator("#access-role").waitFor();
 }
+// Every password field of a form: how it is now and what its eye offers.
+const passwordFields = (page, form) =>
+  page.locator(`${form} .password-field`).evaluateAll((fields) =>
+    fields.map((field) => {
+      const input = field.querySelector("input"),
+        eye = field.querySelector(".password-eye"),
+        [outer, inner] = [input, eye].map((el) => el.getBoundingClientRect());
+      if (
+        inner.width < 44 ||
+        inner.height < 44 ||
+        inner.left < outer.left ||
+        inner.right > outer.right + 0.5 ||
+        inner.top < outer.top - 0.5 ||
+        inner.bottom > outer.bottom + 0.5
+      )
+        return "the eye is too small or outside its field";
+      return `${input.type}: ${eye.getAttribute("aria-label")}`;
+    }),
+  );
 async function savedAccess(page) {
   await page
     .locator("#access-result")
@@ -6032,6 +6051,10 @@ try {
           "",
         );
         assert.equal(await page.locator("#access-password").isDisabled(), true);
+        assert.equal(
+          await page.locator("#access-form .password-eye").count(),
+          0,
+        );
         assert.equal(await page.locator("#access-preview").count(), 0);
         assert.equal(f.accountWrites.length, 3);
         assert.equal(f.accountPasswords.get("qa-owner"), ownerPasswordBefore);
@@ -7874,6 +7897,104 @@ try {
           await page.locator("#service-add, #calendar-grid").count(),
           0,
         );
+      },
+    );
+    await scenario(
+      "the eye shows a password until it is pressed again or the form is sent",
+      device,
+      async ({ page, f }) => {
+        const hidden = "password: Show password",
+          shown = "text: Hide password",
+          login = page.locator("#login-form"),
+          // The eye does not become a part of the name of its field.
+          password = page.getByLabel("Password", { exact: true }),
+          eye = login.locator(".password-eye");
+        f.authenticated = false;
+        f.validateLogins = true;
+        await page.goto(origin);
+        await login.waitFor();
+        assert.deepEqual(await passwordFields(page, "#login-form"), [hidden]);
+        await login.locator('[name="email"]').fill("owner@example.test");
+        await password.fill("FictionalQAOwner12");
+        await eye.click();
+        assert.deepEqual(await passwordFields(page, "#login-form"), [shown]);
+        assert.equal(
+          await password.evaluate((input) => input === document.activeElement),
+          true,
+          "Typing goes on at once",
+        );
+        await eye.click();
+        assert.deepEqual(await passwordFields(page, "#login-form"), [hidden]);
+        await eye.click();
+        await password.press("Enter");
+        await page.locator("#login-error").waitFor();
+        assert.deepEqual(await passwordFields(page, "#login-form"), [hidden]);
+        assert.equal(await password.inputValue(), "FictionalQAOwner12");
+        await password.fill("FictionalQAOwner123");
+        const answer = deferred(),
+          signIn = login.locator('[type="submit"]');
+        await page.route("**/api/login", async (route) => {
+          await answer.promise;
+          await route.continue();
+        });
+        try {
+          await signIn.click();
+          assert.equal(await signIn.isDisabled(), true);
+          await eye.click();
+          assert.deepEqual(await passwordFields(page, "#login-form"), [shown]);
+        } finally {
+          answer.release();
+        }
+        await page.locator("#app").waitFor();
+        // Nothing is left for the next person who signs in here.
+        assert.deepEqual(
+          await login
+            .locator('[name="password"]')
+            .evaluate((input) => [input.type, input.value]),
+          ["password", ""],
+        );
+
+        // The owner sees the temporary password that somebody will get.
+        await openTeamAccess(page);
+        await page.locator("#access-role").selectOption("therapist");
+        await page.locator("#access-login").fill("qa.therapist");
+        await page.locator("#access-password").fill("FictionalQAMember123");
+        await page.locator("#access-form .password-eye").click();
+        assert.deepEqual(await passwordFields(page, "#access-form"), [shown]);
+        await page.locator("#access-save").click();
+        await savedAccess(page);
+        assert.deepEqual(await passwordFields(page, "#access-form"), [hidden]);
+        assert.equal(f.accountWrites[0].body.password, "FictionalQAMember123");
+
+        // Each of the three has its own.
+        f.mustChangePassword = true;
+        await page.reload();
+        const change = page.locator("#password-form");
+        await change.waitFor();
+        for (const [name, text] of [
+          ["currentPassword", "FictionalQAOwner123"],
+          ["newPassword", "FictionalQANext1234"],
+          ["repeat", "FictionalQANext1243"],
+        ])
+          await change.locator(`[name="${name}"]`).fill(text);
+        await change.locator(".password-eye").nth(1).click();
+        await change.locator(".password-eye").nth(2).click();
+        assert.deepEqual(await passwordFields(page, "#password-form"), [
+          hidden,
+          shown,
+          shown,
+        ]);
+        await page.locator("#form-save").click();
+        await page
+          .locator("#form-error")
+          .filter({ hasText: "The new passwords do not match." })
+          .waitFor();
+        assert.deepEqual(await passwordFields(page, "#password-form"), [
+          hidden,
+          hidden,
+          hidden,
+        ]);
+        await noPageOverflow(page, "Change password");
       },
     );
   }

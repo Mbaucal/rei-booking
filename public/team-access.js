@@ -1,3 +1,4 @@
+import { addPasswordEyes } from "./password-eye.js";
 import {
   permissionNames,
   permissionSwitches,
@@ -145,7 +146,7 @@ export function mountAccountAccess({
           <label><span>Email or username</span><input name="login" id="access-login" maxlength="254" value="${safe(currentAccount?.login || "")}" autocomplete="off" autocapitalize="none" spellcheck="false" ${self ? "readonly" : ""} required></label>
           <p class="hint">Usernames use 3–64 letters, numbers, dots, underscores or hyphens, starting with a letter.</p>
           ${profile ? "" : `<label><span>Team profile${permission === "therapist" ? "" : " (optional)"}</span><select name="therapistId" id="access-profile"><option value="">No linked profile</option>${profiles.map((p) => `<option value="${safe(p.id)}" ${p.id === linkedId ? "selected" : ""}>${safe(p.name)}${p.active ? "" : " (inactive)"}</option>`).join("")}</select></label>`}
-          <label><span>${currentAccount ? "New temporary password (optional)" : "Temporary password"}</span><input name="password" id="access-password" type="password" minlength="12" maxlength="128" autocomplete="new-password" ${self ? "disabled" : ""}></label>
+          <div class="password-field"><label><span>${currentAccount ? "New temporary password (optional)" : "Temporary password"}</span><input name="password" id="access-password" type="password" minlength="12" maxlength="128" autocomplete="new-password" ${self ? "disabled" : ""}></label></div>
           <p class="hint">${self ? "Use Change password for your own account." : currentAccount ? "Leave blank to keep the existing password. A new temporary password must be replaced at first sign-in." : "Use at least 12 characters. Share privately; the user chooses their own password at first sign-in."}</p>
           ${currentAccount?.mustChangePassword ? '<p class="hint">A password change is required at the next sign-in.</p>' : ""}
         </div>
@@ -154,6 +155,7 @@ export function mountAccountAccess({
       </form>
       ${currentAccount?.active && currentAccount.role !== "owner" && (currentAccount.role !== "therapist" || linkedProfile?.active !== false) ? '<button class="btn" id="access-preview" type="button">View as member</button><p class="hint">Check their view without their password. Preview does not save changes.</p>' : ""}
     </section>`;
+    addPasswordEyes($("access-form"));
     initialForm = JSON.stringify(values());
     updateRole();
     $("access-form").addEventListener("input", updateRole);
